@@ -1,29 +1,20 @@
 """Manejador de iconos SVG para el reporter HTML.
 
-Posibles iconos SVG que se intentarán cargar:
+Iconos SVG incluidos en ``pypex/assets/`` (correspondencia 1:1 con este módulo):
 
 Iconos de archivos:
 - file_type_pytest.svg - Para archivos de pruebas pytest
 - file_type_python.svg - Para archivos Python genéricos
 
-Iconos de carpetas:
+Iconos de carpetas (cada uno con su variante ``_opened``):
 - folder_type_pytest.svg - Para carpetas de pruebas
-- folder_type_pytest_opened.svg - Para carpetas de pruebas abiertas
 - folder_type_python.svg - Para carpetas Python
-- folder_type_python_opened.svg - Para carpetas Python abiertas
-- folder_type_docs.svg / folder_type_docs_opened.svg - Para carpetas de documentación
-- folder_type_tools.svg / folder_type_tools_opened.svg - Para carpetas de utilidades
-- folder_type_core.svg / folder_type_core_opened.svg - Para carpetas core
-- folder_type_services.svg / folder_type_services_opened.svg - Para carpetas de servicios
-- folder_type_models.svg / folder_type_models_opened.svg - Para carpetas de modelos
-- folder_type_view.svg / folder_type_view_opened.svg - Para carpetas de vistas
-- folder_type_api.svg / folder_type_api_opened.svg - Para carpetas de API
-- folder_type_config.svg / folder_type_config_opened.svg - Para carpetas de configuración
-- folder_type_metrics.svg / folder_type_metrics_opened.svg - Para carpetas de métricas
-- folder_type_reports.svg / folder_type_reports_opened.svg - Para carpetas de reportes
-- folder_type_parser.svg / folder_type_parser_opened.svg - Para carpetas de parseo
-- folder_type_analysis.svg / folder_type_analysis_opened.svg - Para carpetas de análisis
-- folder_type_charts.svg / folder_type_charts_opened.svg - Para carpetas de visualización
+- folder_type_docs.svg - Para carpetas de documentación
+- folder_type_tools.svg - Para carpetas de utilidades
+- folder_type_services.svg - Para carpetas de servicios
+- folder_type_view.svg - Para carpetas de vistas
+- folder_type_api.svg - Para carpetas de API
+- folder_type_config.svg - Para carpetas de configuración
 """
 
 import re
@@ -96,6 +87,12 @@ class SVGIconManager:
         # Reemplazar referencias a IDs (url(#id))
         svg_content = re.sub(r"url\(#([^)]+)\)", replace_url_reference, svg_content)
 
+        # Reemplazar referencias href/xlink:href="#id"
+        def replace_href_reference(match):
+            return f'{match.group(1)}="#{match.group(2)}_{unique_suffix}"'
+
+        svg_content = re.sub(r'((?:xlink:)?href)="#([^"]+)"', replace_href_reference, svg_content)
+
         return svg_content
 
     def get_python_file_icon(self, file_name: str) -> str:
@@ -135,17 +132,11 @@ class SVGIconManager:
         folder_icons = {
             "docs": "folder_type_docs",
             "utils": "folder_type_tools",
-            "core": "folder_type_core",
+            "tools": "folder_type_tools",
             "services": "folder_type_services",
-            "models": "folder_type_models",
-            "views": "folder_type_view",
+            "view": "folder_type_view",
             "api": "folder_type_api",
             "config": "folder_type_config",
-            "metrics": "folder_type_metrics",
-            "reporters": "folder_type_reports",
-            "parser": "folder_type_parser",
-            "analysis": "folder_type_analysis",
-            "visualization": "folder_type_charts",
         }
 
         for folder_key, icon_name in folder_icons.items():
