@@ -483,3 +483,68 @@ class TestConfigService:
         assert config.get("thresholds.cyclomatic_complexity.high") == 20  # Sin cambios
         assert config.get("thresholds.cognitive_complexity.low") == 5  # Sin cambios
         assert config.get("ignore_patterns") == original_patterns  # Sin cambios
+
+
+class TestConfigServiceDeepCopyAndYaml:
+    """Tests de get_all() y de carga de archivos YAML."""
+
+    def setup_method(self):
+        ConfigService._instance = None
+
+    def test_get_all_returns_deep_copy(self):
+        config = ConfigService()
+
+        snapshot = config.get_all()
+        snapshot["logging"]["console_level"] = "CHANGED"
+        snapshot["ignore_patterns"].append("**/extra/**")
+
+        assert config.get("logging.console_level") == "INFO"
+        assert "**/extra/**" not in config.get("ignore_patterns")
+
+    @pytest.mark.parametrize("suffix", [".yaml", ".yml"])
+    def test_load_from_yaml_file(self, tmp_path, suffix):
+        path = tmp_path / f"config{suffix}"
+        path.write_text("max_file_size: 2048\nlogging:\n  console_level: DEBUG\n", encoding="utf-8")
+        config = ConfigService()
+
+        config.load_from_file(path)
+
+        assert config.get("max_file_size") == 2048
+        assert config.get("logging.console_level") == "DEBUG"
+        assert config.get("logging.file_level") == "INFO"
+
+    def test_load_from_empty_yaml_is_noop(self, tmp_path):
+        path = tmp_path / "empty.yaml"
+        path.write_text("", encoding="utf-8")
+        config = ConfigService()
+        before = config.get_all()
+
+        config.load_from_file(path)
+
+        assert config.get_all() == before
+
+    @pytest.mark.parametrize("content", ["- a\n- b\n", "just a string\n"])
+    def test_load_from_non_dict_yaml_raises(self, tmp_path, content):
+        path = tmp_path / "bad.yaml"
+        path.write_text(content, encoding="utf-8")
+
+        with pytest.raises(ValueError):
+            ConfigService().load_from_file(path)
+
+    def test_load_from_non_dict_json_raises(self, tmp_path):
+        path = tmp_path / "bad.json"
+        path.write_text("[1, 2]", encoding="utf-8")
+
+        with pytest.raises(ValueError):
+            ConfigService().load_from_file(path)
+
+    def test_load_from_invalid_json_still_raises_decode_error(self, tmp_path):
+        path = tmp_path / "bad.json"
+        path.write_text("{not json", encoding="utf-8")
+
+        with pytest.raises(json.JSONDecodeError):
+            ConfigService().load_from_file(path)
+
+    def test_load_missing_file_raises(self, tmp_path):
+        with pytest.raises(FileNotFoundError, match="no existe"):
+            ConfigService().load_from_file(tmp_path / "missing.yaml")

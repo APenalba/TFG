@@ -1,8 +1,11 @@
 """Servicio de configuración centralizado para PyPex."""
 
+import copy
 import json
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 
 # Singleton para el servicio de configuración
@@ -60,21 +63,32 @@ class ConfigService:
         }
 
     def load_from_file(self, file_path: str | Path) -> None:
-        """Carga la configuración desde un archivo JSON.
+        """Carga la configuración desde un archivo JSON o YAML.
 
         Args:
-            file_path: Ruta al archivo de configuración.
+            file_path: Ruta al archivo de configuración (.json, .yaml o .yml).
 
         Raises:
             FileNotFoundError: Si el archivo no existe.
-            json.JSONDecodeError: Si el archivo no es un JSON válido.
+            json.JSONDecodeError: Si el archivo .json no es un JSON válido.
+            ValueError: Si el contenido del archivo no es un diccionario.
         """
         path = Path(file_path)
         if not path.exists():
             raise FileNotFoundError(f"El archivo de configuración {file_path} no existe")
 
         with open(path, encoding="utf-8") as f:
-            config_data = json.load(f)
+            if path.suffix.lower() == ".json":
+                config_data = json.load(f)
+            else:
+                config_data = yaml.safe_load(f)
+
+        if config_data is None:
+            config_data = {}
+        if not isinstance(config_data, dict):
+            raise ValueError(
+                f"El archivo de configuración {file_path} debe contener un diccionario"
+            )
 
         # Actualizar configuración con los valores del archivo
         self._update_config(config_data)
@@ -169,7 +183,7 @@ class ConfigService:
         Returns:
             Dict[str, Any]: Diccionario con toda la configuración.
         """
-        return self._config.copy()
+        return copy.deepcopy(self._config)
 
     def reset_for_testing(self) -> None:
         """Reinicia la configuración a sus valores predeterminados.
