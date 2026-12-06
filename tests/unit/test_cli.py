@@ -1357,3 +1357,97 @@ class TestAnalyzeConsoleToFile:
             assert result.exit_code == 0, result.output
 
         assert 0 < len(quiet.read_text(encoding="utf-8")) < len(verbose.read_text(encoding="utf-8"))
+
+
+class TestConfigFieldTypeValidation:
+    """Los campos del archivo de configuración con tipo incorrecto se rechazan con claridad."""
+
+    def setup_method(self):
+        self.runner = pytest.importorskip("click.testing").CliRunner()
+
+    @staticmethod
+    def _project(tmp_path):
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        (proj / "mod.py").write_text("def add(a, b):\n    return a + b\n")
+        return proj
+
+    def _run(self, tmp_path, data):
+        proj = self._project(tmp_path)
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(yaml.safe_dump(data), encoding="utf-8")
+        return self.runner.invoke(main, ["analyze", str(proj), "-c", str(cfg)])
+
+    @pytest.mark.parametrize(
+        ("data", "field"),
+        [
+            ({"max_file_size": "big"}, "max_file_size"),
+            ({"max_file_size": True}, "max_file_size"),
+            ({"max_file_size": 0}, "max_file_size"),
+            ({"max_file_size": -5}, "max_file_size"),
+            ({"max_file_size": 1.5}, "max_file_size"),
+            ({"ignore_patterns": "**/tests/**"}, "ignore_patterns"),
+            ({"ignore_patterns": ["ok", 3]}, "ignore_patterns"),
+            ({"metrics": "cyclomatic_complexity"}, "metrics"),
+            ({"exclude_metrics": [1]}, "exclude_metrics"),
+            ({"output_path": 5}, "output_path"),
+            ({"output": ["a"]}, "output"),
+            ({"output_format": 3}, "output_format"),
+            ({"format": ["json"]}, "format"),
+            ({"thresholds_profile": 1}, "thresholds_profile"),
+            ({"verbosity": True}, "verbosity"),
+            ({"thresholds": ["x"]}, "thresholds"),
+        ],
+    )
+    def test_invalid_types_are_rejected(self, tmp_path, data, field):
+        result = self._run(tmp_path, data)
+
+        assert result.exit_code == 1
+        assert f"'{field}'" in result.output
+        assert "Configuración inválida" in result.output
+
+    def test_valid_types_are_accepted(self, tmp_path):
+        result = self._run(
+            tmp_path,
+            {
+                "max_file_size": 1048576,
+                "ignore_patterns": ["**/skip/**"],
+                "metrics": ["cyclomatic_complexity"],
+                "exclude_metrics": [],
+                "thresholds_profile": "normal",
+                "verbosity": "quiet",
+                "thresholds": {},
+            },
+        )
+
+        assert result.exit_code == 0, result.output
+
+    def test_validate_config_types_accepts_null_values(self):
+        from pypex.cli import validate_config_types
+
+        validate_config_types({"max_file_size": None, "ignore_patterns": None}, "cfg.yaml")
+
+
+class TestAnalyzeSingleFileFilters:
+    def setup_method(self):
+        self.runner = pytest.importorskip("click.testing").CliRunner()
+
+    def test_ignored_single_file_gives_clean_error(self, tmp_path):
+        target = tmp_path / "test_a.py"
+        target.write_text("x = 1\n")
+
+        result = self.runner.invoke(main, ["analyze", str(target), "--ignore", "test_*.py"])
+
+        assert result.exit_code == 1
+        assert "No se encontraron archivos Python" in result.output
+        assert "patrón de exclusión" in result.output
+
+    def test_oversized_single_file_gives_clean_error(self, tmp_path):
+        target = tmp_path / "big.py"
+        target.write_text("x = 1\n" * 50)
+
+        result = self.runner.invoke(main, ["analyze", str(target), "--max-file-size", "10"])
+
+        assert result.exit_code == 1
+        assert "No se encontraron archivos Python" in result.output
+        assert "tamaño" in result.output

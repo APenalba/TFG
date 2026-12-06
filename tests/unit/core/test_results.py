@@ -222,3 +222,20 @@ class TestGetHotSpots:
 
     def test_limit(self, project):
         assert len(project.get_hot_spots("cyclomatic_complexity", 0, limit=2)) == 2
+
+
+class TestFileAnalysisWasSuccessful:
+    def test_no_errors_is_successful(self):
+        assert _file().was_successful is True
+
+    def test_warning_only_is_successful(self):
+        """Astroid falló pero el fallback AST funcionó: sigue siendo exitoso."""
+        assert _file(errors=[_err("astroid", WARNING)]).was_successful is True
+
+    @pytest.mark.parametrize("severity", [ERROR, CRITICAL])
+    def test_error_or_critical_is_failure(self, severity):
+        assert _file(errors=[_err("boom", severity)]).was_successful is False
+
+    def test_mixed_errors_fail_when_any_is_error(self):
+        errors = [_err("w", WARNING), _err("e", ERROR)]
+        assert _file(errors=errors).was_successful is False

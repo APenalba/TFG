@@ -13,7 +13,7 @@ Note:
 """
 
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from pypex.core.results import (
     EntityAnalysisResult,
@@ -25,6 +25,32 @@ from pypex.services.config_service import get_config
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+# Claves candidatas (por orden de prioridad) para obtener un escalar representativo
+# de una métrica compuesta (dict de componentes).
+_SCALAR_COMPONENT_PRIORITY = (
+    "total",
+    "sum",
+    "aggregate",
+    "value",
+    "lcom4",
+    "cbo",
+    "distance_main_sequence",
+    "total_sloc",
+    "avg_calls",
+    "avg_coupling",
+    "avg_parameters",
+    "avg_volume",
+    "volume",
+    "max_depth",
+    "max",
+    "average",
+)
+
+
+def _is_number(value: Any) -> TypeGuard[int | float]:
+    """True si ``value`` es int/float (los bool no cuentan)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 class ResultsProcessor:
@@ -101,14 +127,14 @@ class ResultsProcessor:
 
             for entity in file_result.entities:
                 if entity.entity_type in entity_types:
-                    value = entity.metrics.get_metric_value(metric_name)
+                    value = self._extract_metric_scalar(entity, metric_name)
                     if value is not None:
                         file_values.append(value)
                         collected_values.append(value)
 
                 for child in entity.children:
                     if child.entity_type in entity_types:
-                        value = child.metrics.get_metric_value(metric_name)
+                        value = self._extract_metric_scalar(child, metric_name)
                         if value is not None:
                             file_values.append(value)
                             collected_values.append(value)
@@ -127,8 +153,93 @@ class ResultsProcessor:
             "average_per_file": (
                 sum(file_aggregations.values()) / len(file_aggregations) if file_aggregations else 0
             ),
-            **{f"file_{Path(fp).stem}": val for fp, val in file_aggregations.items()},
+            **self._file_aggregation_keys(file_aggregations, getattr(results, "root_path", None)),
         }
+
+    @staticmethod
+    def _file_aggregation_keys(
+        file_aggregations: dict[str, float], root_path: Any
+    ) -> dict[str, float]:
+        """Construye las claves ``file_<nombre>`` de la agregación por archivo.
+
+        Se conserva ``file_<stem>`` mientras sea único; si varios archivos comparten
+        stem se usa la ruta relativa a la raíz del proyecto (sin extensión) para que
+        ninguno sobrescriba a otro.
+        """
+        stem_counts: dict[str, int] = {}
+        for fp in file_aggregations:
+            stem = Path(fp).stem
+            stem_counts[stem] = stem_counts.get(stem, 0) + 1
+
+        keyed: dict[str, float] = {}
+        for fp, val in file_aggregations.items():
+            path = Path(fp)
+            if stem_counts[path.stem] == 1:
+                key = f"file_{path.stem}"
+            else:
+                relative = path
+                if isinstance(root_path, (str, Path)):
+                    try:
+                        relative = path.relative_to(root_path)
+                    except ValueError:
+                        relative = path
+                key = f"file_{relative.with_suffix('').as_posix().lstrip('/')}"
+                suffix = 2
+                base_key = key
+                while key in keyed:
+                    key = f"{base_key}#{suffix}"
+                    suffix += 1
+            keyed[key] = val
+        return keyed
+
+    def _extract_metric_scalar(
+        self, entity: EntityAnalysisResult, metric_name: str
+    ) -> float | None:
+        """Obtiene un valor escalar de una métrica de una entidad.
+
+        Las métricas simples devuelven su valor. Las métricas compuestas (dict de
+        componentes) se reducen con ``aggregate_result`` de la métrica registrada si
+        existe, o con un componente representativo según una prioridad fija
+        (``total``, ``sum``, ...) y, como último recurso, la suma de los valores
+        numéricos.
+
+        Returns:
+            El valor como ``float`` o None si la métrica no está disponible.
+        """
+        value = entity.metrics.get_metric_value(metric_name)
+        if _is_number(value):
+            return float(value)
+
+        raw: Any = value if isinstance(value, dict) else None
+        if raw is None:
+            raw_metrics = getattr(entity.metrics, "metrics", None)
+            if not isinstance(raw_metrics, dict):
+                return None
+            raw = raw_metrics.get(metric_name)
+        if not isinstance(raw, dict):
+            return None
+
+        try:
+            from pypex.metrics import get_registry
+
+            metric = get_registry().get_metric(metric_name)
+        except Exception:
+            metric = None
+        if metric is not None and hasattr(metric, "aggregate_result"):
+            try:
+                aggregated = metric.aggregate_result(raw)
+            except Exception:
+                aggregated = None
+            if _is_number(aggregated):
+                return float(aggregated)
+
+        for key in _SCALAR_COMPONENT_PRIORITY:
+            component = raw.get(key)
+            if _is_number(component):
+                return float(component)
+
+        numeric_values = [v for v in raw.values() if _is_number(v)]
+        return float(sum(numeric_values)) if numeric_values else None
 
     def find_problematic_entities(
         self, results: ProjectAnalysisResult, thresholds: dict[str, float]
@@ -158,41 +269,9 @@ class ResultsProcessor:
         problematic: dict[str, list[EntityAnalysisResult]],
     ) -> None:
         """Verifica si una entidad supera los umbrales."""
-        from pypex.metrics import get_registry
-
-        registry = get_registry()
-
         for metric_name, threshold in thresholds.items():
-            # Intentar obtener valor simple primero
-            value = entity.metrics.get_metric_value(metric_name)
-
-            # Si el valor es un diccionario complejo, usar valor agregado
-            if value is None or isinstance(value, dict):
-                try:
-                    # Lanza una excepción si la métrica no existe
-                    registry.get_metric(metric_name)
-                    # Necesitaríamos la entidad original para calcular valor agregado
-                    # Por ahora, extraer valor total si existe
-                    if isinstance(value, dict):
-                        # Buscar valores agregados en el diccionario
-                        aggregated_value = None
-                        for key in ["total", "sum", "aggregate", "value"]:
-                            if key in value:
-                                aggregated_value = value[key]
-                                break
-
-                        if aggregated_value is None:
-                            # Sumar valores numéricos
-                            numeric_values = [
-                                v for v in value.values() if isinstance(v, (int, float))
-                            ]
-                            aggregated_value = sum(numeric_values) if numeric_values else 0
-
-                        value = aggregated_value
-                except Exception:
-                    continue  # Skip si no se puede obtener la métrica
-
-            if value is not None and isinstance(value, (int, float)) and value > threshold:
+            value = self._extract_metric_scalar(entity, metric_name)
+            if value is not None and value > threshold:
                 problematic[metric_name].append(entity)
 
     def _get_all_registered_metrics(self) -> list[str]:
@@ -247,10 +326,9 @@ class ResultsProcessor:
             logger.debug("Profile 'strict' detectado - saltando análisis básico")
             return None
 
-        if threshold_profile == "permissive":
-            threshold_level = "low"
-        else:  # normal
-            threshold_level = "medium"
+        # ThresholdConfig.get_thresholds() ya escala los umbrales según el perfil activo
+        # (strict < normal < permissive), así que el nivel es el mismo en ambos casos.
+        threshold_level = "medium"
 
         logger.debug(f"Usando threshold level: {threshold_level}")
 
@@ -445,9 +523,9 @@ class ResultsProcessor:
                 value = entity.metrics.get_metric_value("cyclomatic_complexity")
                 if value is not None:
                     totals["cyclomatic_complexity"] += int(value)
-                    if value <= thresholds["low"]:
+                    if value < thresholds["low"]:
                         complexity_distribution["low"] += 1
-                    elif value <= thresholds["medium"]:
+                    elif value < thresholds["medium"]:
                         complexity_distribution["medium"] += 1
                     else:
                         complexity_distribution["high"] += 1
@@ -515,7 +593,7 @@ class ResultsProcessor:
         ) -> None:
             if entity.entity_type not in entity_types:
                 return
-            value = entity.metrics.get_metric_value(metric_name)
+            value = self._extract_metric_scalar(entity, metric_name)
             if value is None:
                 return
             entities_with_values.append(
@@ -544,38 +622,36 @@ class ResultsProcessor:
 
         return entities_with_values[:limit]
 
+    def _resolve_threshold_value(
+        self, metric_name: str, level: str, profile: str | None = None
+    ) -> float:
+        """Obtiene el valor de umbral de ``metric_name`` para ``level``.
+
+        Usa el perfil indicado o, si es None, el perfil activo de ``ThresholdConfig``.
+        Si no hay umbrales configurados se usan valores por defecto fijos.
+        """
+        try:
+            thresholds = get_threshold_config().get_thresholds(metric_name, profile=profile)
+            # "very_high" usa "high" como mínimo
+            key = level if level in ("low", "medium", "high") else "high"
+            return thresholds.get(key, 0)
+        except Exception:
+            default_values = {"low": 5, "medium": 10, "high": 20}
+            return default_values.get(level, 20)
+
     def get_entities_by_threshold_level(
         self,
         results: ProjectAnalysisResult,
         metric_name: str,
         level: str = "high",  # "low", "medium", "high", "very_high"
+        profile: str | None = None,
     ) -> list[EntityAnalysisResult]:
         """Obtiene entidades que superan un nivel específico de threshold para una métrica.
 
-        NOTA: Este método usa thresholds fijos independientes del threshold profile del CLI.
-        El threshold profile solo determina qué análisis mostrar, no los valores de los thresholds.
+        Los umbrales respetan el perfil activo (``strict``/``normal``/``permissive``)
+        salvo que se indique ``profile`` explícitamente.
         """
-
-        # Usar ThresholdConfig pero sin usar el perfil activo
-        threshold_config = get_threshold_config()
-
-        try:
-            # Obtener thresholds usando el perfil por defecto (no el activo)
-            thresholds = threshold_config.get_thresholds(metric_name, profile="normal")
-
-            # Determinar threshold según el nivel solicitado
-            if level == "low":
-                threshold_value = thresholds.get("low", 0)
-            elif level == "medium":
-                threshold_value = thresholds.get("medium", 0)
-            elif level == "high":
-                threshold_value = thresholds.get("high", 0)
-            else:  # very_high - usar "high" como mínimo
-                threshold_value = thresholds.get("high", 0)
-        except Exception:
-            # Si no hay thresholds configurados, usar valores por defecto fijos
-            default_values = {"low": 5, "medium": 10, "high": 20}
-            threshold_value = default_values.get(level, 20)
+        threshold_value = self._resolve_threshold_value(metric_name, level, profile)
 
         problematic_entities = []
 
@@ -584,19 +660,19 @@ class ResultsProcessor:
                 continue
 
             for entity in file_result.entities:
-                value = entity.metrics.get_metric_value(metric_name)
+                value = self._extract_metric_scalar(entity, metric_name)
                 if value is not None and value > threshold_value:
                     problematic_entities.append(entity)
 
                 # Incluir métodos de clases
                 for child in entity.children:
-                    child_value = child.metrics.get_metric_value(metric_name)
+                    child_value = self._extract_metric_scalar(child, metric_name)
                     if child_value is not None and child_value > threshold_value:
                         problematic_entities.append(child)
 
         # Ordenar por valor de métrica descendente
         problematic_entities.sort(
-            key=lambda e: e.metrics.get_metric_value(metric_name) or 0,
+            key=lambda e: self._extract_metric_scalar(e, metric_name) or 0,
             reverse=True,
         )
 
@@ -607,6 +683,7 @@ class ResultsProcessor:
         results: ProjectAnalysisResult,
         metric_name: str,
         level: str = "high",
+        profile: str | None = None,
     ) -> list[dict[str, Any]]:
         """Obtiene entidades problemáticas junto con la información del archivo donde se encuentran.
 
@@ -614,29 +691,12 @@ class ResultsProcessor:
             results: Resultados del análisis del proyecto
             metric_name: Nombre de la métrica a evaluar
             level: Nivel de threshold ("low", "medium", "high", "very_high")
+            profile: Perfil de umbrales (None para usar el perfil activo)
 
         Returns:
             Lista de diccionarios con información de entidad y archivo
         """
-        threshold_config = get_threshold_config()
-
-        try:
-            # Obtener thresholds usando el perfil por defecto
-            thresholds = threshold_config.get_thresholds(metric_name, profile="normal")
-
-            # Determinar threshold según el nivel solicitado
-            if level == "low":
-                threshold_value = thresholds.get("low", 0)
-            elif level == "medium":
-                threshold_value = thresholds.get("medium", 0)
-            elif level == "high":
-                threshold_value = thresholds.get("high", 0)
-            else:  # very_high - usar "high" como mínimo
-                threshold_value = thresholds.get("high", 0)
-        except Exception:
-            # Si no hay thresholds configurados, usar valores por defecto fijos
-            default_values = {"low": 5, "medium": 10, "high": 20}
-            threshold_value = default_values.get(level, 20)
+        threshold_value = self._resolve_threshold_value(metric_name, level, profile)
 
         entities_with_file: list[dict[str, Any]] = []
 
@@ -645,7 +705,7 @@ class ResultsProcessor:
                 continue
 
             for entity in file_result.entities:
-                value = entity.metrics.get_metric_value(metric_name)
+                value = self._extract_metric_scalar(entity, metric_name)
                 if value is not None and value > threshold_value:
                     entities_with_file.append(
                         {
@@ -657,7 +717,7 @@ class ResultsProcessor:
 
                 # Incluir métodos de clases
                 for child in entity.children:
-                    child_value = child.metrics.get_metric_value(metric_name)
+                    child_value = self._extract_metric_scalar(child, metric_name)
                     if child_value is not None and child_value > threshold_value:
                         entities_with_file.append(
                             {
@@ -716,7 +776,7 @@ class ResultsProcessor:
                 for entity_info in high_entities_with_file[:5]:  # Top 5 más problemáticas
                     entity = entity_info["entity"]
                     file_path = entity_info["file_path"]
-                    metric_value = entity.metrics.get_metric_value(metric_name)
+                    metric_value = entity_info["metric_value"]
 
                     if metric_value is not None:
                         interpretation = "N/A"

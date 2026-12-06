@@ -426,3 +426,31 @@ def test_version_matches_package_metadata() -> None:
     result = CliRunner().invoke(main, ["--version"])
     assert result.exit_code == 0
     assert f"{pypex.__version__}" in result.output
+
+
+def test_ignore_pattern_applies_to_single_file_and_subdirectories(project: Path) -> None:
+    single = next(project.rglob("ignored.py"))
+    result = invoke(str(single), "--ignore", "ignored.py")
+    assert result.exit_code != 0
+    assert "No se encontraron archivos Python" in result.output
+
+    output = project.parent / "basename.json"
+    result = invoke(
+        str(project), "--ignore", "ignored.py", "--format", "json", "--output", str(output)
+    )
+    assert result.exit_code == 0, result.output
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert all(not path.endswith("ignored.py") for path in report["files"])
+
+
+def test_syntax_error_file_is_reported_as_failed(partial_project: Path, tmp_path: Path) -> None:
+    output = tmp_path / "partial.json"
+    result = invoke(str(partial_project), "--format", "json", "--output", str(output))
+    assert result.exit_code == 0, result.output
+    report = json.loads(output.read_text(encoding="utf-8"))
+    statuses = {
+        Path(path).name: data["file_info"]["was_successful"]
+        for path, data in report["files"].items()
+    }
+    assert statuses["broken.py"] is False
+    assert statuses["__init__.py"] is True

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from pypex.core.file_processor import FileProcessor
+from pypex.core.file_processor import FileProcessor, glob_to_regex
 from pypex.core.interfaces import ParsingError
 
 
@@ -21,8 +21,7 @@ class TestFileProcessor:
         assert len(processor.ignore_patterns) == 9
         assert "**/__pycache__/**" in processor.ignore_patterns
         assert "**/.git/**" in processor.ignore_patterns
-        assert len(processor._compiled_absolute_patterns) > 0
-        assert len(processor._compiled_relative_patterns) >= 0
+        assert len(processor._compiled_patterns) == 9
 
     def test_init_custom_patterns(self):
         """Test inicialización con patrones personalizados."""
@@ -33,56 +32,57 @@ class TestFileProcessor:
         assert processor.max_file_size == 512 * 1024
 
     def test_compile_patterns_absolute_double_star(self):
-        """Test compilación de patrones con **/ al inicio y /**/ al final."""
+        """Test compilación de patrones con **/ al inicio y /** al final."""
         processor = FileProcessor(ignore_patterns=["**/__pycache__/**"])
 
-        # Debe haber un patrón absoluto compilado
-        assert len(processor._compiled_absolute_patterns) == 1
-
-        # Test que coincida con el patrón
-        pattern = processor._compiled_absolute_patterns[0]
-        assert pattern.search("/some/path/__pycache__/file.pyc") is not None
-        assert pattern.search("/some/__pycache__/other/file.py") is not None
+        assert len(processor._compiled_patterns) == 1
+        pattern = processor._compiled_patterns[0]
+        assert pattern.search("some/path/__pycache__/file.pyc") is not None
+        assert pattern.search("__pycache__/other/file.py") is not None
+        assert pattern.search("some/path/__pycache__x/file.py") is None
 
     def test_compile_patterns_ending_with_triple_star(self):
         """Test compilación de patrones que terminan con /**."""
         processor = FileProcessor(ignore_patterns=[".git/**"])
 
-        assert len(processor._compiled_absolute_patterns) == 1
-        pattern = processor._compiled_absolute_patterns[0]
-        assert pattern.search("/some/path/.git") is not None
-        assert pattern.search("/some/path/.git/file") is not None
+        assert len(processor._compiled_patterns) == 1
+        pattern = processor._compiled_patterns[0]
+        assert pattern.search(".git") is not None
+        assert pattern.search(".git/file") is not None
+        assert pattern.search(".github/file") is None
 
     def test_compile_patterns_starting_with_double_star(self):
         """Test compilación de patrones que empiezan con **/."""
         processor = FileProcessor(ignore_patterns=["**/*.tmp"])
 
-        assert len(processor._compiled_absolute_patterns) == 1
-        pattern = processor._compiled_absolute_patterns[0]
-        assert pattern.search("/some/path/file.tmp") is not None
-        assert pattern.search("/file.tmp") is not None
+        pattern = processor._compiled_patterns[0]
+        assert pattern.search("some/path/file.tmp") is not None
+        assert pattern.search("file.tmp") is not None
+        assert pattern.search("file.tmpx") is None
 
     def test_compile_patterns_relative(self):
         """Test compilación de patrones relativos."""
         processor = FileProcessor(ignore_patterns=["build/*", "test.py"])
 
-        assert len(processor._compiled_relative_patterns) == 2
+        assert len(processor._compiled_patterns) == 2
+        build_pattern, test_pattern = processor._compiled_patterns
 
-        # Test patrones relativos
-        patterns = processor._compiled_relative_patterns
-        build_pattern = next(p for p in patterns if "build" in p.pattern)
-        test_pattern = next(p for p in patterns if "test" in p.pattern)
+        assert build_pattern.search("build/file.py") is not None
+        assert build_pattern.search("other/build/file.py") is None
+        assert test_pattern.search("test.py") is not None
+        assert test_pattern.search("sub/test.py") is not None
 
-        assert build_pattern.fullmatch("build/file.py") is not None
-        assert test_pattern.fullmatch("test.py") is not None
+    def test_empty_pattern_is_discarded(self):
+        """Los patrones vacíos no generan regex (no deben excluir todo)."""
+        processor = FileProcessor(ignore_patterns=["", "/", "./"])
+        assert processor._compiled_patterns == []
 
     @patch("os.name", "nt")
     def test_compile_patterns_windows(self):
         """Test compilación de patrones en Windows (case insensitive)."""
         processor = FileProcessor(ignore_patterns=["Test/**"])
 
-        pattern = processor._compiled_absolute_patterns[0]
-        # En Windows debería ser case insensitive
+        pattern = processor._compiled_patterns[0]
         assert pattern.flags & re.IGNORECASE
 
     @patch("os.name", "posix")
@@ -90,8 +90,7 @@ class TestFileProcessor:
         """Test compilación de patrones en Unix (case sensitive)."""
         processor = FileProcessor(ignore_patterns=["Test/**"])
 
-        pattern = processor._compiled_absolute_patterns[0]
-        # En Unix no debería ser case insensitive
+        pattern = processor._compiled_patterns[0]
         assert not (pattern.flags & re.IGNORECASE)
 
     def test_should_ignore_absolute_patterns(self, tmp_path):
@@ -454,24 +453,26 @@ class TestFileProcessor:
         assert result["content"] == content
 
     def test_pattern_with_dots_and_special_chars(self):
-        """Test patrones con puntos y caracteres especiales."""
+        """Los puntos y metacaracteres regex se escapan como literales."""
         processor = FileProcessor(ignore_patterns=["*.pyc", "file.test.*"])
 
-        # Verificar que los puntos se escapan correctamente
-        relative_patterns = processor._compiled_relative_patterns
-
-        # Debe haber patrones que manejen los puntos como literales
-        assert len(relative_patterns) == 2
+        assert len(processor._compiled_patterns) == 2
+        pyc, file_test = processor._compiled_patterns
+        assert pyc.search("a.pyc") is not None
+        assert pyc.search("a_pyc") is None
+        assert file_test.search("file.test.py") is not None
+        assert file_test.search("fileXtestXpy") is None
 
     def test_pattern_with_complex_glob(self):
         """Test patrones glob complejos."""
         processor = FileProcessor(ignore_patterns=["src/**/test_*.py", "build/**"])
 
-        # Verificar que se compilan correctamente
-        absolute_patterns = processor._compiled_absolute_patterns
-        # Solo "build/**" genera un patrón absoluto, "src/**/test_*.py" genera un patrón absoluto también
-        # pero "src/**/test_*.py" debe ir a absolute patterns, no relative
-        assert len(absolute_patterns) >= 1  # Al menos build/**
+        assert len(processor._compiled_patterns) == 2
+        deep, build = processor._compiled_patterns
+        assert deep.search("src/test_a.py") is not None
+        assert deep.search("src/x/y/test_a.py") is not None
+        assert build.search("build") is not None
+        assert build.search("build/x/y.py") is not None
 
     def test_very_long_path_handling(self, tmp_path):
         """Test manejo de rutas muy largas."""
@@ -503,18 +504,110 @@ class TestFileProcessor:
         assert len(files) == 1
 
     def test_complex_pattern_compilation_cases(self):
-        """Test casos específicos de compilación de patrones para cubrir todas las ramas."""
-        # Test patrón que empieza con ** pero no termina con /
+        """Test casos específicos de compilación de patrones."""
         processor1 = FileProcessor(ignore_patterns=["**/*test.py"])
-        assert len(processor1._compiled_absolute_patterns) == 1
+        assert processor1._compiled_patterns[0].search("a/b/my_test.py") is not None
 
-        # Test patrón que contiene ** en el medio (como foo/**/bar)
         processor2 = FileProcessor(ignore_patterns=["src/**/tests/*"])
-        assert len(processor2._compiled_relative_patterns) == 1
+        assert processor2._compiled_patterns[0].search("src/a/tests/x.py") is not None
+        assert processor2._compiled_patterns[0].search("src/tests/x.py") is not None
 
-        # Test patrón normal sin **
         processor3 = FileProcessor(ignore_patterns=["build/temp/*"])
-        assert len(processor3._compiled_relative_patterns) == 1
+        assert processor3._compiled_patterns[0].search("build/temp/x.py") is not None
+        assert processor3._compiled_patterns[0].search("build/temp/a/x.py") is None
+
+
+@pytest.mark.parametrize(
+    ("pattern", "path", "expected"),
+    [
+        # Patrones de segmento (sin '/')
+        ("test_*.py", "test_a.py", True),
+        ("test_*.py", "sub/test_a.py", True),
+        ("test_*.py", "my_test_a.py", False),
+        ("__pycache__", "__pycache__/a.pyc", True),
+        ("__pycache__", "pkg/__pycache__", True),
+        ("__pycache__", "pkg/my__pycache__/a.py", False),
+        ("*.pyc", "a/b/c.pyc", True),
+        ("foo+bar(1).py", "foo+bar(1).py", True),
+        ("foo+bar(1).py", "fooobar(1).py", False),
+        ("a$b.py", "a$b.py", True),
+        ("file?.py", "file1.py", True),
+        ("file?.py", "file12.py", False),
+        ("file[0-9].py", "file3.py", True),
+        ("file[!0-9].py", "file3.py", False),
+        ("file[!0-9].py", "filex.py", True),
+        ("file[.py", "file[.py", True),
+        # Patrones con '/'
+        ("**/venv/**", "venv", True),
+        ("**/venv/**", "a/venv/b.py", True),
+        ("**/venv/**", "venv/b.py", True),
+        ("**/venv/**", "setup_venv.py", False),
+        ("**/venv/**", "venv2/a.py", False),
+        ("**/.git/**", ".git/config", True),
+        ("**/.git/**", ".github/workflows/ci.py", False),
+        ("**/.git/**", ".gitignore", False),
+        ("foo/**/bar.py", "foo/bar.py", True),
+        ("foo/**/bar.py", "foo/x/y/bar.py", True),
+        ("foo/**/bar.py", "other/foo/bar.py", False),
+        ("foo/**/bar.py", "foo/xbar.py", False),
+        ("tests/*", "tests/a.py", True),
+        ("tests/*", "tests/sub", True),
+        ("tests/*", "x/tests/a.py", False),
+        ("tests/*", "tests", False),
+        ("**/*.md", "docs/a.md", True),
+        ("**/*.md", "a.md", True),
+        ("**/*.md", "a.mdx", False),
+        ("**", "anything/at/all.py", True),
+        ("build/", "build", True),
+        ("build/", "build/a.py", True),
+        ("build/", "src/build/a.py", True),
+        ("build/", "rebuild/a.py", False),
+        ("build/out/", "build/out/a.py", True),
+        ("build/out/", "x/build/out/a.py", False),
+        (".\\build\\*", "build/a.py", True),
+        ("./build/*", "build/a.py", True),
+        ("/build", "build", True),
+        ("/build", "src/build/a.py", False),
+        ("a+b/(c)/$d.py", "a+b/(c)/$d.py", True),
+        ("a+b/(c)/$d.py", "aab/c/d.py", False),
+    ],
+)
+def test_glob_to_regex_matching(pattern, path, expected):
+    """Casos de borde de la traducción glob -> regex con fronteras de segmento."""
+    regex = glob_to_regex(pattern)
+    assert regex is not None
+    assert (re.search(regex, path) is not None) is expected
+
+
+class TestSegmentBoundariesEndToEnd:
+    """Comprobaciones con should_ignore / find_python_files sobre el sistema de ficheros."""
+
+    def test_basename_pattern_matches_subdirectories(self, tmp_path):
+        _touch(tmp_path / "test_a.py")
+        _touch(tmp_path / "sub" / "test_a.py")
+        _touch(tmp_path / "my_test_a.py")
+        files = FileProcessor(ignore_patterns=["test_*.py"]).find_python_files(tmp_path)
+        assert sorted(f.relative_to(tmp_path).as_posix() for f in files) == ["my_test_a.py"]
+
+    def test_default_patterns_do_not_overmatch(self, tmp_path):
+        _touch(tmp_path / "setup_venv.py")
+        _touch(tmp_path / "venv2" / "a.py")
+        _touch(tmp_path / ".github" / "workflows" / "ci.py")
+        _touch(tmp_path / "venv" / "lib.py")
+        _touch(tmp_path / "pkg" / ".git" / "x.py")
+        files = FileProcessor().find_python_files(tmp_path)
+        assert sorted(f.relative_to(tmp_path).as_posix() for f in files) == [
+            ".github/workflows/ci.py",
+            "setup_venv.py",
+            "venv2/a.py",
+        ]
+
+    def test_dir_only_pattern_prunes_directory(self, tmp_path):
+        _touch(tmp_path / "build" / "a.py")
+        _touch(tmp_path / "src" / "build" / "b.py")
+        _touch(tmp_path / "src" / "c.py")
+        files = FileProcessor(ignore_patterns=["build/"]).find_python_files(tmp_path)
+        assert [f.relative_to(tmp_path).as_posix() for f in files] == ["src/c.py"]
 
 
 def _touch(path):
@@ -569,7 +662,10 @@ class TestScanRootRelativeMatching:
         _touch(proj / "sub" / "build" / "gen2.py")
 
         files = FileProcessor(ignore_patterns=["build/**"]).find_python_files(proj)
+        # Un patrón con '/' se ancla a la raíz del proyecto (como gitignore).
+        assert {f.name for f in files} == {"a.py", "gen2.py"}
 
+        files = FileProcessor(ignore_patterns=["**/build/**"]).find_python_files(proj)
         assert {f.name for f in files} == {"a.py"}
 
     def test_relative_pattern_ignores_ancestors(self, tmp_path):

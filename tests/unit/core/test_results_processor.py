@@ -553,7 +553,7 @@ class TestResultsProcessor:
             assert result is not None
             assert result["analysis_type"] == "basic"
             assert result["threshold_profile"] == "permissive"
-            assert result["threshold_level"] == "low"
+            assert result["threshold_level"] == "medium"
             assert "overall_quality_score" in result
 
     @patch("pypex.core.results_processor.get_config")
@@ -1595,3 +1595,205 @@ class TestGetTopEntitiesByMetricMultipleClasses:
         top = ResultsProcessor().get_top_entities_by_metric(project, "cyclomatic_complexity")
 
         assert [e["entity_name"] for e in top] == ["Second.two", "First.one", "Second", "First"]
+
+
+def _scalar_entity(name, metrics, entity_type="function"):
+    """Entidad real con un diccionario arbitrario de métricas."""
+    return EntityAnalysisResult(
+        name=name,
+        entity_type=entity_type,
+        metrics=MetricsResult(entity_name=name, entity_type=entity_type, metrics=metrics),
+        source_info={"line_start": 1, "line_end": 2},
+    )
+
+
+def _project_of(*files):
+    return ProjectAnalysisResult(
+        project_name="pkg",
+        root_path="/proj",
+        analysis_timestamp="2026-01-01T00:00:00",
+        files={f.file_path: f for f in files},
+    )
+
+
+def _file(path, entities):
+    return FileAnalysisResult(
+        file_path=path, module_name=path, file_size=1, line_count=1, entities=entities
+    )
+
+
+class TestExtractMetricScalar:
+    """_extract_metric_scalar: valores simples y métricas compuestas."""
+
+    def setup_method(self):
+        self.processor = ResultsProcessor()
+
+    def test_simple_value_is_converted_to_float(self):
+        entity = _scalar_entity("f", {"cyclomatic_complexity": 7})
+        value = self.processor._extract_metric_scalar(entity, "cyclomatic_complexity")
+        assert value == 7.0
+        assert isinstance(value, float)
+
+    def test_missing_metric_returns_none(self):
+        entity = _scalar_entity("f", {"cyclomatic_complexity": 7})
+        assert self.processor._extract_metric_scalar(entity, "nope") is None
+
+    def test_bool_is_not_a_number(self):
+        entity = _scalar_entity("f", {"flag": True})
+        assert self.processor._extract_metric_scalar(entity, "flag") is None
+
+    def test_dict_prefers_total(self):
+        entity = _scalar_entity("c", {"x_metric": {"avg_calls": 3, "total": 9, "other": 1}})
+        assert self.processor._extract_metric_scalar(entity, "x_metric") == 9.0
+
+    def test_dict_uses_priority_order(self):
+        entity = _scalar_entity("c", {"x_metric": {"max_depth": 4, "other": 100, "lcom4": 2}})
+        assert self.processor._extract_metric_scalar(entity, "x_metric") == 2.0
+
+    def test_dict_falls_back_to_sum_of_numeric_values(self):
+        entity = _scalar_entity("c", {"x_metric": {"a": 1, "b": 2.5, "c": "text", "d": True}})
+        assert self.processor._extract_metric_scalar(entity, "x_metric") == 3.5
+
+    def test_dict_without_numbers_returns_none(self):
+        entity = _scalar_entity("c", {"x_metric": {"a": "text"}})
+        assert self.processor._extract_metric_scalar(entity, "x_metric") is None
+
+    def test_uses_registered_metric_aggregate_result(self):
+        entity = _scalar_entity("c", {"x_metric": {"a": 1, "b": 2}})
+        metric = Mock()
+        metric.aggregate_result.return_value = 42
+        registry = Mock()
+        registry.get_metric.return_value = metric
+        with patch("pypex.metrics.get_registry", return_value=registry):
+            assert self.processor._extract_metric_scalar(entity, "x_metric") == 42.0
+
+    def test_mock_metrics_result_is_supported(self):
+        entity = Mock(spec=EntityAnalysisResult)
+        entity.metrics = Mock(spec=MetricsResult)
+        entity.metrics.get_metric_value.return_value = None
+        assert self.processor._extract_metric_scalar(entity, "x") is None
+
+    def test_composite_metric_is_used_for_thresholds_and_ranking(self):
+        heavy = _scalar_entity("heavy", {"x_metric": {"total": 30}})
+        light = _scalar_entity("light", {"x_metric": {"total": 2}})
+        project = _project_of(_file("a.py", [heavy, light]))
+
+        problematic = self.processor.find_problematic_entities(project, {"x_metric": 10})
+        assert [e.name for e in problematic["x_metric"]] == ["heavy"]
+
+        top = self.processor.get_top_entities_by_metric(project, "x_metric")
+        assert [e["entity_name"] for e in top] == ["heavy", "light"]
+        assert top[0]["metric_value"] == 30.0
+
+        agg = self.processor.aggregate_metrics(project, "x_metric", "sum")
+        assert agg["project_total"] == 32.0
+
+
+class TestAggregateFileKeys:
+    def test_unique_stems_keep_simple_key(self):
+        project = _project_of(
+            _file("test.py", [_scalar_entity("f", {"cyclomatic_complexity": 3})]),
+            _file("other.py", [_scalar_entity("g", {"cyclomatic_complexity": 5})]),
+        )
+        result = ResultsProcessor().aggregate_metrics(project, "cyclomatic_complexity", "sum")
+        assert result["file_test"] == 3
+        assert result["file_other"] == 5
+
+    def test_colliding_stems_do_not_overwrite_each_other(self):
+        project = _project_of(
+            _file("/proj/a/utils.py", [_scalar_entity("f", {"cyclomatic_complexity": 3})]),
+            _file("/proj/b/utils.py", [_scalar_entity("g", {"cyclomatic_complexity": 5})]),
+            _file("/proj/main.py", [_scalar_entity("h", {"cyclomatic_complexity": 7})]),
+        )
+        result = ResultsProcessor().aggregate_metrics(project, "cyclomatic_complexity", "sum")
+        assert result["file_a/utils"] == 3
+        assert result["file_b/utils"] == 5
+        assert result["file_main"] == 7
+        assert "file_utils" not in result
+        assert result["files_count"] == 3
+
+
+class TestProfileHonoredByThresholdLevel:
+    """strict >= normal >= permissive en número de entidades marcadas."""
+
+    VALUES = (5, 8, 12, 20, 40)
+
+    def _project(self):
+        entities = [_scalar_entity(f"f{v}", {"cyclomatic_complexity": v}) for v in self.VALUES]
+        return _project_of(_file("a.py", entities))
+
+    def _with_profile(self, profile):
+        from pypex.metrics.thresholds import ThresholdConfig
+
+        cfg = ThresholdConfig()
+        cfg.set_active_profile(profile)
+        return patch("pypex.core.results_processor.get_threshold_config", return_value=cfg)
+
+    def test_entities_by_threshold_level_follow_active_profile(self):
+        counts = {}
+        for profile in ("strict", "normal", "permissive"):
+            with self._with_profile(profile):
+                found = ResultsProcessor().get_entities_by_threshold_level(
+                    self._project(), "cyclomatic_complexity", "low"
+                )
+            counts[profile] = len(found)
+        assert counts["strict"] >= counts["normal"] >= counts["permissive"]
+        assert counts["strict"] > counts["permissive"]
+
+    def test_entities_with_file_info_follow_active_profile(self):
+        counts = {}
+        for profile in ("strict", "normal", "permissive"):
+            with self._with_profile(profile):
+                found = ResultsProcessor()._get_entities_with_file_info(
+                    self._project(), "cyclomatic_complexity", "low"
+                )
+            counts[profile] = len(found)
+        assert counts["strict"] >= counts["normal"] >= counts["permissive"]
+        assert counts["strict"] > counts["permissive"]
+
+    def test_explicit_profile_overrides_active_profile(self):
+        with self._with_profile("permissive"):
+            processor = ResultsProcessor()
+            strict = processor.get_entities_by_threshold_level(
+                self._project(), "cyclomatic_complexity", "low", profile="strict"
+            )
+            active = processor.get_entities_by_threshold_level(
+                self._project(), "cyclomatic_complexity", "low"
+            )
+        assert len(strict) > len(active)
+
+    def test_quality_report_normal_flags_at_least_as_many_as_permissive(self):
+        problematic = {}
+        for profile in ("normal", "permissive"):
+            with (
+                self._with_profile(profile),
+                patch("pypex.core.results_processor.get_config") as cfg,
+            ):
+                cfg.return_value.get.return_value = profile
+                report = ResultsProcessor().generate_quality_report(self._project())
+            assert report is not None
+            assert report["threshold_level"] == "medium"
+            problematic[profile] = report["problematic_entities"]["cyclomatic_complexity"]
+        assert problematic["normal"] >= problematic["permissive"]
+
+
+class TestProjectReportBoundaries:
+    def test_value_equal_to_threshold_moves_to_next_level(self):
+        """Coherente con ThresholdConfig.interpret_value: value == low ya no es 'low'."""
+        low = 10  # umbral por defecto de cyclomatic_complexity (perfil normal)
+        project = _project_of(
+            _file(
+                "a.py",
+                [
+                    _scalar_entity("below", {"cyclomatic_complexity": low - 1}),
+                    _scalar_entity("at", {"cyclomatic_complexity": low}),
+                ],
+            )
+        )
+        from pypex.metrics.thresholds import ThresholdConfig
+
+        with patch(
+            "pypex.core.results_processor.get_threshold_config", return_value=ThresholdConfig()
+        ):
+            report = ResultsProcessor().create_project_report(project)
+        assert report["complexity_distribution"] == {"low": 1, "medium": 1, "high": 0}

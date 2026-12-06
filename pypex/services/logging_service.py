@@ -86,6 +86,13 @@ _loggers: dict[str, logging.Logger] = {}
 # Archivo de log activo establecido por configure_logging()
 _active_log_file: str | Path | None = None
 
+# Logger padre de toda la jerarquía de PyPex: es el único que tiene handlers
+# (consola + un único FileHandler); los loggers "pypex.*" heredan de él.
+_PARENT_LOGGER_NAME = "pypex"
+
+# Archivos de log explícitos pedidos con get_logger(name, log_file=...)
+_explicit_log_files: dict[str, str | Path] = {}
+
 
 class IProgressBar(Protocol):
     """Interfaz para barras de progreso."""
@@ -495,9 +502,12 @@ def configure_logging(
         datefmt=logging_config["date_format"],
     )
 
-    # Aplicar a loggers existentes
-    for logger in _loggers.values():
-        _configure_logger_handlers(logger, log_file, logging_config)
+    # Handlers únicos (consola + archivo) en el logger padre "pypex"
+    _configure_parent_logger(logging_config)
+
+    # Aplicar a loggers existentes (los hijos de "pypex" solo heredan del padre)
+    for name, logger in _loggers.items():
+        _configure_logger_handlers(logger, _explicit_log_files.get(name), logging_config)
 
 
 def configure_progress_bars(prefer_rich: bool = True, prefer_tqdm: bool = True) -> None:
@@ -524,6 +534,11 @@ def get_logger(name: str, log_file: str | Path | None = None) -> logging.Logger:
     """
     Obtiene un logger configurado con el nombre especificado.
 
+    Los loggers ``pypex.*`` no tienen handlers propios: propagan al logger padre
+    ``"pypex"``, que es el único con handlers de consola y de archivo. Si se pasa
+    ``log_file`` (o el nombre no pertenece a PyPex) el logger se configura de forma
+    independiente.
+
     Args:
         name: Nombre del logger (típicamente __name__)
         log_file: Archivo de log opcional
@@ -531,14 +546,46 @@ def get_logger(name: str, log_file: str | Path | None = None) -> logging.Logger:
     Returns:
         Logger configurado
     """
+    if log_file is not None:
+        _explicit_log_files[name] = log_file
+        # Reconfigurar aunque ya exista en la caché: el archivo explícito manda
+        logger = logging.getLogger(name)
+        _loggers[name] = logger
+        _ensure_parent_logger()
+        _configure_logger_handlers(logger, log_file)
+        return logger
+
     if name in _loggers:
         return _loggers[name]
 
     logger = logging.getLogger(name)
-    _configure_logger_handlers(logger, log_file)
+    _ensure_parent_logger()
+    _configure_logger_handlers(logger, _explicit_log_files.get(name))
     _loggers[name] = logger
 
     return logger
+
+
+def _close_handlers(logger: logging.Logger) -> None:
+    """Quita y cierra todos los handlers de un logger."""
+    for handler in logger.handlers[:]:
+        logger.removeHandler(handler)
+        handler.close()
+
+
+def _is_pypex_child(logger: logging.Logger) -> bool:
+    return logger.name.startswith(f"{_PARENT_LOGGER_NAME}.")
+
+
+def _ensure_parent_logger() -> None:
+    """Configura el logger padre ``pypex`` si todavía no tiene handlers."""
+    if not logging.getLogger(_PARENT_LOGGER_NAME).handlers:
+        _configure_parent_logger()
+
+
+def _configure_parent_logger(logging_config: dict[str, Any] | None = None) -> None:
+    """Configura los handlers del logger padre ``pypex`` (los hijos heredan de él)."""
+    _configure_direct_logger(logging.getLogger(_PARENT_LOGGER_NAME), None, logging_config)
 
 
 def _configure_logger_handlers(
@@ -546,7 +593,28 @@ def _configure_logger_handlers(
     log_file: str | Path | None = None,
     logging_config: dict[str, Any] | None = None,
 ) -> None:
-    """Configura los handlers de un logger específico."""
+    """Configura los handlers de un logger específico.
+
+    * ``pypex.*`` sin ``log_file`` explícito: sin handlers propios, nivel ``NOTSET``
+      y propagación al padre ``pypex`` (así hay un único ``FileHandler``).
+    * Resto de casos (el propio ``pypex``, ``log_file`` explícito o loggers ajenos a
+      PyPex): handlers propios y sin propagación.
+    """
+    if log_file is None and _is_pypex_child(logger):
+        _close_handlers(logger)
+        logger.propagate = True
+        logger.setLevel(logging.NOTSET)
+        return
+
+    _configure_direct_logger(logger, log_file, logging_config)
+
+
+def _configure_direct_logger(
+    logger: logging.Logger,
+    log_file: str | Path | None = None,
+    logging_config: dict[str, Any] | None = None,
+) -> None:
+    """Instala handlers de consola y archivo directamente en ``logger``."""
     # Obtener configuración actual
     if logging_config is None:
         logging_config = _get_logging_config()
@@ -554,10 +622,8 @@ def _configure_logger_handlers(
     console_level = _normalize_log_level(logging_config["console_level"], logging.INFO)
     file_level = _normalize_log_level(logging_config["file_level"], logging.DEBUG)
 
-    # Limpiar handlers existentes
-    for handler in logger.handlers[:]:
-        logger.removeHandler(handler)
-        handler.close()
+    # Limpiar handlers existentes (cerrándolos para no filtrar descriptores)
+    _close_handlers(logger)
 
     # Los loggers de PyPex tienen sus propios handlers; sin esto el mensaje
     # se emitiría también por el handler raíz que añade logging.basicConfig()
@@ -587,6 +653,7 @@ def _configure_logger_handlers(
 
     # Handler de archivo si se especifica
     if effective_log_file:
+        Path(effective_log_file).parent.mkdir(parents=True, exist_ok=True)
         file_handler = logging.FileHandler(effective_log_file, encoding="utf-8")
         file_handler.setLevel(file_level)
         file_formatter = logging.Formatter(
