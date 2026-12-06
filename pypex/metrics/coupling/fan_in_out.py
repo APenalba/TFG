@@ -1,5 +1,7 @@
 """Módulo para calcular métricas de acoplamiento Fan-In y Fan-Out."""
 
+from collections import defaultdict
+
 from pypex.metrics.base import BaseMetric
 from pypex.parser.code_entities import (
     Class,
@@ -173,109 +175,184 @@ class FanInOutMetric(BaseMetric):
             "high": 20.0,
         }
 
-        self._call_graph: dict[str, set[str]] = {}  # Caché de grafo de llamadas
-
     def _build_call_graph(self, project: Project) -> dict[str, set[str]]:
-        """Construye un grafo de llamadas para el proyecto completo.
+        """Construye el grafo de llamadas del proyecto completo.
+
+        La función es pura: construye y devuelve un grafo nuevo en cada llamada y no
+        guarda estado en la instancia, por lo que no hay caché obsoleta entre proyectos.
 
         Args:
             project: Proyecto a analizar.
 
         Returns:
-            Dict[str, Set[str]]: Grafo de llamadas (quién llama a quién).
+            Dict[str, Set[str]]: Para cada entidad (``módulo::nombre.calificado``), el
+            conjunto de entidades que la llaman (Fan-In).
         """
-        # Solo construir el grafo si no está ya en caché
-        if not self._call_graph:
-            logger.debug("Construyendo grafo de llamadas para el proyecto")
-            call_graph: dict[str, set[str]] = {}
+        return self._build_call_graph_for_modules(project.modules)
 
-            # Registrar todas las entidades primero
-            for module in project.modules:
-                module_path = str(module.path) if module.path else module.name
+    def _build_call_graph_for_modules(self, modules: list[Module]) -> dict[str, set[str]]:
+        """Construye el grafo de llamadas restringido a un conjunto de módulos.
 
-                # Registrar funciones
-                for func in module.functions:
-                    func_key = f"{module_path}::{func.name}"
-                    call_graph[func_key] = set()
-
-                # Registrar métodos
-                for cls in module.classes:
-                    for method in cls.methods:
-                        method_key = f"{module_path}::{cls.name}.{method.name}"
-                        call_graph[method_key] = set()
-
-            # Registrar llamadas
-            for module in project.modules:
-                module_path = str(module.path) if module.path else module.name
-
-                # Registrar llamadas de funciones
-                for func in module.functions:
-                    func_key = f"{module_path}::{func.name}"
-                    for called in func.calls:
-                        # Buscar entidad llamada en el grafo
-                        for entity_key in call_graph:
-                            if entity_key.endswith(f"::{called}") or entity_key.endswith(
-                                f".{called}"
-                            ):
-                                # Registrar la llamada
-                                call_graph[entity_key].add(func_key)
-
-                # Registrar llamadas de métodos
-                for cls in module.classes:
-                    for method in cls.methods:
-                        method_key = f"{module_path}::{cls.name}.{method.name}"
-                        for called in method.calls:
-                            # Buscar entidad llamada en el grafo
-                            for entity_key in call_graph:
-                                if entity_key.endswith(f"::{called}") or entity_key.endswith(
-                                    f".{called}"
-                                ):
-                                    # Registrar la llamada
-                                    call_graph[entity_key].add(method_key)
-
-            self._call_graph = call_graph
-
-        return self._call_graph
-
-    def _get_fan_in(self, entity_key: str, call_graph: dict[str, set[str]]) -> int:
-        """Obtiene el Fan-In de una entidad.
+        Cada función y método se indexa por clave canónica ``{módulo}::{qualname}``, por
+        el qname exacto de Astroid, por ``{módulo}.{qualname}``, por ``Clase.método`` y
+        por nombre simple (funciones). Las llamadas de cada entidad se resuelven por
+        prioridad: qname exacto, ``self.<m>`` dentro de la misma clase, nombre calificado
+        (``Clase.método`` / ``mod.func``) y, si no hay punto, nombre simple de función.
+        Las llamadas ambiguas o no resolubles se ignoran, igual que las autollamadas.
 
         Args:
-            entity_key: Clave de la entidad en el grafo.
-            call_graph: Grafo de llamadas.
+            modules: Módulos entre los que se resuelven las llamadas.
 
         Returns:
-            int: Número de entidades que llaman a esta entidad.
+            Dict[str, Set[str]]: Para cada entidad, el conjunto de entidades que la llaman.
         """
-        # Fan-In: cuántas entidades llaman a esta entidad
-        if entity_key in call_graph:
-            return len(call_graph[entity_key])
-        return 0
+        entities = self._collect_entities(modules)
 
-    def _get_fan_out(
+        by_qname: dict[str, set[str]] = defaultdict(set)
+        by_qualified: dict[str, set[str]] = defaultdict(set)
+        by_bare: dict[str, set[str]] = defaultdict(set)
+        module_functions: dict[str, dict[str, str]] = defaultdict(dict)
+        class_methods: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
+
+        for key, module_id, module, class_qualname, entity in entities:
+            qualname = f"{class_qualname}.{entity.name}" if class_qualname else entity.name
+            qname = self._astroid_qname(entity)
+            if qname:
+                by_qname[qname].add(key)
+            by_qualified[f"{module.name}.{qualname}"].add(key)
+            if class_qualname:
+                by_qualified[f"{class_qualname.rsplit('.', 1)[-1]}.{entity.name}"].add(key)
+                by_qualified[qualname].add(key)
+                class_methods[(module_id, class_qualname)][entity.name] = key
+            else:
+                by_bare[entity.name].add(key)
+                module_functions[module_id][entity.name] = key
+
+        call_graph: dict[str, set[str]] = {key: set() for key, *_ in entities}
+
+        for caller_key, module_id, _module, class_qualname, entity in entities:
+            receivers = {"self"}
+            if class_qualname:
+                first_param = self._first_parameter(entity)
+                if first_param:
+                    receivers.add(first_param)
+
+            for call in entity.calls:
+                callee_key = self._resolve_call(
+                    call,
+                    receivers if class_qualname else set(),
+                    class_methods.get((module_id, class_qualname or ""), {}),
+                    by_qname,
+                    by_qualified,
+                    module_functions.get(module_id, {}),
+                    by_bare,
+                )
+                if callee_key is not None and callee_key != caller_key:
+                    call_graph[callee_key].add(caller_key)
+
+        return call_graph
+
+    @staticmethod
+    def _unique(candidates: set[str] | None) -> str | None:
+        """Devuelve el único candidato, o None si no hay o es ambiguo."""
+        if candidates and len(candidates) == 1:
+            return next(iter(candidates))
+        return None
+
+    def _resolve_call(
         self,
-        entity_key: str,
-        entity_calls: set[str],
-        call_graph: dict[str, set[str]],
-    ) -> int:
-        """Obtiene el Fan-Out de una entidad.
+        call: str,
+        receivers: set[str],
+        own_methods: dict[str, str],
+        by_qname: dict[str, set[str]],
+        by_qualified: dict[str, set[str]],
+        module_functions: dict[str, str],
+        by_bare: dict[str, set[str]],
+    ) -> str | None:
+        """Resuelve una llamada a la clave de la entidad llamada (o None)."""
+        # 1. qname exacto de Astroid
+        resolved = self._unique(by_qname.get(call))
+        if resolved is not None:
+            return resolved
 
-        Args:
-            entity_key: Clave de la entidad en el grafo.
-            entity_calls: Conjunto de llamadas que hace la entidad.
-            call_graph: Grafo de llamadas.
+        # 2. self.<m> / cls.<m> dentro de la misma clase
+        prefix, _, name = call.rpartition(".")
+        if prefix in receivers and name in own_methods:
+            return own_methods[name]
 
-        Returns:
-            int: Número de entidades a las que llama esta entidad.
-        """
-        # Fan-Out: cuántas entidades llama esta entidad
-        count = 0
-        for called in entity_calls:
-            for entity in call_graph:
-                if entity.endswith(f"::{called}") or entity.endswith(f".{called}"):
-                    count += 1
-                    break
-        return count
+        # 3. Nombre calificado: Clase.método o módulo.función
+        resolved = self._unique(by_qualified.get(call))
+        if resolved is not None:
+            return resolved
+
+        # 4. Nombre simple de función (sin punto): primero el módulo propio
+        if "." not in call:
+            if call in module_functions:
+                return module_functions[call]
+            return self._unique(by_bare.get(call))
+
+        return None
+
+    def _collect_entities(
+        self, modules: list[Module]
+    ) -> list[tuple[str, str, Module, str | None, Function]]:
+        """Lista (clave, id de módulo, módulo, qualname de clase, función) de cada entidad."""
+        entities: list[tuple[str, str, Module, str | None, Function]] = []
+
+        def add_class(module_id: str, module: Module, cls: Class, prefix: str) -> None:
+            class_qualname = f"{prefix}{cls.name}"
+            for method in cls.methods:
+                key = f"{module_id}::{class_qualname}.{method.name}"
+                entities.append((key, module_id, module, class_qualname, method))
+            for inner in cls.inner_classes:
+                add_class(module_id, module, inner, f"{class_qualname}.")
+
+        for module in modules:
+            module_id = str(module.path) if module.path else module.name
+            for func in module.functions:
+                entities.append((f"{module_id}::{func.name}", module_id, module, None, func))
+            for cls in module.classes:
+                add_class(module_id, module, cls, "")
+
+        return entities
+
+    @staticmethod
+    def _astroid_qname(entity: Function) -> str | None:
+        """qname exacto de Astroid de la entidad, si el nodo está disponible."""
+        node = entity.astroid_node
+        if node is None or not hasattr(node, "qname"):
+            return None
+        try:
+            qname = node.qname()
+        except Exception:
+            return None
+        return qname if isinstance(qname, str) else None
+
+    @staticmethod
+    def _first_parameter(function: Function) -> str | None:
+        """Nombre del primer parámetro (self/cls) de un método."""
+        if not function.parameters:
+            return None
+        first = function.parameters[0]
+        return first if isinstance(first, str) else first.name
+
+    def _fan_in_stats(self, call_graph: dict[str, set[str]]) -> dict[str, float]:
+        """Estadísticas de Fan-In a partir del grafo de llamadas."""
+        fan_ins = [len(callers) for callers in call_graph.values()]
+        total = float(sum(fan_ins))
+        return {
+            "avg_fan_in": total / len(fan_ins) if fan_ins else 0.0,
+            "max_fan_in": float(max(fan_ins)) if fan_ins else 0.0,
+            "total_fan_in": total,
+        }
+
+    @staticmethod
+    def _fan_out_stats(fan_outs: list[float]) -> dict[str, float]:
+        """Estadísticas de Fan-Out (número de llamadas distintas por entidad)."""
+        return {
+            "avg_fan_out": sum(fan_outs) / len(fan_outs) if fan_outs else 0.0,
+            "max_fan_out": float(max(fan_outs)) if fan_outs else 0.0,
+        }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula el acoplamiento Fan-Out para una función.
@@ -284,7 +361,8 @@ class FanInOutMetric(BaseMetric):
         (ya que las llamadas están disponibles directamente). El Fan-In requeriría
         análisis de todo el proyecto.
 
-        Esta implementación simplificada cuenta solo las llamadas directas de la función.
+        Cuenta las llamadas distintas que realiza la función. El Fan-In real se calcula
+        en ``calculate_module`` y ``calculate_project`` con el grafo de llamadas.
 
         Args:
             function: Función a analizar.
@@ -293,7 +371,7 @@ class FanInOutMetric(BaseMetric):
             float: Fan-Out de la función (número de llamadas que hace).
         """
         logger.debug(f"Calculando Fan-Out para función: {function.name}")
-        return len(function.calls)
+        return float(len(function.calls))
 
     def calculate_class(self, cls: Class) -> dict[str, float]:
         """Calcula estadísticas de acoplamiento Fan-In/Fan-Out para una clase.
@@ -384,6 +462,9 @@ class FanInOutMetric(BaseMetric):
             "inheritance_coupling": total_inheritance_coupling,
             "entity_count": len(all_couplings),
             "highly_coupled_entities": len([c for c in all_couplings if c >= 6]),
+            # Fan-In real: llamadas entre entidades del propio módulo
+            **self._fan_in_stats(self._build_call_graph_for_modules([module])),
+            **self._fan_out_stats(all_couplings),
         }
 
         return result
@@ -437,6 +518,9 @@ class FanInOutMetric(BaseMetric):
             "module_count": module_count,
             "entity_count": len(all_couplings),
             "highly_coupled_entities": len([c for c in all_couplings if c >= 6]),
+            # Fan-In real: llamadas resueltas entre todas las entidades del proyecto
+            **self._fan_in_stats(self._build_call_graph(project)),
+            **self._fan_out_stats(all_couplings),
         }
 
         return result
