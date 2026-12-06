@@ -221,13 +221,16 @@ class AdvancedCouplingMetric(BaseMetric):
             "high": 20.0,
         }
 
-    def get_distance_thresholds(self) -> dict[str, float]:
+    def get_distance_thresholds(self, profile: str | None = None) -> dict[str, float]:
         """Obtiene los umbrales para la distancia a la secuencia principal (D ∈ [0, 1]).
 
         Returns:
             Dict[str, float]: Umbrales {low, medium, high} en la escala de D.
         """
-        return {"low": 0.2, "medium": 0.4, "high": 0.7}
+        base = {"low": 0.2, "medium": 0.4, "high": 0.7}
+        caps = {"low": 0.35, "medium": 0.65, "high": 0.90}
+        multiplier = get_threshold_config().get_profile_multiplier(profile)
+        return {key: min(value * multiplier, caps[key]) for key, value in base.items()}
 
     def interpret_distance(self, distance: float) -> str:
         """Interpreta la distancia a la secuencia principal con su propia escala.
@@ -240,8 +243,7 @@ class AdvancedCouplingMetric(BaseMetric):
         Returns:
             str: Nivel de complejidad (``ComplexityLevel.*.value``).
         """
-        multiplier = get_threshold_config().get_profile_multiplier()
-        thresholds = {k: v * multiplier for k, v in self.get_distance_thresholds().items()}
+        thresholds = self.get_distance_thresholds()
         if distance < thresholds["low"]:
             return ComplexityLevel.LOW.value
         if distance < thresholds["medium"]:
@@ -250,7 +252,12 @@ class AdvancedCouplingMetric(BaseMetric):
             return ComplexityLevel.HIGH.value
         return ComplexityLevel.VERY_HIGH.value
 
-    def interpret(self, value: float, component: str | None = None) -> str:
+    def interpret(
+        self,
+        value: float,
+        component: str | None = None,
+        entity_type: str | None = None,
+    ) -> str:
         """Interpreta un valor; la distancia a la secuencia principal usa su propia escala.
 
         Args:
@@ -261,9 +268,18 @@ class AdvancedCouplingMetric(BaseMetric):
         Returns:
             str: Nivel de complejidad.
         """
-        if component in ("distance_main_sequence", "avg_distance_main_sequence", "max_distance"):
+        if component in (
+            "distance_main_sequence",
+            "avg_distance_main_sequence",
+            "max_distance",
+        ) or (component is None and entity_type in ("module", "módulo", "project", "proyecto")):
             return self.interpret_distance(value)
         return super().interpret(value)
+
+    def get_thresholds_for_entity(self, entity_type: str | None = None) -> dict[str, float]:
+        if entity_type in ("module", "módulo", "project", "proyecto"):
+            return self.get_distance_thresholds()
+        return self.get_thresholds()
 
     @staticmethod
     def _is_builtin_call(call: str) -> bool:
@@ -430,11 +446,32 @@ class AdvancedCouplingMetric(BaseMetric):
         for module in project.modules:
             ca_counts[module.name] = 0
 
-        # Contar dependencias entre módulos del proyecto
+        def resolved_dependencies(module: Module) -> set[str]:
+            resolved: set[str] = set()
+            for imp in module.imports:
+                imported = imp.module
+                if imp.level > 0:
+                    parts = module.name.split(".")
+                    if not module.is_package_init and parts:
+                        parts.pop()
+                    for _ in range(max(imp.level - 1, 0)):
+                        if parts:
+                            parts.pop()
+                    if imported:
+                        parts.extend(imported.split("."))
+                    imported = ".".join(parts)
+                if imported in module_names:
+                    resolved.add(imported)
+                for name in imp.names:
+                    candidate = f"{imported}.{name}" if imported else name
+                    if candidate in module_names:
+                        resolved.add(candidate)
+            return resolved
+
+        # Contar dependencias entre módulos del proyecto, normalizando imports relativos.
         for module in project.modules:
-            # dependencies es un conjunto: cada módulo importador cuenta una sola vez
-            for dep in module.dependencies:
-                if dep in module_names and dep != module.name:
+            for dep in resolved_dependencies(module):
+                if dep != module.name:
                     ca_counts[dep] += 1
 
         # Recopilar métricas de todos los módulos
@@ -538,16 +575,32 @@ class AdvancedCouplingMetric(BaseMetric):
         Returns:
             float: Valor agregado de acoplamiento avanzado.
         """
-        result = self.calculate(entity)
-        if not isinstance(result, dict):
-            # None, o el valor escalar de una función (no aplica)
-            return 0.0
+        entity_type = (
+            "class"
+            if isinstance(entity, Class)
+            else "module"
+            if isinstance(entity, Module)
+            else "project"
+            if isinstance(entity, Project)
+            else "function"
+        )
+        value = self.aggregate_result(self.calculate(entity), entity_type)
+        return value if value is not None else 0.0
 
-        if isinstance(entity, Class):
-            return result.get("cbo", 0.0)
-        elif isinstance(entity, Module):
-            return result.get("distance_main_sequence", 0.0)
-        elif isinstance(entity, Project):
-            return result.get("avg_distance_main_sequence", 0.0)
+    def aggregate_result(
+        self, result: float | dict[str, float] | None, entity_type: str | None = None
+    ) -> float | None:
+        if result is None:
+            return None
+        if not isinstance(result, dict):
+            return float(result)
+        if entity_type == "class":
+            keys: tuple[str, ...] = ("cbo",)
+        elif entity_type == "module":
+            keys = ("distance_main_sequence", "max_distance")
         else:
-            return 0.0
+            keys = ("avg_distance_main_sequence", "max_distance")
+        for key in keys:
+            if key in result:
+                return float(result[key])
+        return super().aggregate_result(result, entity_type)

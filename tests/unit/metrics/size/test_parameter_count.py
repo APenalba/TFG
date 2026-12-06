@@ -306,7 +306,9 @@ class TestParameterCountCalculateDispatch:
         cls.methods = [method]
 
         assert self.metric.calculate(method) == 1.0
-        assert self.metric.calculate(cls) == 1.0
+        result = self.metric.calculate(cls)
+        assert isinstance(result, dict)
+        assert result["avg_parameters"] == 1.0
 
     def test_aggregated_value_is_zero_for_none(self):
         assert self.metric.get_aggregated_value(Module(name="m")) == 0.0

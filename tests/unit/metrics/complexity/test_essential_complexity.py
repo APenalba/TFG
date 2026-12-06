@@ -471,10 +471,8 @@ class TestEssentialComplexityEdgeCases:
 
         aggregated = self.metric.get_aggregated_value(cls)
 
-        # La implementación base suma todos los valores numéricos del diccionario
-        # average=2.0, max=3.0, min=1.0, method_count=3.0, high_essential_methods=0.0
-        expected_sum = 2.0 + 3.0 + 1.0 + 3.0 + 0.0  # = 9.0
-        assert aggregated == expected_sum
+        # Para clases, se usa la complejidad máxima de sus métodos.
+        assert aggregated == 3.0
 
     def test_get_aggregated_value_module(self):
         """Test get_aggregated_value para módulo."""
@@ -903,10 +901,8 @@ class TestEssentialComplexityAdvancedEdgeCases:
 
         aggregated = self.metric.get_aggregated_value(cls)
 
-        # La implementación base suma todos los valores del resultado
-        class_result = self.metric.calculate_class(cls)
-        expected_sum = sum(class_result.values())
-        assert aggregated == expected_sum
+        # Para clases, se usa el máximo en lugar de sumar estadísticas.
+        assert aggregated == 5.0
 
     def test_class_with_methods_without_astroid_nodes(self):
         """Test clase con métodos sin nodos AST."""

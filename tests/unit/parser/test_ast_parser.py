@@ -5,7 +5,7 @@ import ast
 import astroid
 import pytest
 
-from pypex.parser.ast_parser import ASTParser
+from pypex.parser.ast_parser import ASTParser, resolve_module_name
 
 
 @pytest.fixture
@@ -132,3 +132,26 @@ class TestASTParser:
         assert len(imports) == 2
         assert "os" in imports
         assert "pathlib" in imports
+
+    def test_resolve_module_name_uses_package_path(self, tmp_path):
+        package = tmp_path / "pypex" / "core"
+        package.mkdir(parents=True)
+        (tmp_path / "pypex" / "__init__.py").touch()
+        (package / "__init__.py").touch()
+        assert resolve_module_name(package / "analyzer.py") == "pypex.core.analyzer"
+        assert resolve_module_name(tmp_path / "pypex" / "__init__.py") == "pypex"
+
+    def test_resolve_module_name_project_root_and_fallback(self, tmp_path):
+        file_path = tmp_path / "flat" / "consumer.py"
+        file_path.parent.mkdir()
+        file_path.touch()
+        assert resolve_module_name(file_path, tmp_path) == "flat.consumer"
+        assert resolve_module_name(file_path) == "consumer"
+
+    def test_parse_with_astroid_sets_dotted_package_name(self, ast_parser, tmp_path):
+        package = tmp_path / "pkg"
+        package.mkdir()
+        (package / "__init__.py").touch()
+        module_path = package / "consumer.py"
+        module_path.write_text("def run(): pass\n", encoding="utf-8")
+        assert ast_parser.parse_with_astroid(module_path).name == "pkg.consumer"

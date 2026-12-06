@@ -326,18 +326,23 @@ class NestingDepth(BaseMetric):
         Returns:
             float: Valor agregado de profundidad.
         """
-        result = self.calculate(entity)
+        result = self.aggregate_result(
+            self.calculate(entity),
+            "class" if isinstance(entity, Class) else "function",
+        )
+        return result if result is not None else 0.0
 
+    def aggregate_result(
+        self, result: float | dict[str, float] | None, entity_type: str | None = None
+    ) -> float | None:
+        if result is None:
+            return None
         if isinstance(result, (int, float)):
             return float(result)
-
-        if isinstance(result, dict):
-            # Buscar claves de valor máximo
-            for key in ["max_depth", "total"]:
-                if key in result:
-                    return float(result[key])
-
-        return 0.0
+        for key in ("max_depth", "total"):
+            if key in result:
+                return float(result[key])
+        return super().aggregate_result(result, entity_type)
 
     def interpret_nesting_level(self, depth: float) -> str:
         """Interpreta el nivel de profundidad de anidamiento.

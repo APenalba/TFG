@@ -313,10 +313,8 @@ class TestGeneratorComplexityEdgeCases:
 
         aggregated = self.metric.get_aggregated_value(cls)
 
-        # Para clases, get_aggregated_value suma todos los valores del diccionario
-        # average=1.0, max=2.0, method_count=3.0, generator_methods=2.0
-        # Suma total = 1.0 + 2.0 + 3.0 + 2.0 = 8.0
-        assert aggregated == 8.0
+        # Para clases, se usa el máximo de complejidad y no se suman estadísticas.
+        assert aggregated == 2.0
 
     def test_get_aggregated_value_module(self):
         """Test get_aggregated_value para módulo."""

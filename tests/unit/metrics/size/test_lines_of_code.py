@@ -676,19 +676,22 @@ class TestLinesOfCodeEdgeCases:
         for method in cls.methods:
             method.source_lines_of_code = 5
         result = self.metric.calculate(cls)
-        assert result == 25.0
+        assert isinstance(result, dict)
+        assert result["total_sloc"] == 25.0
 
         # Módulo
         module = self.factory.create_module_with_entities("test_module")
         module.source_lines_of_code = 50
         result = self.metric.calculate(module)
-        assert result == 50.0
+        assert isinstance(result, dict)
+        assert result["total_sloc"] == 50.0
 
         # Proyecto
         project = self.factory.create_project_with_modules("test_project")
         project.modules[0].source_lines_of_code = 100
         result = self.metric.calculate(project)
-        assert result == 100.0
+        assert isinstance(result, dict)
+        assert result["total_sloc"] == 100.0
 
     def test_get_aggregated_value(self):
         """Test get_aggregated_value para diferentes entidades."""
@@ -753,6 +756,20 @@ class TestLinesOfCodeIntegration:
 
         assert isinstance(thresholds, dict)
         # Verificar que hay umbrales para diferentes niveles
+
+    def test_entity_threshold_scales(self):
+        assert self.metric.get_thresholds_for_entity("class") == {
+            "low": 200.0,
+            "medium": 500.0,
+            "high": 1000.0,
+        }
+        assert self.metric.get_thresholds_for_entity("module") == {
+            "low": 500.0,
+            "medium": 1500.0,
+            "high": 3000.0,
+        }
+        assert self.metric.interpret(201.0, entity_type="class") == "Media"
+        assert self.metric.interpret(501.0, entity_type="project") == "Media"
 
     def test_interpretation_with_known_values(self):
         """Verifica interpretación con valores conocidos."""

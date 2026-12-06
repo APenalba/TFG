@@ -178,19 +178,65 @@ class AstroidNodeVisitor:
             ):
                 try:
                     inferred_called_list = call_node.func.infer()
+                    resolved = False
                     for inferred_called in inferred_called_list:
                         if inferred_called is not astroid.Uninferable and hasattr(
                             inferred_called, "qname"
                         ):
                             self.module_call_graph[q_name].add(inferred_called.qname())
+                            resolved = True
+                    if not resolved:
+                        imported_call = self._resolve_imported_call(call_node.func)
+                        if imported_call:
+                            self.module_call_graph[q_name].add(imported_call)
                 except astroid.InferenceError:
                     func_str = call_node.func.as_string()
-                    if func_str:
+                    imported_call = self._resolve_imported_call(call_node.func)
+                    if imported_call:
+                        self.module_call_graph[q_name].add(imported_call)
+                    elif func_str:
                         self.module_call_graph[q_name].add(func_str)
                 except Exception as e:
                     logger.debug(
                         f"Could not process call in {q_name}: {call_node.func.as_string()} due to {e}"
                     )
+
+    def _resolve_imported_call(self, func_expr: astroid_nodes.NodeNG) -> str | None:
+        """Resolve a call through its import binding without requiring inference."""
+        attrs: list[str] = []
+        root = func_expr
+        while isinstance(root, astroid_nodes.Attribute):
+            attrs.insert(0, root.attrname)
+            root = root.expr
+        if not isinstance(root, astroid_nodes.Name):
+            return None
+
+        try:
+            bindings = root.lookup(root.name)[1]
+        except (astroid.InferenceError, KeyError):
+            return None
+
+        for binding in bindings:
+            if isinstance(binding, astroid_nodes.Import):
+                for mod, alias in binding.names:
+                    if (alias or mod.split(".")[0]) == root.name:
+                        prefix = mod if alias else root.name
+                        return ".".join([prefix, *attrs])
+            elif isinstance(binding, astroid_nodes.ImportFrom):
+                package_parts = self.module_node.name.split(".")
+                if not self.module_node.package and package_parts:
+                    package_parts.pop()
+                for _ in range(max(binding.level - 1, 0)):
+                    if package_parts:
+                        package_parts.pop()
+                if binding.modname:
+                    package_parts.extend(binding.modname.split("."))
+                imported_module = ".".join(package_parts)
+                for imported_name, alias in binding.names:
+                    if (alias or imported_name) == root.name:
+                        target = [imported_module, imported_name, *attrs]
+                        return ".".join(part for part in target if part)
+        return None
 
     @staticmethod
     def _annotation_at(annotations: list[astroid_nodes.NodeNG | None], index: int) -> str | None:

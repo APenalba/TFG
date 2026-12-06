@@ -176,7 +176,12 @@ class IMetric(ABC):
         """
 
     @abstractmethod
-    def interpret(self, value: float, component: str | None = None) -> str:
+    def interpret(
+        self,
+        value: float,
+        component: str | None = None,
+        entity_type: str | None = None,
+    ) -> str:
         """Interpreta un valor de la métrica utilizando ThresholdConfig.
 
         Args:
@@ -190,6 +195,36 @@ class IMetric(ABC):
                 ``"Alta"`` o ``"Muy Alta"``.
         """
         return get_threshold_config().interpret_value(self.name, value).value
+
+    def get_thresholds_for_entity(self, entity_type: str | None = None) -> dict[str, float]:
+        """Return thresholds appropriate for an entity type."""
+        return self.get_thresholds()
+
+    def aggregate_result(
+        self, result: float | dict[str, float] | None, entity_type: str | None = None
+    ) -> float | None:
+        """Convert a rich metric result to one comparable value when possible."""
+        if result is None:
+            return None
+        if isinstance(result, (int, float)) and not isinstance(result, bool):
+            return float(result)
+        if isinstance(result, dict):
+            for key in ("total", "sum", "aggregate", "value"):
+                value = result.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    return float(value)
+            for key in ("max", "max_depth", "average", "average_depth", "avg_depth"):
+                value = result.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    return float(value)
+            values = [
+                value
+                for value in result.values()
+                if isinstance(value, (int, float)) and not isinstance(value, bool)
+            ]
+            if values:
+                return float(sum(values))
+        return None
 
     def get_aggregated_value(self, entity: CodeEntity) -> float:
         """Obtiene un valor agregado simple para usar con thresholds.
@@ -393,7 +428,12 @@ class BaseMetric(IMetric):
         )
         return {"low": 5.0, "medium": 10.0, "high": 15.0}
 
-    def interpret(self, value: float, component: str | None = None) -> str:
+    def interpret(
+        self,
+        value: float,
+        component: str | None = None,
+        entity_type: str | None = None,
+    ) -> str:
         """Interpreta un valor de la métrica utilizando ThresholdConfig.
 
         Args:
@@ -407,3 +447,21 @@ class BaseMetric(IMetric):
                 ``"Alta"`` o ``"Muy Alta"``.
         """
         return get_threshold_config().interpret_value(self.name, value).value
+
+    def get_thresholds_for_entity(self, entity_type: str | None = None) -> dict[str, float]:
+        return self.get_thresholds()
+
+    def get_aggregated_value(self, entity: CodeEntity) -> float:
+        entity_type = (
+            "function"
+            if isinstance(entity, Function)
+            else "class"
+            if isinstance(entity, Class)
+            else "module"
+            if isinstance(entity, Module)
+            else "project"
+            if isinstance(entity, Project)
+            else None
+        )
+        value = self.aggregate_result(self.calculate(entity), entity_type)
+        return value if value is not None else 0.0
