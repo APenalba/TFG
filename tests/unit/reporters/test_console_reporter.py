@@ -905,7 +905,8 @@ class TestColorEnvironment:
         assert ConsoleReporter(output_stream=io.StringIO())._should_use_colors() is True
 
 
-def test_generate_report_computes_quality_once(project, monkeypatch):
+def test_generate_report_computes_quality_once(monkeypatch):
+    project = _project(_good(), _bad(), _broken())
     reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False)
     calls = {"basic": 0, "advanced": 0}
     basic, advanced = (
