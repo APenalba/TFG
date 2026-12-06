@@ -424,6 +424,9 @@ Resumen de su contenido (el archivo completo incluye además los umbrales de las
 # Formato: console, html, json (equivale a --format)
 output_format: "console"
 
+# Ruta del reporte (equivale a --output; obligatoria con html y json)
+# output_path: "reporte.html"
+
 # Detalle en consola: quiet, normal, verbose, debug (equivale a --verbosity)
 verbosity: "normal"
 
@@ -484,7 +487,7 @@ Salida con tablas y colores (Rich) y cuatro niveles de verbosidad (ver [`pypex a
 pypex analyze --format html --output reporte.html ./proyecto
 ```
 
-Genera un único archivo `.html` autocontenido (estilos, scripts e iconos incrustados; no carga recursos externos). Contenido:
+Genera un único archivo `.html` autocontenido (requiere `--output` o `output_path`; estilos, scripts e iconos incrustados; no carga recursos externos). Contenido:
 
 - **Barra lateral** con tres paneles: explorador con el árbol jerárquico de paquetes y módulos y búsqueda en tiempo real; navegación entre las secciones del análisis; y documentación de métricas.
 - **Resumen del proyecto** con indicadores clave: archivos totales, exitosos y fallidos, líneas de código, tasa de éxito, entidades y errores críticos.
@@ -498,7 +501,11 @@ El [reporte del propio PyPex](https://apenalba.github.io/TFG) se genera con este
 
 ### JSON (`json`)
 
-Datos estructurados para procesarlos con otras herramientas. El siguiente extracto es real (de `pypex analyze --format json pypex/metrics/thresholds.py`): muestra las claves de primer nivel y una función completa.
+```bash
+pypex analyze --format json --output datos.json ./proyecto
+```
+
+Datos estructurados para procesarlos con otras herramientas (requiere `--output` o `output_path`). El siguiente extracto es real (de `pypex analyze --format json --output datos.json pypex/metrics/thresholds.py`): muestra las claves de primer nivel y una función completa.
 
 ```json
 {

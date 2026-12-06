@@ -250,7 +250,14 @@ class TestScoringHelpers:
 
     @pytest.mark.parametrize(
         ("complexity", "color"),
-        [(5, Colors.GREEN), (6, Colors.YELLOW), (11, Colors.RED), (21, Colors.BRIGHT_RED)],
+        [
+            (4, Colors.GREEN),
+            (5, Colors.YELLOW),
+            (9, Colors.YELLOW),
+            (10, Colors.RED),
+            (19, Colors.RED),
+            (20, Colors.BRIGHT_RED),
+        ],
     )
     def test_complexity_color(self, stub_thresholds, complexity, color):
         assert (
@@ -272,10 +279,21 @@ class TestScoringHelpers:
             "pypex.metrics.thresholds.get_threshold_config", lambda: CustomThresholds()
         )
         reporter = ConsoleReporter(output_stream=io.StringIO())
-        assert reporter._get_complexity_color(2, "fan_in_out") == Colors.YELLOW
+        assert reporter._get_complexity_color(1, "fan_in_out") == Colors.YELLOW
+        assert reporter._get_complexity_color(2, "fan_in_out") == Colors.RED
         assert reporter._get_complexity_color(25, "cyclomatic_complexity") == Colors.RED
 
-    @pytest.mark.parametrize(("value", "status"), [(5, "good"), (10, "warning"), (11, "critical")])
+    @pytest.mark.parametrize(
+        ("value", "status"),
+        [
+            (4, "good"),
+            (5, "warning"),
+            (9, "warning"),
+            (10, "high"),
+            (19, "high"),
+            (20, "critical"),
+        ],
+    )
     def test_metric_status(self, stub_thresholds, value, status):
         assert (
             ConsoleReporter(output_stream=io.StringIO())._get_metric_status(
@@ -283,6 +301,22 @@ class TestScoringHelpers:
             )
             == status
         )
+
+    def test_complexity_color_and_metric_status_fallback_on_error(self, monkeypatch):
+        def broken():
+            raise RuntimeError("no thresholds")
+
+        monkeypatch.setattr("pypex.metrics.thresholds.get_threshold_config", broken)
+        reporter = ConsoleReporter(output_stream=io.StringIO())
+        assert reporter._get_complexity_color(4) == Colors.GREEN
+        assert reporter._get_complexity_color(5) == Colors.YELLOW
+        assert reporter._get_complexity_color(10) == Colors.RED
+        assert reporter._get_complexity_color(20) == Colors.BRIGHT_RED
+        assert reporter._get_metric_status("cyclomatic_complexity", 4) == "good"
+        assert reporter._get_metric_status("cyclomatic_complexity", 5) == "warning"
+        assert reporter._get_metric_status("cyclomatic_complexity", 10) == "high"
+        assert reporter._get_metric_status("cyclomatic_complexity", 20) == "critical"
+        assert reporter._get_metric_status("other_metric", 1) == "unknown"
 
 
 class TestQuietMode:
@@ -361,6 +395,22 @@ class TestNormalMode:
             "   2. tangled() - CC: 25 📍 bad.py:3",
             "   3. knot() - CC: 12 📍 bad.py:50",
         ]
+
+    def test_hot_spots_normalized_by_high_threshold(self):
+        # Con umbrales por defecto: CC high=50, CogC high=50, LOC high=150.
+        # CC=35 (35/50=0.70) debe superar a LOC=60 (60/150=0.40) pese a tener menor valor bruto.
+        project = _project(
+            _file(
+                "pkg/mixed.py",
+                entities=[
+                    _entity("moderate_loc", cc=2, line=1, lines_of_code=60),
+                    _entity("complex_logic", cc=35, line=20, lines_of_code=15),
+                ],
+            )
+        )
+        section = _section(_render(project), "Hot Spots")
+        assert "1. complex_logic() - CC: 35" in section[1]
+        assert "2. moderate_loc() - LOC: 60" in section[2]
 
     def test_hot_spots_methods_prefixed_and_missing_line(self):
         project = _project(
@@ -491,7 +541,10 @@ class TestNormalMode:
         reporter._print_quality_assessment(project, detailed=True)
         assert expected in reporter.output.getvalue()
 
-    @pytest.mark.parametrize("fan_in_out", [25, {"fan_out": 25}, {"max_fan_out": 25}])
+    @pytest.mark.parametrize(
+        "fan_in_out",
+        [25, {"fan_out": 25}, {"max_fan_out": 25}, {"avg_coupling": 25}, {"avg_calls": 25}],
+    )
     def test_fan_in_out_number_and_dict(self, fan_in_out):
         reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False)
         result = _file("pkg/coupled.py", module_metrics={"fan_in_out": fan_in_out})
@@ -576,6 +629,21 @@ class TestVerboseMode:
             "   🔗 Coupling: Complex",
             "   🎯 Cohesion: 2.0",
         ]
+
+    def test_metrics_overview_real_dict_metrics_and_high_critical_colors(self, stub_thresholds):
+        metrics = {
+            "cyclomatic_complexity": 15.0,  # [medium=10, high=20) -> high -> RED
+            "cognitive_complexity": 25.0,  # >= high=20 -> critical -> BRIGHT_RED
+            "lines_of_code": {"total_loc": 500.0, "total_sloc": 320.0},
+            "parameter_count": {"avg_parameters": 3.5},
+            "fan_in_out": {"avg_coupling": 7.5, "max_fan_out": 18.0},
+        }
+        out = _render(_project(_good(), project_metrics=metrics), verbosity="verbose", colors=True)
+        assert f"{Colors.RED}15.0{Colors.RESET}" in out
+        assert f"{Colors.BRIGHT_RED}25.0{Colors.RESET}" in out
+        assert "320.0" in out
+        assert "3.5" in out
+        assert "7.5" in out
 
     def test_no_metrics_overview_without_project_metrics(self):
         assert "Metrics Overview:" not in _render(_project(_good()), verbosity="verbose")
@@ -682,6 +750,27 @@ class TestDebugMode:
             project, verbosity="debug", show_metrics=False
         )
 
+    def test_project_metrics_detailed_handles_non_numeric_values(self):
+        metrics = {
+            "custom_label": "ok",
+            "items": ["a", "b"],
+            "missing": None,
+            "flag": True,
+            "compound": {"note": "text", "enabled": False, "ratio": 1.5, "empty": None},
+        }
+        out = _render(
+            _project(_good(), project_metrics=metrics), verbosity="debug", show_metrics=True
+        )
+        section = _section(out, "Project Metrics (Detailed):")
+        assert "   custom_label: ok" in section
+        assert "   items: ['a', 'b']" in section
+        assert "   missing: None" in section
+        assert "   flag: True" in section
+        assert "     • note: text" in section
+        assert "     • enabled: False" in section
+        assert "     • ratio: 1.50" in section
+        assert "     • empty: None" in section
+
     def test_error_analysis_detailed(self):
         errors = [
             AnalysisError(f"warn{i}", ErrorSeverity.WARNING, "analyzer", f"pkg/x{i}.py", i)
@@ -737,6 +826,8 @@ class TestErrorsAndUtilities:
         ("module_metrics", "entities_cc", "expected"),
         [
             ({"lines_of_code": 501}, [], ["large file"]),
+            ({"lines_of_code": {"total_sloc": 501, "total_loc": 650}}, [], ["large file"]),
+            ({"lines_of_code": {"total_sloc": 500, "total_loc": 650}}, [], []),
             ({"lines_of_code": 500}, [], []),
             ({"cyclomatic_complexity": 51}, [], ["high complexity"]),
             ({"fan_in_out": 21}, [], ["high coupling"]),

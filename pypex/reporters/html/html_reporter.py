@@ -131,6 +131,7 @@ class HTMLReporter:
 <body>
     <div class='container'>
         <header>
+            <button type='button' class='mobile-menu-toggle' id='mobile-menu-toggle' aria-label='Abrir menú de navegación' aria-expanded='false' aria-controls='sidebar'>☰</button>
             <h1>📊 Reporte de Análisis Estático PyPex</h1>
             <div class='quality-badge'>
                 <span class='quality-score {quality_class}'>
@@ -258,7 +259,7 @@ class HTMLReporter:
         )
 
         return f"""
-        <nav class='sidebar'>
+        <nav class='sidebar' id='sidebar'>
             <div class='sidebar-header'>
                 <div class='sidebar-tabs'>
                     <button class='sidebar-tab active' data-panel='explorer' data-content='analysis'>

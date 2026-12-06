@@ -158,6 +158,33 @@ class TestEscaping:
         assert_no_raw_payload(html)
         assert "Class: &lt;script&gt;alert(1)&lt;/script&gt;" in html
 
+    def test_render_children_recursively_renders_nested_classes_and_methods(self, renderer):
+        nested_method = EntityAnalysisResult(
+            name=f"inner_method_{SCRIPT_PAYLOAD}",
+            entity_type="method",
+            metrics=_metrics("inner_method", "method", {"cyclomatic_complexity": 4}),
+        )
+        nested_class = EntityAnalysisResult(
+            name=f"Inner_{IMG_PAYLOAD}",
+            entity_type="class",
+            metrics=_metrics("Inner", "class", {"lcom4": 1}),
+            children=[nested_method],
+        )
+        outer_class = EntityAnalysisResult(
+            name="Outer",
+            entity_type="class",
+            metrics=_metrics("Outer", "class", {"lcom4": 1}),
+            children=[nested_class],
+        )
+
+        html = renderer.render_entities([outer_class])
+
+        assert_no_raw_payload(html)
+        assert "Class: Outer" in html
+        assert "Class: Inner_&quot;&gt;&lt;img src=x onerror=alert(1)&gt;" in html
+        assert "Method: inner_method_&lt;script&gt;alert(1)&lt;/script&gt;" in html
+        assert html.count("class='children-section'") == 2
+
     def test_global_errors_are_escaped(self, renderer, project):
         html = renderer.render_global_errors(project.global_errors)
 

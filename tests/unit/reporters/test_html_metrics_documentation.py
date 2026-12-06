@@ -6,6 +6,8 @@ import pytest
 
 from pypex.metrics import get_registry
 from pypex.metrics.thresholds import get_threshold_config
+from pypex.parser.ast_parser import ASTParser
+from pypex.parser.astroid_visitor import AstroidNodeVisitor
 from pypex.reporters.html import MetricsDocumentationGenerator
 from pypex.reporters.html.metrics_documentation import _format_threshold
 from pypex.services.config_service import get_config
@@ -200,3 +202,43 @@ class TestThresholds:
             "2 - 9",
             "≥ 9",
         ]
+
+
+class TestDocumentedExamplesMatchActualMetrics:
+    """Los scores documentados en los ejemplos coinciden con el cálculo real de PyPex."""
+
+    @pytest.mark.parametrize(
+        ("metric_name", "example_type"),
+        [
+            (metric_name, example_type)
+            for metric_name, cases in MetricsDocumentationGenerator._METRIC_EXAMPLES.items()
+            for example_type in cases
+        ],
+    )
+    def test_example_score_matches_pypex_calculation(
+        self, tmp_path, generator, metric_name, example_type
+    ):
+        example = generator._METRIC_EXAMPLES[metric_name][example_type]
+        snippet_file = tmp_path / f"{metric_name}_{example_type}.py"
+        snippet_file.write_text(example["code"] + "\n", encoding="utf-8")
+
+        astroid_module = ASTParser().parse_with_astroid(snippet_file)
+        module_entity = AstroidNodeVisitor(astroid_module, str(snippet_file)).analyze()
+        assert len(module_entity.functions) == 1
+
+        metric = _metric(metric_name)
+        calculated = metric.calculate_function(module_entity.functions[0])
+
+        if metric_name == "halstead":
+            assert isinstance(calculated, dict)
+            expected_score = (
+                f"V={calculated['volume']:.1f}, "
+                f"D={calculated['difficulty']:.1f}, "
+                f"E={calculated['effort']:.1f}"
+            )
+            assert example["score"] == expected_score
+        else:
+            assert float(example["score"]) == float(calculated)
+
+        rendered = generator._generate_metric_examples(metric)
+        assert f"<strong>Resultado:</strong> {example['score']}<br>" in rendered

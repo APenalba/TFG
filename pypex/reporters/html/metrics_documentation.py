@@ -322,20 +322,18 @@ class MetricsDocumentationGenerator:
 
         return "".join(blocks)
 
-    def _generate_metric_examples(self, metric) -> str:
-        """Genera ejemplos específicos para cada métrica."""
-        examples: dict[str, dict[str, dict[str, Any]]] = {
-            "cyclomatic_complexity": {
-                "simple": {
-                    "code": """def simple_function(x):
+    _METRIC_EXAMPLES: dict[str, dict[str, dict[str, Any]]] = {
+        "cyclomatic_complexity": {
+            "simple": {
+                "code": """def simple_function(x):
     if x > 0:
         return x * 2
     return 0""",
-                    "score": 2,
-                    "explanation": "Una decisión (if) = complejidad 2",
-                },
-                "complex": {
-                    "code": """def complex_function(x, y, z):
+                "score": 2,
+                "explanation": "Una decisión (if) = complejidad 2",
+            },
+            "complex": {
+                "code": """def complex_function(x, y, z):
     if x > 0 and y > 0:  # +2 (if + and)
         for i in range(z):  # +1 (for)
             if i % 2 == 0:  # +1 (if)
@@ -347,41 +345,41 @@ class MetricsDocumentationGenerator:
     elif x < 0:  # +1 (elif)
         return -1
     return 0""",
-                    "score": 6,
-                    "explanation": "Múltiples decisiones y estructuras de control",
-                },
+                "score": 7,
+                "explanation": "Base 1 + múltiples decisiones (if + and + for + if + except + elif = 7)",
             },
-            "cognitive_complexity": {
-                "simple": {
-                    "code": """def calculate_discount(price, is_member):
+        },
+        "cognitive_complexity": {
+            "simple": {
+                "code": """def calculate_discount(price, is_member):
     if is_member:  # +1
         return price * 0.9
     return price""",
-                    "score": 1,
-                    "explanation": "Una estructura de decisión simple",
-                },
-                "complex": {
-                    "code": """def process_data(items):
+                "score": 1,
+                "explanation": "Una estructura de decisión simple",
+            },
+            "complex": {
+                "code": """def process_data(items):
     for item in items:  # +1
         if item.is_valid:  # +2 (nested)
             if item.category == 'special':  # +3 (nested)
                 for attr in item.attributes:  # +4 (nested)
                     if attr.needs_processing:  # +5 (nested)
                         process_attribute(attr)""",
-                    "score": 15,
-                    "explanation": "Anidamiento profundo aumenta exponencialmente la complejidad cognitiva",
-                },
+                "score": 15,
+                "explanation": "Anidamiento profundo aumenta exponencialmente la complejidad cognitiva",
             },
-            "lines_of_code": {
-                "small": {
-                    "code": '''def add(a, b):
+        },
+        "lines_of_code": {
+            "small": {
+                "code": '''def add(a, b):
     """Suma dos números."""
     return a + b''',
-                    "score": 1,
-                    "explanation": "Función pequeña: 1 SLOC",
-                },
-                "medium": {
-                    "code": '''def validate_user(user_data):
+                "score": 2,
+                "explanation": "Función pequeña: 2 SLOC (def + return; el docstring no cuenta)",
+            },
+            "medium": {
+                "code": '''def validate_user(user_data):
     """Valida datos de usuario."""
     if not user_data:
         raise ValueError("Datos requeridos")
@@ -393,32 +391,34 @@ class MetricsDocumentationGenerator:
         raise ValueError("Email inválido")
 
     return True''',
-                    "score": 8,
-                    "explanation": "Función mediana: 8 SLOC",
-                },
+                "score": 8,
+                "explanation": "Función mediana: 8 SLOC",
             },
-            "halstead": {
-                "simple": {
-                    "code": """def multiply(a, b):
+        },
+        "halstead": {
+            "simple": {
+                "code": """def multiply(a, b):
     return a * b""",
-                    "score": "V=15.5, D=1.5, E=23.3",
-                    "explanation": "Pocos operadores y operandos = bajo volumen y dificultad",
-                },
-                "complex": {
-                    "code": """def fibonacci(n):
+                "score": "V=8.0, D=1.0, E=8.0",
+                "explanation": "Pocos operadores y operandos = bajo volumen y dificultad",
+            },
+            "complex": {
+                "code": """def fibonacci(n):
     if n <= 0:
         return 0
     elif n == 1:
         return 1
     else:
         return fibonacci(n-1) + fibonacci(n-2)""",
-                    "score": "V=78.2, D=4.5, E=351.9",
-                    "explanation": "Más operadores/operandos y recursión = mayor volumen y dificultad",
-                },
+                "score": "V=95.2, D=10.8, E=1028.0",
+                "explanation": "Más operadores/operandos y recursión = mayor volumen y dificultad",
             },
-        }
+        },
+    }
 
-        metric_examples = examples.get(metric.name, {})
+    def _generate_metric_examples(self, metric) -> str:
+        """Genera ejemplos específicos para cada métrica."""
+        metric_examples = self._METRIC_EXAMPLES.get(metric.name, {})
 
         if not metric_examples:
             return "<p><em>Ejemplos no disponibles para esta métrica</em></p>"

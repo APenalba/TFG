@@ -8,7 +8,7 @@ import os
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 from pypex.core.results import (
     AnalysisError,
@@ -485,6 +485,42 @@ class ConsoleReporter:
 
         self.print()
 
+    _METRIC_SCALAR_KEYS: dict[str, tuple[str, ...]] = {
+        "lines_of_code": ("total_sloc", "total", "sum", "total_loc"),
+        "fan_in_out": (
+            "total",
+            "sum",
+            "avg_coupling",
+            "max_fan_out",
+            "fan_out",
+            "avg_fan_out",
+            "avg_calls",
+        ),
+        "parameter_count": ("avg_parameters", "total", "sum", "max_parameters"),
+    }
+    _DEFAULT_SCALAR_KEYS: tuple[str, ...] = ("total", "sum")
+
+    @classmethod
+    def _extract_scalar_from_metric(
+        cls,
+        metric_name: str,
+        value: Any,
+        *,
+        keys_override: tuple[str, ...] | None = None,
+    ) -> float | None:
+        """Extrae un escalar representativo cuando una métrica es escalar o dict."""
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        if isinstance(value, dict):
+            candidate_keys = keys_override or cls._METRIC_SCALAR_KEYS.get(
+                metric_name, cls._DEFAULT_SCALAR_KEYS
+            )
+            for key in candidate_keys:
+                comp = value.get(key)
+                if isinstance(comp, (int, float)) and not isinstance(comp, bool):
+                    return float(comp)
+        return None
+
     def _print_metrics_overview(self, results: ProjectAnalysisResult) -> None:
         """Imprime resumen de métricas principales."""
         if not results.project_metrics:
@@ -497,6 +533,7 @@ class ConsoleReporter:
             "cyclomatic_complexity": (Icons.COMPLEXITY, "Complexity"),
             "cognitive_complexity": (Icons.COMPLEXITY, "Cognitive"),
             "lines_of_code": (Icons.SIZE, "Lines of Code"),
+            "parameter_count": (Icons.SIZE, "Parameters"),
             "fan_in_out": (Icons.COUPLING, "Coupling"),
             "lcom4": (Icons.COHESION, "Cohesion"),
         }
@@ -504,26 +541,23 @@ class ConsoleReporter:
         for metric_name, (icon, display_name) in key_metrics.items():
             if metric_name in results.project_metrics.metrics:
                 value = results.project_metrics.metrics[metric_name]
+                scalar = self._extract_scalar_from_metric(metric_name, value)
 
-                # Manejar métricas complejas (diccionarios)
-                if isinstance(value, dict):
-                    if "total" in value:
-                        display_value = f"{value['total']:.1f}"
-                        status = self._get_metric_status(metric_name, value["total"])
-                    elif "sum" in value:
-                        display_value = f"{value['sum']:.1f}"
-                        status = self._get_metric_status(metric_name, value["sum"])
-                    else:
-                        display_value = "Complex"
-                        status = "unknown"
+                if scalar is not None:
+                    display_value = f"{scalar:.1f}"
+                    status = self._get_metric_status(metric_name, scalar)
+                elif isinstance(value, dict):
+                    display_value = "Complex"
+                    status = "unknown"
                 else:
-                    display_value = f"{value:.1f}"
-                    status = self._get_metric_status(metric_name, value)
+                    display_value = str(value)
+                    status = "unknown"
 
                 status_color = {
                     "good": Colors.GREEN,
                     "warning": Colors.YELLOW,
-                    "critical": Colors.RED,
+                    "high": Colors.RED,
+                    "critical": Colors.BRIGHT_RED,
                 }.get(status, Colors.CYAN)
                 self.print(
                     f"   {icon} {display_name}: {self.colorize(display_value, status_color)}"
@@ -534,14 +568,27 @@ class ConsoleReporter:
     def _print_hot_spots(self, results: ProjectAnalysisResult, limit: int = 5) -> None:
         """Imprime los hot spots del código."""
         try:
-            hot_spots = []
+            from pypex.metrics.thresholds import get_threshold_config
 
-            # Obtener hot spots para diferentes métricas
-            for metric_name in [
+            threshold_config = get_threshold_config()
+            important_metrics = [
                 "cyclomatic_complexity",
                 "cognitive_complexity",
                 "lines_of_code",
-            ]:
+            ]
+            high_thresholds: dict[str, float] = {}
+            for metric_name in important_metrics:
+                try:
+                    high_thresholds[metric_name] = float(
+                        threshold_config.get_thresholds(metric_name).get("high", 20.0)
+                    )
+                except Exception:
+                    high_thresholds[metric_name] = 20.0
+
+            hot_spots = []
+
+            # Obtener hot spots para diferentes métricas
+            for metric_name in important_metrics:
                 try:
                     entities = self.processor.get_top_entities_by_metric(
                         results,
@@ -567,8 +614,14 @@ class ConsoleReporter:
             if not hot_spots:
                 return
 
-            # Ordenar y limitar
-            hot_spots.sort(key=lambda x: x["value"], reverse=True)
+            # Ordenar por severidad normalizada respecto al umbral 'high' (valor bruto como desempate)
+            hot_spots.sort(
+                key=lambda x: (
+                    x["value"] / max(high_thresholds.get(x["metric"], 20.0), 1.0),
+                    x["value"],
+                ),
+                reverse=True,
+            )
             hot_spots = hot_spots[:limit]
 
             self.print(
@@ -900,6 +953,13 @@ class ConsoleReporter:
         except Exception as e:
             logger.warning(f"Error al generar información de rendimiento: {e}")
 
+    @staticmethod
+    def _format_metric_detail_value(value: Any) -> str:
+        """Formatea un valor numérico o no numérico de forma segura."""
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return f"{value:.2f}"
+        return str(value)
+
     def _print_project_metrics_detailed(self, project_metrics: MetricsResult) -> None:
         """Imprime métricas de proyecto detalladas."""
         self.print(self.colorize("🔬 Project Metrics (Detailed):", Colors.BOLD))
@@ -908,11 +968,11 @@ class ConsoleReporter:
             if isinstance(value, dict):
                 self.print(f"   {metric_name}:")
                 for component, component_value in value.items():
-                    self.print(
-                        f"     • {component}: {self.colorize(f'{component_value:.2f}', Colors.CYAN)}"
-                    )
+                    formatted = self._format_metric_detail_value(component_value)
+                    self.print(f"     • {component}: {self.colorize(formatted, Colors.CYAN)}")
             else:
-                self.print(f"   {metric_name}: {self.colorize(f'{value:.2f}', Colors.CYAN)}")
+                formatted = self._format_metric_detail_value(value)
+                self.print(f"   {metric_name}: {self.colorize(formatted, Colors.CYAN)}")
 
         self.print()
 
@@ -959,8 +1019,10 @@ class ConsoleReporter:
             # Verificar métricas del módulo
             if file_result.module_metrics:
                 # Líneas de código
-                loc = file_result.module_metrics.get_metric_value("lines_of_code")
-                if loc and loc > 500:
+                loc = self._extract_scalar_from_metric(
+                    "lines_of_code", file_result.module_metrics.metrics.get("lines_of_code")
+                )
+                if loc is not None and loc > 500:
                     issues.append("large file")
 
                 # Complejidad ciclomática total
@@ -972,14 +1034,18 @@ class ConsoleReporter:
                     issues.append("high complexity")
 
                 # Acoplamiento
-                coupling = file_result.module_metrics.metrics.get("fan_in_out")
-                if isinstance(coupling, dict):
-                    fan_out = coupling.get(
-                        "fan_out", coupling.get("max_fan_out", coupling.get("avg_fan_out", 0))
-                    )
-                    if fan_out > coupling_thresholds["high"]:
-                        issues.append("high coupling")
-                elif isinstance(coupling, (int, float)) and coupling > coupling_thresholds["high"]:
+                fan_out = self._extract_scalar_from_metric(
+                    "fan_in_out",
+                    file_result.module_metrics.metrics.get("fan_in_out"),
+                    keys_override=(
+                        "fan_out",
+                        "max_fan_out",
+                        "avg_coupling",
+                        "avg_fan_out",
+                        "avg_calls",
+                    ),
+                )
+                if fan_out is not None and fan_out > coupling_thresholds["high"]:
                     issues.append("high coupling")
 
                 # LCOM4 para cohesión
@@ -1029,18 +1095,20 @@ class ConsoleReporter:
                 summary_parts.append(f"Cog: {self.colorize(f'{cog:.0f}', cog_color)}")
 
             # Acoplamiento
-            coupling = file_result.module_metrics.metrics.get("fan_in_out")
-            if isinstance(coupling, dict):
-                fan_out = coupling.get(
-                    "fan_out", coupling.get("max_fan_out", coupling.get("avg_fan_out", 0))
-                )
+            fan_out = self._extract_scalar_from_metric(
+                "fan_in_out",
+                file_result.module_metrics.metrics.get("fan_in_out"),
+                keys_override=(
+                    "fan_out",
+                    "max_fan_out",
+                    "avg_coupling",
+                    "avg_fan_out",
+                    "avg_calls",
+                ),
+            )
+            if fan_out is not None:
                 coupling_color = self._get_complexity_color(fan_out, metric_name="fan_in_out")
                 summary_parts.append(f"Coupling: {self.colorize(f'{fan_out:.0f}', coupling_color)}")
-            elif isinstance(coupling, (int, float)):
-                coupling_color = self._get_complexity_color(coupling, metric_name="fan_in_out")
-                summary_parts.append(
-                    f"Coupling: {self.colorize(f'{coupling:.0f}', coupling_color)}"
-                )
 
         except Exception as e:
             logger.debug(f"Error obteniendo resumen de métricas: {e}")
@@ -1055,19 +1123,19 @@ class ConsoleReporter:
             from pypex.metrics.thresholds import get_threshold_config
 
             thresholds = get_threshold_config().get_thresholds(metric_name)
-            if complexity <= thresholds["low"]:
+            if complexity < thresholds["low"]:
                 return Colors.GREEN
-            if complexity <= thresholds["medium"]:
+            if complexity < thresholds["medium"]:
                 return Colors.YELLOW
-            if complexity <= thresholds["high"]:
+            if complexity < thresholds["high"]:
                 return Colors.RED
             return Colors.BRIGHT_RED
         except Exception:
-            if complexity <= 5:
+            if complexity < 5:
                 return Colors.GREEN
-            if complexity <= 10:
+            if complexity < 10:
                 return Colors.YELLOW
-            if complexity <= 20:
+            if complexity < 20:
                 return Colors.RED
             return Colors.BRIGHT_RED
 
@@ -1079,10 +1147,12 @@ class ConsoleReporter:
             threshold_config = get_threshold_config()
             thresholds = threshold_config.get_thresholds(metric_name)
 
-            if value <= thresholds.get("low", 0):
+            if value < thresholds.get("low", 0):
                 return "good"
-            elif value <= thresholds.get("medium", 10):
+            elif value < thresholds.get("medium", 10):
                 return "warning"
+            elif value < thresholds.get("high", 20):
+                return "high"
             else:
                 return "critical"
         except Exception:
@@ -1091,10 +1161,12 @@ class ConsoleReporter:
                 "cyclomatic_complexity",
                 "cognitive_complexity",
             ]:
-                if value <= 5:
+                if value < 5:
                     return "good"
-                elif value <= 10:
+                elif value < 10:
                     return "warning"
+                elif value < 20:
+                    return "high"
                 else:
                     return "critical"
 

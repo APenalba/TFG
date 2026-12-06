@@ -5,7 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from pypex.core.results import EntityAnalysisResult, MetricsResult
+from pypex.core.results import (
+    AnalysisError,
+    EntityAnalysisResult,
+    ErrorSeverity,
+    FileAnalysisResult,
+    MetricsResult,
+    ProjectAnalysisResult,
+)
 from pypex.reporters import ReporterRegistry, get_reporter
 from pypex.reporters.json_reporter import JSONReporter
 from tests.unit.core.test_results_processor import _project_with_entities
@@ -32,6 +39,65 @@ class TestJSONReporterHotSpots:
         )
 
         assert [e["entity_name"] for e in top] == ["Service.run", "helper", "Service"]
+
+    def test_top_hot_spots_respects_limit_and_normalizes_by_high_threshold(self):
+        entities = [
+            EntityAnalysisResult(
+                name=f"fn_{i}",
+                entity_type="function",
+                metrics=MetricsResult(
+                    f"fn_{i}",
+                    "function",
+                    {
+                        "cyclomatic_complexity": 10 + i,
+                        "cognitive_complexity": 12 + i,
+                        "lines_of_code": 30 + i,
+                    },
+                ),
+                source_info={"line_start": i * 10 + 1},
+            )
+            for i in range(6)
+        ]
+        # Añadir una función con CC muy alto (40/50 = 0.80) frente a otra con LOC moderado (90/150 = 0.60)
+        entities.append(
+            EntityAnalysisResult(
+                name="high_cc_fn",
+                entity_type="function",
+                metrics=MetricsResult(
+                    "high_cc_fn", "function", {"cyclomatic_complexity": 40, "lines_of_code": 20}
+                ),
+                source_info={"line_start": 100},
+            )
+        )
+        entities.append(
+            EntityAnalysisResult(
+                name="medium_loc_fn",
+                entity_type="function",
+                metrics=MetricsResult(
+                    "medium_loc_fn", "function", {"cyclomatic_complexity": 3, "lines_of_code": 90}
+                ),
+                source_info={"line_start": 200},
+            )
+        )
+        file_res = FileAnalysisResult(
+            file_path=Path("pkg/many.py"),
+            module_name="pkg.many",
+            file_size=500,
+            line_count=300,
+            entities=entities,
+        )
+        project = ProjectAnalysisResult(
+            project_name="pkg",
+            root_path=Path("pkg"),
+            analysis_timestamp="2026-01-01T00:00:00",
+            files={"pkg/many.py": file_res},
+        )
+
+        hot_spots = JSONReporter()._get_top_hot_spots(project, limit=5)
+
+        assert len(hot_spots) == 5
+        assert hot_spots[0]["entity_name"] == "high_cc_fn"
+        assert hot_spots[0]["metric"] == "cyclomatic_complexity"
 
 
 class TestJSONReporterBehavior:
@@ -227,3 +293,158 @@ class TestJSONReporterBehavior:
         assert any(p["name"] == "God.long_method" for p in patterns["long_methods"])
         assert any(p["name"] == "God" for p in patterns["god_classes"])
         assert "feature_envy" not in patterns
+
+    def test_classify_complexity_uses_strict_less_than_boundaries(self):
+        reporter = JSONReporter()
+        # Default cyclomatic_complexity thresholds: low=10, medium=20, high=50
+        assert reporter._classify_complexity(9.9) == "low"
+        assert reporter._classify_complexity(10.0) == "medium"
+        assert reporter._classify_complexity(19.9) == "medium"
+        assert reporter._classify_complexity(20.0) == "high"
+        assert reporter._classify_complexity(49.9) == "high"
+        assert reporter._classify_complexity(50.0) == "very_high"
+
+    def test_summary_critical_errors_counts_file_and_global_critical_errors(self):
+        reporter = JSONReporter()
+        broken_file = FileAnalysisResult(
+            file_path=Path("pkg/broken.py"),
+            module_name="pkg.broken",
+            file_size=20,
+            line_count=2,
+            errors=[
+                AnalysisError("SyntaxError", ErrorSeverity.CRITICAL, "parser", "pkg/broken.py", 1),
+                AnalysisError("Minor", ErrorSeverity.WARNING, "analyzer", "pkg/broken.py", 2),
+            ],
+        )
+        project = ProjectAnalysisResult(
+            project_name="pkg",
+            root_path=Path("pkg"),
+            analysis_timestamp="2026-01-01T00:00:00",
+            files={"pkg/broken.py": broken_file},
+            total_files=1,
+            successful_files=0,
+            failed_files=1,
+            global_errors=[
+                AnalysisError("Global critical", ErrorSeverity.CRITICAL, "analyzer"),
+            ],
+        )
+
+        summary = reporter._generate_summary_report(project)
+
+        assert summary["errors_summary"]["critical_errors"] == 2
+        assert summary["errors_summary"]["total_errors"] == 3
+        assert summary["errors_summary"]["files_with_errors"] == 1
+
+    def test_generate_metrics_only_recursively_includes_children(self):
+        reporter = JSONReporter()
+        nested_method = EntityAnalysisResult(
+            name="inner_run",
+            entity_type="method",
+            metrics=MetricsResult("inner_run", "method", {"cyclomatic_complexity": 2}),
+        )
+        nested_class = EntityAnalysisResult(
+            name="Inner",
+            entity_type="class",
+            metrics=MetricsResult("Inner", "class", {"lcom4": 1}),
+            children=[nested_method],
+        )
+        outer_method = EntityAnalysisResult(
+            name="run",
+            entity_type="method",
+            metrics=MetricsResult("run", "method", {"cyclomatic_complexity": 5}),
+        )
+        outer_class = EntityAnalysisResult(
+            name="Outer",
+            entity_type="class",
+            metrics=MetricsResult("Outer", "class", {"lcom4": 2}),
+            children=[outer_method, nested_class],
+        )
+        top_fn = EntityAnalysisResult(
+            name="helper",
+            entity_type="function",
+            metrics=MetricsResult("helper", "function", {"cyclomatic_complexity": 1}),
+        )
+        file_res = FileAnalysisResult(
+            file_path=Path("pkg/mod.py"),
+            module_name="pkg.mod",
+            file_size=100,
+            line_count=30,
+            module_metrics=MetricsResult(
+                "pkg.mod", "module", {"lines_of_code": {"total_sloc": 25}}
+            ),
+            entities=[outer_class, top_fn],
+        )
+        project = ProjectAnalysisResult(
+            project_name="pkg",
+            root_path=Path("pkg"),
+            analysis_timestamp="2026-01-01T00:00:00",
+            files={"pkg/mod.py": file_res},
+        )
+
+        report = reporter.generate_metrics_only(project)
+
+        entities = report["file_metrics"]["pkg/mod.py"]["entities"]
+        assert entities[0]["name"] == "Outer"
+        assert [c["name"] for c in entities[0]["children"]] == ["run", "Inner"]
+        assert "children" not in entities[0]["children"][0]
+        assert entities[0]["children"][1]["children"][0]["name"] == "inner_run"
+        assert "children" not in entities[1]
+
+    def test_extract_key_metrics_and_pattern_analysis_handle_dict_metrics(self):
+        reporter = JSONReporter()
+        project_metrics = MetricsResult(
+            "pkg",
+            "project",
+            {
+                "lines_of_code": {"total_loc": 500.0, "total_sloc": 410.0},
+                "fan_in_out": {"avg_coupling": 3.5, "max_fan_out": 12.0},
+                "parameter_count": {"avg_parameters": 2.25, "max_parameters": 5.0},
+                "nesting_depth": {"custom": 99},
+            },
+        )
+        extracted = reporter._extract_key_metrics(project_metrics)
+        assert extracted == {
+            "lines_of_code": 410.0,
+            "fan_in_out": 3.5,
+            "parameter_count": 2.25,
+            "nesting_depth": {"custom": 99},
+        }
+
+        god_class = EntityAnalysisResult(
+            name="DictGodClass",
+            entity_type="class",
+            metrics=MetricsResult(
+                "DictGodClass",
+                "class",
+                {
+                    "lcom4": 6.0,
+                    "cyclomatic_complexity": {"average": 12.0, "max": 25.0},
+                    "lines_of_code": {"total_loc": 260.0, "total_sloc": 200.0},
+                },
+            ),
+        )
+        file_res = FileAnalysisResult(
+            file_path=Path("pkg/god.py"),
+            module_name="pkg.god",
+            file_size=200,
+            line_count=260,
+            entities=[god_class],
+        )
+        project = ProjectAnalysisResult(
+            project_name="pkg",
+            root_path=Path("pkg"),
+            analysis_timestamp="2026-01-01T00:00:00",
+            files={"pkg/god.py": file_res},
+        )
+        patterns = reporter._generate_pattern_analysis(project)
+        assert patterns["god_classes"] == [
+            {
+                "name": "DictGodClass",
+                "file": "pkg/god.py",
+                "lcom4": 6.0,
+                "cyclomatic_complexity": 25.0,
+                "lines_of_code": 200.0,
+                "method_count": 0,
+                "cbo": 0,
+            }
+        ]

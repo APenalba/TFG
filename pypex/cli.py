@@ -612,17 +612,6 @@ def thresholds():
 
         presentation_service = get_presentation_service()
 
-        # Header con información del perfil
-        header_panel = presentation_service.create_panel(
-            f"🎯 [bold cyan]Configuración de Umbrales PyPex[/bold cyan]\n\n"
-            f"📋 [yellow]Perfil activo:[/yellow] [bold magenta]{threshold_config._active_profile}[/bold magenta]\n"
-            f"📊 [yellow]Métricas disponibles:[/yellow] [bold]{len(available_metrics)}[/bold]\n"
-            f"💡 [dim]Los umbrales determinan cuándo una métrica indica código problemático[/dim]",
-            title="📈 Sistema de Umbrales",
-            border_style="blue",
-        )
-        presentation_service.print_panel(header_panel)
-
         # Crear tabla de thresholds más amplia
         thresholds_table = presentation_service.create_table(
             title="🎯 Umbrales Detallados por Métrica",
@@ -633,8 +622,19 @@ def thresholds():
             width=120,
         )
 
-        # Agregar columnas a la tabla
+        # Agregar columnas a la tabla (solo si Rich está activo)
         if hasattr(thresholds_table, "add_column"):
+            # Header con información del perfil
+            header_panel = presentation_service.create_panel(
+                f"🎯 [bold cyan]Configuración de Umbrales PyPex[/bold cyan]\n\n"
+                f"📋 [yellow]Perfil activo:[/yellow] [bold magenta]{threshold_config._active_profile}[/bold magenta]\n"
+                f"📊 [yellow]Métricas disponibles:[/yellow] [bold]{len(available_metrics)}[/bold]\n"
+                f"💡 [dim]Los umbrales determinan cuándo una métrica indica código problemático[/dim]",
+                title="📈 Sistema de Umbrales",
+                border_style="blue",
+            )
+            presentation_service.print_panel(header_panel)
+
             thresholds_table.add_column("#", style="bold dim", width=3, justify="right")
             thresholds_table.add_column("Métrica", style="bold cyan", width=25, no_wrap=False)
             thresholds_table.add_column("🟢 Bajo", style="bold green", justify="center", width=8)

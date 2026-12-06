@@ -926,6 +926,31 @@ class TestThresholdsCommand:
         assert result.exit_code != 0
         assert "Error al cargar umbrales: Registry loading error" in result.output
 
+    def test_thresholds_fallback_mode_without_rich_markup_or_duplicate_header(self, monkeypatch):
+        """En FallbackPresentationService se imprime texto plano una sola vez sin tags Rich."""
+        from pypex.services.logging_service import FallbackPresentationService
+
+        monkeypatch.setattr(
+            "pypex.cli.get_presentation_service", lambda: FallbackPresentationService()
+        )
+
+        result = self.runner.invoke(thresholds)
+
+        assert result.exit_code == 0, result.output
+        assert result.output.count("UMBRALES CONFIGURADOS PARA PYPEX") == 1
+        assert "Sistema de Umbrales" not in result.output
+        for rich_tag in ("[bold cyan]", "[yellow]", "[bold magenta]", "[dim]", "[/bold"):
+            assert rich_tag not in result.output
+        assert "Cyclomatic Complexity" in result.output
+
+    def test_thresholds_rich_mode_renders_table_and_panels(self):
+        """Con Rich activo el comando thresholds muestra la tabla completa sin errores."""
+        result = self.runner.invoke(thresholds)
+
+        assert result.exit_code == 0, result.output
+        assert "Sistema de Umbrales" in result.output
+        assert "Umbrales Detallados por Métrica" in result.output
+
 
 # Tests de integración básicos
 class TestCLIIntegration:

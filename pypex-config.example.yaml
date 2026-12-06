@@ -23,8 +23,8 @@ verbosity: "normal"
 # Tamaño máximo de archivo a analizar, en bytes (equivale a --max-file-size)
 max_file_size: 1048576  # 1 MiB
 
-# Ruta del reporte (equivale a --output). Opcional; sin ella html/json
-# usan el nombre por defecto y la consola imprime el resumen.
+# Ruta del reporte (equivale a --output). Obligatoria con output_format "html"
+# y "json"; opcional con "console" (sin ella, la consola imprime por stdout).
 # output_path: "reporte.html"
 
 # Perfil de umbrales: strict, normal, permissive (equivale a --thresholds-profile)
