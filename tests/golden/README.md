@@ -23,16 +23,15 @@ que cambie hace fallar el test.
 
 | Ejemplo | Diferencia conocida |
 | --- | --- |
-| `comprehensions.py`: `evens`, `index_pairs`, `flatten`, `upper_triangle`, `unique_lengths`, `total_positive`; `shapes.py`: `total_area` | PyPex no suma comprensiones ni expresiones generadoras; radon suma decisiones de `for` e `if`. |
-| `functional.py`: `logged`, `retry`, `make_counter` | PyPex suma las decisiones de funciones anidadas a la contenedora. |
+| `comprehensions.py`: `evens`, `index_pairs`, `flatten`, `upper_triangle`, `unique_lengths`, `total_positive`; `shapes.py`: `total_area` | PyPex suma +1 por cada `if` de una comprensión, pero no sus `for`; radon suma también cada `for`. |
 | `functional.py`: `logged.wrapper`, `retry.decorator`, `retry.decorator.wrapper`, `make_counter.increment` | PyPex no reporta funciones anidadas como entidades; radon sí las reporta como closures. |
 | `control_flow.py`: `sum_until` | radon suma el `else` del bucle. |
 | `control_flow.py`: `safe_div` | radon suma el `else` de `try`. |
-| `control_flow.py`: `sign_of` | radon suma la expresión ternaria; PyPex no, aunque su docstring indica que sí. |
 | `control_flow.py`: `require_positive` | radon suma `assert`; PyPex no. |
-| `control_flow.py`: `dispatch` | PyPex cuenta todos los `case`; radon no cuenta `case _`. |
-| `control_flow.py`: `classify` | PyPex cuenta cada `elif` dos veces (posible bug). |
-| `functional.py`: `double` | PyPex reporta la lambda de módulo, pero falla al calcular su CC; radon no la reporta. |
+| `functional.py`: `double` | PyPex reporta la lambda de módulo como función (CC 1); radon no la reporta. |
+
+Las funciones contenedoras (`logged`, `retry`, `make_counter`) coinciden con radon porque ninguno
+suma a la función exterior las decisiones de sus funciones anidadas.
 
 Para mantener las líneas y claves de comparación, no se deben añadir definiciones dentro de `if` o
 `try` a nivel de módulo o clase. El corpus está excluido de ruff para preservar su contenido literal;

@@ -36,16 +36,16 @@
       "total_inheritance_coupling": 4
     },
     "halstead": {
-      "avg_difficulty": 1.614539,
-      "avg_volume": 26.568394,
+      "avg_difficulty": 2.901347,
+      "avg_volume": 36.37303,
       "high_difficulty_entities": 0,
       "high_volume_entities": 0,
-      "max_difficulty": 7.0,
-      "max_volume": 81.409674,
-      "min_volume": 0.0,
+      "max_difficulty": 15.428571,
+      "max_volume": 140.181608,
+      "min_volume": 2.0,
       "module_count": 4.0,
-      "module_volume_distribution": 7.346253,
-      "project_volume_distribution": 21.185287,
+      "module_volume_distribution": 17.615353,
+      "project_volume_distribution": 32.813024,
       "total_entities": 44.0
     },
     "lines_of_code": {

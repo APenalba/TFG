@@ -18,45 +18,33 @@ pytestmark = pytest.mark.golden
 ABSENT = "ausente"  # la herramienta no reporta esa entidad
 NO_VALUE = "sin valor"  # PyPex reporta la entidad pero la métrica falló
 
-COMPREHENSION = "PyPex no suma comprensiones ni expresiones generadoras; radon suma +1 por cada for y +1 por cada if"
-NESTED_IN_PARENT = (
-    "PyPex suma a la función contenedora las decisiones de sus funciones anidadas; radon no"
+COMPREHENSION = (
+    "PyPex suma +1 por cada if de una comprensión, pero no sus for; radon suma +1 por cada for"
 )
 NESTED_NOT_REPORTED = "PyPex no reporta funciones anidadas como entidades; radon sí (closures)"
 LOOP_ELSE = "radon suma +1 por el else de for/while; PyPex no"
 TRY_ELSE = "radon suma +1 por el else de try; PyPex no"
-TERNARY = "radon suma +1 por la expresión condicional; PyPex no (su docstring dice que sí)"
 ASSERT = "radon suma +1 por assert; PyPex no"
-MATCH_WILDCARD = "radon no cuenta el 'case _'; PyPex cuenta todos los case"
-ELIF_TWICE = "PyPex cuenta cada elif dos veces (sospecha de bug)"
-MODULE_LAMBDA = (
-    "PyPex reporta la lambda de módulo como función y hoy falla su CC; radon no la reporta"
-)
+MODULE_LAMBDA = "PyPex reporta la lambda de módulo como función; radon no la reporta"
 
 KNOWN_DIFFERENCES: dict[tuple[str, str, int], tuple[int | str, int | str, str]] = {
-    ("comprehensions.py", "evens", 4): (1, 3, COMPREHENSION),
-    ("comprehensions.py", "index_pairs", 8): (2, 5, COMPREHENSION),
+    ("comprehensions.py", "evens", 4): (2, 3, COMPREHENSION),
+    ("comprehensions.py", "index_pairs", 8): (3, 5, COMPREHENSION),
     ("comprehensions.py", "flatten", 12): (1, 3, COMPREHENSION),
-    ("comprehensions.py", "upper_triangle", 16): (1, 4, COMPREHENSION),
+    ("comprehensions.py", "upper_triangle", 16): (2, 4, COMPREHENSION),
     ("comprehensions.py", "unique_lengths", 20): (1, 2, COMPREHENSION),
-    ("comprehensions.py", "total_positive", 24): (1, 3, COMPREHENSION),
-    ("shapes.py", "total_area", 80): (1, 3, COMPREHENSION),
-    ("control_flow.py", "classify", 8): (6, 4, ELIF_TWICE),
+    ("comprehensions.py", "total_positive", 24): (2, 3, COMPREHENSION),
+    ("shapes.py", "total_area", 80): (2, 3, COMPREHENSION),
     ("control_flow.py", "sum_until", 19): (4, 5, LOOP_ELSE),
     ("control_flow.py", "safe_div", 43): (3, 4, TRY_ELSE),
-    ("control_flow.py", "sign_of", 71): (1, 2, TERNARY),
     ("control_flow.py", "require_positive", 75): (1, 2, ASSERT),
-    ("control_flow.py", "dispatch", 80): (4, 3, MATCH_WILDCARD),
-    ("functional.py", "double", 5): (NO_VALUE, ABSENT, MODULE_LAMBDA),
-    ("functional.py", "logged", 8): (2, 1, NESTED_IN_PARENT),
+    ("functional.py", "double", 5): (1, ABSENT, MODULE_LAMBDA),
     ("functional.py", "logged.wrapper", 10): (ABSENT, 2, NESTED_NOT_REPORTED),
-    ("functional.py", "retry", 18): (3, 1, NESTED_IN_PARENT),
     ("functional.py", "retry.decorator", 19): (ABSENT, 1, NESTED_NOT_REPORTED),
     ("functional.py", "retry.decorator.wrapper", 20): (ABSENT, 3, NESTED_NOT_REPORTED),
-    ("functional.py", "make_counter", 43): (2, 1, NESTED_IN_PARENT),
     ("functional.py", "make_counter.increment", 46): (ABSENT, 2, NESTED_NOT_REPORTED),
 }
-MIN_EXACT_MATCHES = 20  # hoy hay 27
+MIN_EXACT_MATCHES = 30  # hoy hay 33
 
 
 def _definition_lines(source: str) -> dict[int, int]:
