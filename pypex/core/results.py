@@ -24,6 +24,7 @@ Note:
     con métodos de conveniencia para consultas y filtrado de resultados.
 """
 
+import functools
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -34,12 +35,26 @@ MetricComponents: TypeAlias = dict[str, MetricValue]
 MetricResult: TypeAlias = MetricValue | MetricComponents
 
 
+@functools.total_ordering
 class ErrorSeverity(Enum):
-    """Niveles de severidad para errores de análisis."""
+    """Niveles de severidad para errores de análisis, ordenados de menor a mayor."""
 
     WARNING = "warning"
     ERROR = "error"
     CRITICAL = "critical"
+
+    @property
+    def rank(self) -> int:
+        """Posición de la severidad en el orden WARNING < ERROR < CRITICAL."""
+        return _SEVERITY_RANK[self.value]
+
+    def __lt__(self, other: object) -> bool:
+        if not isinstance(other, ErrorSeverity):
+            return NotImplemented
+        return self.rank < other.rank
+
+
+_SEVERITY_RANK = {"warning": 0, "error": 1, "critical": 2}
 
 
 @dataclass
@@ -88,13 +103,7 @@ class MetricsResult:
 
     def has_errors(self, min_severity: ErrorSeverity = ErrorSeverity.WARNING) -> bool:
         """Verifica si hay errores de al menos cierta severidad."""
-        severities = [
-            ErrorSeverity.WARNING,
-            ErrorSeverity.ERROR,
-            ErrorSeverity.CRITICAL,
-        ]
-        min_index = severities.index(min_severity)
-        return any(severities.index(error.severity) >= min_index for error in self.errors)
+        return any(error.severity >= min_severity for error in self.errors)
 
 
 @dataclass
@@ -191,13 +200,13 @@ class ProjectAnalysisResult:
 
             for entity in file_result.entities:
                 value = entity.metrics.get_metric_value(metric_name)
-                if value and value >= threshold:
+                if value is not None and value >= threshold:
                     hot_spots.append(entity)
 
                 # Incluir hijos (métodos de clases)
                 for child in entity.children:
                     child_value = child.metrics.get_metric_value(metric_name)
-                    if child_value and child_value >= threshold:
+                    if child_value is not None and child_value >= threshold:
                         hot_spots.append(child)
 
         # Ordenar por valor de métrica descendente
@@ -211,34 +220,27 @@ class ProjectAnalysisResult:
         self, min_severity: ErrorSeverity = ErrorSeverity.WARNING
     ) -> list[AnalysisError]:
         """Obtiene todos los errores del análisis filtrados por severidad."""
-        all_errors = [e for e in self.global_errors if e.severity.value >= min_severity.value]
+        all_errors = [e for e in self.global_errors if e.severity >= min_severity]
 
         for file_result in self.files.values():
-            all_errors.extend(
-                [e for e in file_result.errors if e.severity.value >= min_severity.value]
-            )
+            all_errors.extend([e for e in file_result.errors if e.severity >= min_severity])
+            all_errors.extend([e for e in file_result.warnings if e.severity >= min_severity])
             if file_result.module_metrics:
                 all_errors.extend(
-                    [
-                        e
-                        for e in file_result.module_metrics.errors
-                        if e.severity.value >= min_severity.value
-                    ]
+                    [e for e in file_result.module_metrics.errors if e.severity >= min_severity]
                 )
 
             for entity in file_result.entities:
-                all_errors.extend(
-                    [e for e in entity.metrics.errors if e.severity.value >= min_severity.value]
-                )
+                all_errors.extend([e for e in entity.metrics.errors if e.severity >= min_severity])
                 for child in entity.children:
                     all_errors.extend(
-                        [e for e in child.metrics.errors if e.severity.value >= min_severity.value]
+                        [e for e in child.metrics.errors if e.severity >= min_severity]
                     )
 
         return sorted(
             all_errors,
             key=lambda e: (
-                e.severity.value,
+                -e.severity.rank,
                 e.file_path or "",
                 e.line_number or 0,
             ),

@@ -17,7 +17,7 @@ from __future__ import annotations
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pypex.core.interfaces import (
     FileAnalysisResult,
@@ -41,6 +41,9 @@ if TYPE_CHECKING:
     from pypex.metrics.engine import MetricsEngine
 
 logger = get_logger(__name__)
+
+# Centinela para distinguir "sin entrada en caché" de "Astroid falló" (None)
+_MISSING = object()
 
 
 class Analyzer(IAnalyzer):
@@ -103,6 +106,10 @@ class Analyzer(IAnalyzer):
         from pypex.metrics.engine import MetricsEngine
 
         self.metrics_engine = MetricsEngine(specific_metrics)
+
+        # Caché de entidades de módulo activa solo durante analyze_project
+        # para evitar parsear dos veces cada archivo.
+        self._module_cache: dict[Path, ModuleEntity | None] | None = None
         logger.debug("Analizador inicializado correctamente")
 
     def set_reporters(self, reporters: list[Any]) -> None:
@@ -251,6 +258,9 @@ class Analyzer(IAnalyzer):
                         )
                     )
 
+            if self._module_cache is not None:
+                self._module_cache[path.resolve()] = detailed_module_entity
+
         except Exception as e_critical:
             logger.error(f"Error crítico al analizar {file_path}: {str(e_critical)}")
             result.errors.append(
@@ -285,11 +295,14 @@ class Analyzer(IAnalyzer):
         """
         start_time = time.time()
         path_obj = Path(path)
+        # Resolver para que rutas como "." produzcan un nombre de proyecto real
+        resolved_path = path_obj.resolve()
+        project_name = resolved_path.name or "current_project"
 
         # Crear resultado del proyecto
         result = ProjectAnalysisResult(
-            project_name=path_obj.name,
-            root_path=path_obj,
+            project_name=project_name,
+            root_path=resolved_path,
             analysis_timestamp=datetime.now().isoformat(),
         )
 
@@ -355,46 +368,60 @@ class Analyzer(IAnalyzer):
         use_progress_bar = not project_config.get("no_progress_bar", False)
         progress_manager = get_progress_manager()
 
-        with progress_manager.create_progress_bar(
-            total=total_files,
-            description="Analizando archivos del proyecto...",
-            disable=not use_progress_bar,
-        ) as progress_bar:
-            for idx, file_path_obj in enumerate(file_iter):
-                file_path_str = str(file_path_obj)
+        self._module_cache = {}
+        try:
+            with progress_manager.create_progress_bar(
+                total=total_files,
+                description="Analizando archivos del proyecto...",
+                disable=not use_progress_bar,
+            ) as progress_bar:
+                for idx, file_path_obj in enumerate(file_iter):
+                    file_path_str = str(file_path_obj)
 
-                # Actualizar descripción de la barra de progreso
-                progress_bar.update(0, description=f"Analizando: {file_path_obj.name}")
+                    # Actualizar descripción de la barra de progreso
+                    progress_bar.update(0, description=f"Analizando: {file_path_obj.name}")
 
-                # Si no hay barra de progreso visual, logear el progreso periodicamente
-                if not use_progress_bar:
-                    if (idx + 1) % 10 == 0 or idx == total_files - 1 or total_files < 10:
-                        logger.info(f"Procesando archivo {idx + 1}/{total_files}: {file_path_str}")
+                    # Si no hay barra de progreso visual, logear el progreso periodicamente
+                    if not use_progress_bar:
+                        if (idx + 1) % 10 == 0 or idx == total_files - 1 or total_files < 10:
+                            logger.info(
+                                f"Procesando archivo {idx + 1}/{total_files}: {file_path_str}"
+                            )
 
-                file_analysis_result = self.analyze_file(file_path_obj, project_config)
-                result.files[file_path_str] = file_analysis_result
+                    file_analysis_result = self.analyze_file(file_path_obj, project_config)
+                    result.files[file_path_str] = file_analysis_result
 
-                if file_analysis_result.was_successful:
-                    result.successful_files += 1
-                    # Recopilar entidades de módulo para métricas de proyecto
-                    # Necesitamos reconstruir la entidad del módulo si no está disponible
-                    self._collect_module_entity(
-                        file_path_obj,
-                        file_analysis_result,
-                        processed_module_entities,
-                    )
-                else:
-                    result.failed_files += 1
+                    if file_analysis_result.was_successful:
+                        result.successful_files += 1
+                        # Recopilar entidades de módulo para métricas de proyecto,
+                        # reutilizando la entidad ya parseada en analyze_file
+                        cached_module = self._module_cache.pop(file_path_obj.resolve(), _MISSING)
+                        if cached_module is not _MISSING:
+                            if cached_module is not None:
+                                processed_module_entities.append(
+                                    cast("ModuleEntity", cached_module)
+                                )
+                        else:
+                            # analyze_file sustituido (p. ej. en tests o subclases): reparsear
+                            self._collect_module_entity(
+                                file_path_obj,
+                                file_analysis_result,
+                                processed_module_entities,
+                            )
+                    else:
+                        result.failed_files += 1
 
-                result.total_lines_of_code += file_analysis_result.line_count
-                progress_bar.update(1)
+                    result.total_lines_of_code += file_analysis_result.line_count
+                    progress_bar.update(1)
+        finally:
+            self._module_cache = None
 
         # Calcular métricas a nivel de proyecto si hay módulos procesados
         if processed_module_entities:
             try:
                 project_entity = ProjectEntity(
-                    name=path_obj.name,
-                    root_path=path_obj,
+                    name=project_name,
+                    root_path=resolved_path,
                     modules=processed_module_entities,
                 )
                 engine = self._ensure_metrics_engine()

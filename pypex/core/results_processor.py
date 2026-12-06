@@ -655,17 +655,17 @@ class ResultsProcessor:
                         }
                     )
 
-            # Incluir métodos de clases
-            for child in entity.children:
-                child_value = child.metrics.get_metric_value(metric_name)
-                if child_value is not None and child_value > threshold_value:
-                    entities_with_file.append(
-                        {
-                            "entity": child,
-                            "file_path": file_path,
-                            "metric_value": child_value,
-                        }
-                    )
+                # Incluir métodos de clases
+                for child in entity.children:
+                    child_value = child.metrics.get_metric_value(metric_name)
+                    if child_value is not None and child_value > threshold_value:
+                        entities_with_file.append(
+                            {
+                                "entity": child,
+                                "file_path": file_path,
+                                "metric_value": child_value,
+                            }
+                        )
 
         # Ordenar por valor de métrica descendente
         entities_with_file.sort(key=lambda x: x["metric_value"], reverse=True)

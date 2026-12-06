@@ -1511,3 +1511,87 @@ class TestCreateProjectReport:
             "cognitive_complexity": 0,
             "lines_of_code": 640,
         }
+
+
+class TestGetEntitiesWithFileInfoRegression:
+    """Regresión: los hijos se recorren por cada entidad, no solo por la última."""
+
+    @pytest.fixture(autouse=True)
+    def _thresholds(self, monkeypatch):
+        thresholds = Mock()
+        thresholds.get_thresholds.return_value = {"low": 5, "medium": 10, "high": 20}
+        monkeypatch.setattr("pypex.core.results_processor.get_threshold_config", lambda: thresholds)
+
+    @staticmethod
+    def _file(path, entities):
+        return FileAnalysisResult(
+            file_path=path, module_name=path, file_size=0, line_count=0, entities=entities
+        )
+
+    @staticmethod
+    def _project(*files):
+        return ProjectAnalysisResult(
+            project_name="pkg",
+            root_path="pkg",
+            analysis_timestamp="2026-01-01T00:00:00",
+            files={f.file_path: f for f in files},
+        )
+
+    def test_children_of_every_class_in_the_same_file(self):
+        module = self._file(
+            "a.py",
+            [
+                _entity("First", "class", 1, 1, [_entity("first_method", "method", 30, 2)]),
+                _entity("Second", "class", 1, 10, [_entity("second_method", "method", 40, 11)]),
+            ],
+        )
+
+        found = ResultsProcessor()._get_entities_with_file_info(
+            self._project(module), "cyclomatic_complexity", "low"
+        )
+
+        assert [e["entity"].name for e in found] == ["second_method", "first_method"]
+        assert {e["file_path"] for e in found} == {"a.py"}
+
+    def test_file_without_entities_does_not_raise(self):
+        found = ResultsProcessor()._get_entities_with_file_info(
+            self._project(self._file("empty.py", [])), "cyclomatic_complexity", "low"
+        )
+
+        assert found == []
+
+    def test_empty_file_after_file_with_entities_does_not_leak_children(self):
+        module = self._file(
+            "a.py", [_entity("Service", "class", 1, 1, [_entity("run", "method", 30, 2)])]
+        )
+        empty = self._file("empty.py", [])
+
+        found = ResultsProcessor()._get_entities_with_file_info(
+            self._project(module, empty), "cyclomatic_complexity", "low"
+        )
+
+        assert [(e["entity"].name, e["file_path"]) for e in found] == [("run", "a.py")]
+
+
+class TestGetTopEntitiesByMetricMultipleClasses:
+    def test_methods_of_all_classes_are_included_with_parent_prefix(self):
+        module = FileAnalysisResult(
+            file_path="a.py",
+            module_name="a",
+            file_size=0,
+            line_count=0,
+            entities=[
+                _entity("First", "class", 1, 1, [_entity("one", "method", 7, 2)]),
+                _entity("Second", "class", 2, 10, [_entity("two", "method", 9, 11)]),
+            ],
+        )
+        project = ProjectAnalysisResult(
+            project_name="pkg",
+            root_path="pkg",
+            analysis_timestamp="2026-01-01T00:00:00",
+            files={"a.py": module},
+        )
+
+        top = ResultsProcessor().get_top_entities_by_metric(project, "cyclomatic_complexity")
+
+        assert [e["entity_name"] for e in top] == ["Second.two", "First.one", "Second", "First"]

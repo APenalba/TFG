@@ -531,17 +531,14 @@ class TestVerboseMode:
     def test_error_analysis_counts_by_severity(self, project):
         out = _render(project, verbosity="verbose")
         section = _section(out, "Error Analysis")
-        assert "⚠️ Error Analysis (2 total):" in section
+        assert "⚠️ Error Analysis (3 total):" in section
+        assert "Critical: 1" in "\n".join(section)
         assert "Warning: 2" in "\n".join(section)
         assert not any(line.strip().startswith("•") for line in section)
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG results.py:214-218: get_all_errors compara severidades como cadenas",
-    )
     def test_error_analysis_includes_critical(self):
         section = _section(_render(_project(_broken()), verbosity="verbose"), "Error Analysis")
-        assert "Critical: 1" in section
+        assert "Critical: 1" in "\n".join(section)
 
     def test_detailed_file_analysis(self, project):
         out = _render(project, verbosity="verbose", show_entities=True)
