@@ -4,10 +4,14 @@ Este módulo contiene tests exhaustivos que cubren todos los aspectos
 de la métrica LCOM4 (Lack of Cohesion of Methods 4), incluyendo edge cases.
 """
 
+import textwrap
+
+import astroid
 import pytest
 
 from pypex.metrics.cohesion.lcom4 import LCOM4
-from pypex.parser.code_entities import Class, Function, Module
+from pypex.parser.astroid_visitor import AstroidNodeVisitor
+from pypex.parser.code_entities import Class, DecoratorEntity, Function, Module
 from tests.unit.metrics.test_utils import AssertionHelpers, TestEntityFactory
 
 
@@ -56,6 +60,12 @@ class TestLCOM4Basic:
         )
         assert callable(getattr(self.metric, "interpret", None)), "Debe implementar interpret()"
 
+    def test_lcom4_one_is_interpreted_as_low(self):
+        """LCOM4 == 1 (excelente cohesión) se interpreta como nivel Bajo."""
+        assert self.metric.interpret(1.0) == "Baja"
+        assert self.metric.interpret(2.0) == "Media"
+        assert self.metric.interpret(4.0) == "Muy Alta"
+
     def test_get_default_thresholds(self):
         """Verifica que los umbrales por defecto están bien configurados."""
         thresholds = self.metric.get_default_thresholds()
@@ -66,9 +76,7 @@ class TestLCOM4Basic:
         assert "high" in thresholds
 
         # Verificar que los umbrales tienen sentido para LCOM4
-        assert thresholds["low"] == 1.0  # Excelente cohesión
-        assert thresholds["medium"] == 2.0  # Buena cohesión
-        assert thresholds["high"] == 4.0  # Cohesión moderada/pobre
+        assert thresholds == {"low": 2.0, "medium": 3.0, "high": 4.0}
 
         # Verificar orden lógico
         assert thresholds["low"] <= thresholds["medium"] <= thresholds["high"]
@@ -453,7 +461,7 @@ class TestLCOM4EdgeCases:
         )
 
         # Llamadas con diferentes formatos
-        cls.methods[0].calls = {"self.method2", "method3"}  # Diferentes formatos
+        cls.methods[0].calls = {"self.method2", "self.method3"}
         cls.methods[1].calls = {"self.method3"}
         cls.methods[2].calls = set()
 
@@ -496,11 +504,11 @@ class TestLCOM4EdgeCases:
         extract_method = self.metric._extract_method_name
 
         assert extract_method("self.method_name") == "method_name"
-        assert extract_method("method_name") == "method_name"
-        assert extract_method("obj.method_name") == "method_name"
-        assert extract_method("module.class.method") == "method"
-        assert extract_method("") == ""
-        assert extract_method("simple") == "simple"
+        assert extract_method("method_name") is None
+        assert extract_method("obj.method_name") is None
+        assert extract_method("module.class.method") is None
+        assert extract_method("") is None
+        assert extract_method("simple") is None
 
     def test_class_with_none_attributes(self):
         """Test clase donde accessed_instance_attributes es None."""
@@ -934,32 +942,6 @@ class TestLCOM4ASTAnalysis:
 
         assert result == set()
 
-    def test_extract_attributes_astroid_import_error(self):
-        """Test extracción cuando astroid no está disponible."""
-        from unittest.mock import patch
-
-        method = Function(name="test_method")
-        # Crear un mock de nodo AST mínimo
-        method.astroid_node = type("MockNode", (), {"args": None})()
-        method.accessed_instance_attributes = None
-
-        # Mockear directamente la función de importación en el contexto LCOM4
-        with patch("pypex.metrics.cohesion.lcom4.logger.warning") as mock_warning:
-            with patch.dict("sys.modules", {"astroid.nodes": None}):
-                # Mockear la importación específica
-                original_import = __builtins__["__import__"]
-
-                def mock_import(name, *args):
-                    if name == "astroid":
-                        raise ImportError("No astroid")
-                    return original_import(name, *args)
-
-                with patch("builtins.__import__", side_effect=mock_import):
-                    result = self.metric._extract_accessed_attributes_from_ast(method)
-
-        assert result == set()
-        mock_warning.assert_called_once()
-
     def test_extract_attributes_no_args(self):
         """Test extracción cuando el método no tiene argumentos."""
         method = Function(name="test_method")
@@ -1119,9 +1101,9 @@ class TestLCOM4AdvancedEdgeCases:
         # Diferentes formatos de llamadas
         cls.methods[0].calls = {
             "self.target1",  # Formato estándar
-            "target2",  # Sin self
-            "module.target3",  # Con módulo (debería contar como interno)
-            "self.external",  # Método externo (no debería contar)
+            "target2",  # Sin receptor: función libre, no es un método de la clase
+            "module.target3",  # Receptor externo: no es un método de la clase
+            "self.external",  # Método inexistente en la clase (no debería contar)
         }
 
         # Sin atributos para aislar efecto de llamadas
@@ -1132,10 +1114,355 @@ class TestLCOM4AdvancedEdgeCases:
 
         result = self.metric.calculate_class(cls)
 
-        # Deben contar las llamadas a target1, target2 y target3 (3 conexiones)
-        # porque _extract_method_name("module.target3") devuelve "target3"
-        assert result["method_connections"] == 3.0
-        assert result["lcom4"] == 1.0  # {caller,target1,target2,target3} todos conectados
+        # Solo self.target1 es una llamada a un método de la propia clase
+        assert result["method_connections"] == 1.0
+        assert result["lcom4"] == 3.0  # {caller,target1}, {target2}, {target3}
+
+
+def _parse_class(source: str, name: str, module_name: str = "sample") -> Class:
+    """Parsea código real con AstroidNodeVisitor y devuelve la clase indicada."""
+    module_node = astroid.parse(textwrap.dedent(source), module_name=module_name)
+    module = AstroidNodeVisitor(module_node, "").analyze()
+    return next(c for c in module.classes if c.name == name)
+
+
+class TestLCOM4ExtractMethodName:
+    """_extract_method_name solo acepta receptores de la propia clase."""
+
+    def setup_method(self):
+        self.metric = LCOM4()
+        self.cls = Class(name="Repo", mro_qnames=["/abs/repo.py.Repo", "builtins.object"])
+        self.method = Function(name="load", parent_class="/abs/repo.py.Repo")
+        self.method.parameters = ["self"]
+
+    def extract(self, call):
+        return self.metric._extract_method_name(call, self.cls, self.method)
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "self.save",
+            "Repo.save",
+            "/abs/repo.py.Repo.save",
+        ],
+    )
+    def test_accepts_same_class_receivers(self, call):
+        assert self.extract(call) == "save"
+
+    def test_accepts_first_parameter_receiver(self):
+        method = Function(name="make", parent_class="/abs/repo.py.Repo")
+        method.parameters = ["cls"]
+        assert self.metric._extract_method_name("cls.build", self.cls, method) == "build"
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "dict.get",
+            "builtins.dict.get",
+            "builtins.list.append",
+            "obj.get",
+            "db.query",
+            "self.data.get",
+            "self.a.b",
+            "/abs/other.py.Other.save",
+            "save",
+            "builtins.super",
+            "",
+            "self.",
+            "...",
+            ".",
+            ".save",
+        ],
+    )
+    def test_rejects_external_chained_bare_and_malformed(self, call):
+        assert self.extract(call) is None
+
+    def test_without_context_only_self_is_accepted(self):
+        assert self.metric._extract_method_name("self.save") == "save"
+        assert self.metric._extract_method_name("Repo.save") is None
+
+
+class TestLCOM4StaticMethods:
+    """Los @staticmethod no participan en el cálculo de cohesión."""
+
+    def setup_method(self):
+        self.metric = LCOM4()
+
+    def test_staticmethod_excluded_from_graph(self):
+        cls = _parse_class(
+            """
+            class Box:
+                def __init__(self):
+                    self.v = 1
+                def get(self):
+                    return self.v
+                @staticmethod
+                def helper(x):
+                    return x + 1
+            """,
+            "Box",
+        )
+        result = self.metric.calculate_class(cls)
+        assert result["lcom4"] == 1.0
+        assert result["total_methods"] == 2
+
+    def test_class_with_only_static_methods_has_no_methods(self):
+        cls = _parse_class(
+            """
+            class Util:
+                @staticmethod
+                def a():
+                    return 1
+                @staticmethod
+                def b():
+                    return 2
+            """,
+            "Util",
+        )
+        result = self.metric.calculate_class(cls)
+        assert result["lcom4"] == 0.0
+        assert result["total_methods"] == 0
+
+    def test_staticmethod_detected_by_decorator_only(self):
+        method = Function(name="helper")
+        method.decorators = [DecoratorEntity(name="staticmethod")]
+        assert self.metric._is_staticmethod(method)
+
+    def test_staticmethod_detected_by_qualified_name(self):
+        method = Function(name="helper")
+        method.decorators = [DecoratorEntity(name="sm", qualified_name="builtins.staticmethod")]
+        assert self.metric._is_staticmethod(method)
+
+    def test_regular_method_is_not_static(self):
+        method = Function(name="helper")
+        method.decorators = [DecoratorEntity(name="property")]
+        assert not self.metric._is_staticmethod(method)
+
+    def test_static_method_calls_and_attributes_do_not_connect(self):
+        cls = Class(name="K")
+        a = Function(name="a", parent_class="K")
+        b = Function(name="b", parent_class="K")
+        s_ = Function(name="s", parent_class="K")
+        s_.decorators = [DecoratorEntity(name="staticmethod")]
+        a.accessed_instance_attributes = {"x"}
+        b.accessed_instance_attributes = {"y"}
+        s_.accessed_instance_attributes = {"x", "y"}
+        a.calls = {"self.s"}
+        cls.methods = [a, b, s_]
+        result = self.metric.calculate_class(cls)
+        assert result["lcom4"] == 2.0
+        assert result["total_methods"] == 2
+        assert result["method_connections"] == 0.0
+        assert result["attribute_connections"] == 0.0
+
+
+class TestLCOM4RealAstroid:
+    """Casos con código real parseado por AstroidNodeVisitor (qnames completos)."""
+
+    def setup_method(self):
+        self.metric = LCOM4()
+
+    def test_self_method_calls_connect_methods(self):
+        cls = _parse_class(
+            """
+            class Shape:
+                def area(self):
+                    return 0
+                def describe(self):
+                    return self.area()
+                def other(self):
+                    return 1
+            """,
+            "Shape",
+        )
+        result = self.metric.calculate_class(cls)
+        assert result["connected_components"] == 2  # {area, describe}, {other}
+        assert result["method_connections"] == 1.0
+
+    def test_cls_calls_in_classmethod_connect_methods(self):
+        cls = _parse_class(
+            """
+            class Factory:
+                @classmethod
+                def make(cls):
+                    return cls.build()
+                @classmethod
+                def build(cls):
+                    return cls()
+            """,
+            "Factory",
+        )
+        assert self.metric.calculate_class(cls)["lcom4"] == 1.0
+
+    def test_class_qualified_call_connects_methods(self):
+        cls = _parse_class(
+            """
+            class Calc:
+                def double(self, x):
+                    return x * 2
+                def quad(self, x):
+                    return Calc.double(self, Calc.double(self, x))
+            """,
+            "Calc",
+        )
+        assert self.metric.calculate_class(cls)["lcom4"] == 1.0
+
+    def test_builtin_get_does_not_connect_to_own_get(self):
+        cls = _parse_class(
+            """
+            class Cache:
+                def get(self):
+                    return 1
+                def lookup(self, d):
+                    return dict.get(d, 1)
+                def other(self, d: dict):
+                    return d.get(1)
+            """,
+            "Cache",
+        )
+        assert self.metric.calculate_class(cls)["connected_components"] == 3
+
+    def test_attribute_container_method_does_not_connect(self):
+        cls = _parse_class(
+            """
+            class Store:
+                def __init__(self):
+                    self.data = {}
+                def get(self):
+                    return 1
+                def read(self):
+                    return self.data.get("a")
+            """,
+            "Store",
+        )
+        result = self.metric.calculate_class(cls)
+        # __init__ y read comparten self.data; get queda aislado
+        assert result["connected_components"] == 2
+
+    def test_method_call_is_not_counted_as_attribute(self):
+        cls = _parse_class(
+            """
+            class Two:
+                def a(self):
+                    return self.b()
+                def b(self):
+                    return 1
+                def c(self):
+                    return self.b()
+            """,
+            "Two",
+        )
+        result = self.metric.calculate_class(cls)
+        assert result["attribute_connections"] == 0.0
+        assert result["method_connections"] == 2.0
+        assert result["lcom4"] == 1.0
+
+    def test_container_attribute_mutation_counts_as_attribute(self):
+        cls = _parse_class(
+            """
+            class Bag:
+                def add(self, x):
+                    self.items.append(x)
+                def size(self):
+                    return len(self.items)
+            """,
+            "Bag",
+        )
+        result = self.metric.calculate_class(cls)
+        assert result["attribute_connections"] == 1.0
+        assert result["lcom4"] == 1.0
+
+    def test_attribute_writes_and_deletes_count(self):
+        cls = _parse_class(
+            """
+            class Counter:
+                def inc(self):
+                    self.n += 1
+                def reset(self):
+                    self.n = 0
+                def drop(self):
+                    del self.n
+            """,
+            "Counter",
+        )
+        assert self.metric.calculate_class(cls)["lcom4"] == 1.0
+
+    def test_attributes_of_nested_function_and_class_are_ignored(self):
+        cls = _parse_class(
+            """
+            class Outer:
+                def a(self):
+                    def inner(self):
+                        return self.x
+                    class Inner:
+                        def m(self):
+                            return self.x
+                    return 1
+                def b(self):
+                    return self.x
+            """,
+            "Outer",
+        )
+        method_a = next(m for m in cls.methods if m.name == "a")
+        assert self.metric._extract_accessed_attributes_from_ast(method_a) == set()
+        assert self.metric.calculate_class(cls)["lcom4"] == 2.0
+
+    def test_positional_only_first_parameter(self):
+        cls = _parse_class(
+            """
+            class Pos:
+                def a(this, /):
+                    return this.x
+                def b(this, /):
+                    return this.x
+            """,
+            "Pos",
+        )
+        method_a = cls.methods[0]
+        assert self.metric._extract_accessed_attributes_from_ast(method_a) == {"x"}
+        assert self.metric.calculate_class(cls)["lcom4"] == 1.0
+
+    def test_method_without_parameters_has_no_attributes(self):
+        cls = _parse_class(
+            """
+            class Odd:
+                def a():
+                    return 1
+            """,
+            "Odd",
+        )
+        assert self.metric._extract_accessed_attributes_from_ast(cls.methods[0]) == set()
+
+    def test_attribute_of_other_object_is_ignored(self):
+        cls = _parse_class(
+            """
+            class Other:
+                def a(self, o):
+                    return o.x
+                def b(self, o):
+                    return o.x
+            """,
+            "Other",
+        )
+        assert self.metric.calculate_class(cls)["lcom4"] == 2.0
+
+    def test_counters_ignore_static_methods(self):
+        cls = _parse_class(
+            """
+            class Mixed:
+                def a(self):
+                    return self.v
+                def b(self):
+                    return self.v
+                @staticmethod
+                def s():
+                    return 1
+            """,
+            "Mixed",
+        )
+        result = self.metric.calculate_class(cls)
+        assert result["attribute_connections"] == 1.0
+        assert result["total_methods"] == 2
 
 
 if __name__ == "__main__":
