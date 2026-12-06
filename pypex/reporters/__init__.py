@@ -15,13 +15,14 @@ class ReporterRegistry:
     _registry: dict[str, type] = {}
 
     @classmethod
-    def register(cls, name: str, reporter_cls: type):
+    def register(cls, name: str, reporter_cls: type) -> None:
         cls._registry[name] = reporter_cls
 
     @classmethod
-    def get_reporter(cls, name: str):
+    def get_reporter(cls, name: str) -> type:
         if name not in cls._registry:
-            raise ValueError(f"Reporter '{name}' no registrado.")
+            available = ", ".join(cls.get_available_reporters())
+            raise ValueError(f"Reporter '{name}' no registrado. Disponibles: {available}")
         return cls._registry[name]
 
     @classmethod
@@ -34,14 +35,7 @@ ReporterRegistry.register("json", JSONReporter)
 ReporterRegistry.register("html", HTMLReporter)
 ReporterRegistry.register("console", ConsoleReporter)
 
-__all__ = ["HTMLReporter", "JSONReporter", "ConsoleReporter"]
-
-# Mapeo de nombres de reporters para facilitar su uso
-REPORTERS = {
-    "html": HTMLReporter,
-    "json": JSONReporter,
-    "console": ConsoleReporter,
-}
+__all__ = ["HTMLReporter", "JSONReporter", "ConsoleReporter", "ReporterRegistry", "get_reporter"]
 
 
 def get_reporter(name: str, **kwargs):
@@ -58,8 +52,4 @@ def get_reporter(name: str, **kwargs):
     Raises:
         ValueError: Si el nombre del reporter no es válido
     """
-    if name not in REPORTERS:
-        available = ", ".join(REPORTERS.keys())
-        raise ValueError(f"Reporter '{name}' no encontrado. Disponibles: {available}")
-
-    return REPORTERS[name](**kwargs)
+    return ReporterRegistry.get_reporter(name)(**kwargs)

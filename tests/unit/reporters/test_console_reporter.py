@@ -250,12 +250,30 @@ class TestScoringHelpers:
 
     @pytest.mark.parametrize(
         ("complexity", "color"),
-        [(5, Colors.GREEN), (10, Colors.YELLOW), (20, Colors.RED), (21, Colors.BRIGHT_RED)],
+        [(5, Colors.GREEN), (6, Colors.YELLOW), (11, Colors.RED), (21, Colors.BRIGHT_RED)],
     )
-    def test_complexity_color(self, complexity, color):
+    def test_complexity_color(self, stub_thresholds, complexity, color):
         assert (
             ConsoleReporter(output_stream=io.StringIO())._get_complexity_color(complexity) == color
         )
+
+    def test_complexity_color_uses_metric_and_active_thresholds(self, monkeypatch):
+        class CustomThresholds:
+            _active_profile = "strict"
+
+            def get_thresholds(self, metric_name, profile=None):
+                return (
+                    {"low": 1, "medium": 2, "high": 3}
+                    if metric_name == "fan_in_out"
+                    else {"low": 10, "medium": 20, "high": 30}
+                )
+
+        monkeypatch.setattr(
+            "pypex.metrics.thresholds.get_threshold_config", lambda: CustomThresholds()
+        )
+        reporter = ConsoleReporter(output_stream=io.StringIO())
+        assert reporter._get_complexity_color(2, "fan_in_out") == Colors.YELLOW
+        assert reporter._get_complexity_color(25, "cyclomatic_complexity") == Colors.RED
 
     @pytest.mark.parametrize(("value", "status"), [(5, "good"), (10, "warning"), (11, "critical")])
     def test_metric_status(self, stub_thresholds, value, status):
@@ -279,10 +297,6 @@ class TestQuietMode:
         out = _render(_project(_good(), _broken()), "quiet")
         assert out.startswith(Icons.WARNING) and "1/2 files" in out
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG console_reporter.py:211-214,1113-1114: quiet ignora la puntuación detallada strict",
-    )
     def test_quiet_uses_detailed_score_in_strict_profile(self):
         project = _project(_good())
         reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False, width=WIDTH)
@@ -445,12 +459,50 @@ class TestNormalMode:
         assert any("Analysis time: 1.50s" in line for line in section)
         assert "Memory usage" not in "\n".join(section)
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG console_reporter.py:836,846: create_performance_report omite velocidad y memoria",
-    )
     def test_performance_speed(self, project):
         assert "Speed: 2.0 files/sec" in _render(project)
+
+    @pytest.mark.parametrize(
+        ("basic", "advanced", "expected"),
+        [
+            (
+                {"overall_quality_score": 75, "problematic_entities": {"cc": 2}},
+                {"overall_score": 60},
+                "Critical score: 60.0/100",
+            ),
+            (
+                None,
+                {"overall_score": 60, "metrics_analysis": {"cc": {"high_complexity_entities": 2}}},
+                "2 high, 0 medium complexity entities",
+            ),
+            (
+                {"overall_quality_score": 75, "problematic_entities": {"cc": 2}},
+                None,
+                "cc: 2 problematic entities",
+            ),
+        ],
+    )
+    def test_quality_breakdown_profiles(self, project, monkeypatch, basic, advanced, expected):
+        reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False)
+        monkeypatch.setattr(reporter.processor, "generate_quality_report", lambda r: basic)
+        monkeypatch.setattr(
+            reporter.processor, "generate_detailed_quality_report", lambda r: advanced
+        )
+        reporter._print_quality_assessment(project, detailed=True)
+        assert expected in reporter.output.getvalue()
+
+    @pytest.mark.parametrize("fan_in_out", [25, {"fan_out": 25}, {"max_fan_out": 25}])
+    def test_fan_in_out_number_and_dict(self, fan_in_out):
+        reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False)
+        result = _file("pkg/coupled.py", module_metrics={"fan_in_out": fan_in_out})
+        assert "high coupling" in reporter._analyze_file_issues(result)
+        assert "Coupling: 25" in reporter._get_file_metrics_summary(result)
+
+    def test_empty_project_report_sections(self):
+        reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False)
+        empty = _project()
+        reporter._print_project_overview(empty)
+        reporter._print_project_statistics(empty)
 
     def test_unknown_verbosity_falls_back_to_normal(self, project):
         a, b = _render(project), _render(project, verbosity="loquesea")
@@ -651,8 +703,11 @@ class TestDebugMode:
         section = _section(
             _render(_project(_good(), _bad(), _broken()), verbosity="debug"), "Performance:"
         )
-        assert any("Memory usage:" in line for line in section)
+        assert not any("Memory usage:" in line for line in section)
         assert any("Avg. file time: 500.0ms" in line for line in section)
+        assert any("Throughput:" in line for line in section)
+        assert any("Largest file: 700 lines" in line for line in section)
+        assert any("Avg. file size:" in line for line in section)
         empty = _section(_render(_project(), verbosity="debug"), "Performance:")
         assert any("Avg. file time: 0.0ms" in line for line in empty)
 
