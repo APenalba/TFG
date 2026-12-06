@@ -664,6 +664,24 @@ class TestHelpers:
         module = AstroidNodeVisitor(module_node, str(consumer)).analyze()
         assert module.functions[0].calls == {"coupling_provider.provide_value"}
 
+    def test_imported_call_handles_absolute_and_relative_imports_in_package(self, tmp_path):
+        pkg = tmp_path / "pkg"
+        sub = pkg / "sub"
+        sub.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+        (sub / "__init__.py").write_text("", encoding="utf-8")
+        (sub / "sibling.py").write_text("def rel_fn(): return 1\n", encoding="utf-8")
+        caller = sub / "caller.py"
+        caller.write_text(
+            "from other_pkg.mod import abs_fn\n"
+            "from .sibling import rel_fn\n"
+            "def run(): return abs_fn() + rel_fn()\n",
+            encoding="utf-8",
+        )
+        module_node = ASTParser().parse_with_astroid(caller)
+        module = AstroidNodeVisitor(module_node, str(caller)).analyze()
+        assert module.functions[0].calls == {"other_pkg.mod.abs_fn", "pkg.sub.sibling.rel_fn"}
+
 
 class TestControlFlowAndScopeRegressions:
     def test_try_star_counts_as_try_block(self, analyze):

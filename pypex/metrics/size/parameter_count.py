@@ -426,6 +426,6 @@ class ParameterCountMetric(BaseMetric):
             return None
         if isinstance(result, (int, float)):
             return float(result)
-        if entity_type == "class" and "avg_parameters" in result:
+        if "avg_parameters" in result:
             return float(result["avg_parameters"])
         return super().aggregate_result(result, entity_type)

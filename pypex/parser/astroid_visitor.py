@@ -223,15 +223,22 @@ class AstroidNodeVisitor:
                         prefix = mod if alias else root.name
                         return ".".join([prefix, *attrs])
             elif isinstance(binding, astroid_nodes.ImportFrom):
-                package_parts = self.module_node.name.split(".")
-                if not self.module_node.package and package_parts:
-                    package_parts.pop()
-                for _ in range(max(binding.level - 1, 0)):
-                    if package_parts:
+                level = binding.level or 0
+                if level > 0:
+                    package_parts = self.module_node.name.split(".")
+                    is_pkg = bool(self.module_node.package) or (
+                        self.file_path is not None and self.file_path.name == "__init__.py"
+                    )
+                    if not is_pkg and package_parts:
                         package_parts.pop()
-                if binding.modname:
-                    package_parts.extend(binding.modname.split("."))
-                imported_module = ".".join(package_parts)
+                    for _ in range(level - 1):
+                        if package_parts:
+                            package_parts.pop()
+                    if binding.modname:
+                        package_parts.extend(binding.modname.split("."))
+                    imported_module = ".".join(package_parts)
+                else:
+                    imported_module = binding.modname or ""
                 for imported_name, alias in binding.names:
                     if (alias or imported_name) == root.name:
                         target = [imported_module, imported_name, *attrs]

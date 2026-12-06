@@ -771,6 +771,22 @@ class TestLinesOfCodeIntegration:
         assert self.metric.interpret(201.0, entity_type="class") == "Media"
         assert self.metric.interpret(501.0, entity_type="project") == "Media"
 
+    def test_function_entity_thresholds_honor_custom_config(self):
+        from pypex.metrics.thresholds import get_threshold_config
+        from pypex.services.config_service import get_config
+
+        try:
+            get_threshold_config().set_thresholds(
+                "lines_of_code", {"low": 10.0, "medium": 20.0, "high": 40.0}
+            )
+            assert self.metric.get_thresholds_for_entity("function") == {
+                "low": 10.0,
+                "medium": 20.0,
+                "high": 40.0,
+            }
+        finally:
+            get_config().reset_for_testing()
+
     def test_interpretation_with_known_values(self):
         """Verifica interpretación con valores conocidos."""
         test_values = [10.0, 50.0, 100.0, 500.0, 1000.0]

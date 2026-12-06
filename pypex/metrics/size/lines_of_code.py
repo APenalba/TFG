@@ -459,13 +459,12 @@ class LinesOfCodeMetric(BaseMetric):
         return {"low": 500.0, "medium": 1500.0, "high": 3000.0}
 
     def get_thresholds_for_entity(self, entity_type: str | None = None) -> dict[str, float]:
-        thresholds = (
-            self.get_class_thresholds()
-            if entity_type in ("class", "clase")
-            else self.get_module_thresholds()
-            if entity_type in ("module", "módulo", "project", "proyecto")
-            else self.get_default_thresholds()
-        )
+        if entity_type in ("class", "clase"):
+            thresholds = self.get_class_thresholds()
+        elif entity_type in ("module", "módulo", "project", "proyecto"):
+            thresholds = self.get_module_thresholds()
+        else:
+            return self.get_thresholds()
         multiplier = get_threshold_config().get_profile_multiplier()
         return {key: value * multiplier for key, value in thresholds.items()}
 
