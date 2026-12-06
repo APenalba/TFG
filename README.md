@@ -201,9 +201,9 @@ PyPex implementa **16 métricas** organizadas en **5 categorías**:
 
 | Métrica (`nombre`) | Qué mide | Niveles |
 |--------------------|----------|---------|
-| Complejidad de Comprensiones (`comprehension_complexity`) | Nº de cláusulas `if` en comprensiones y expresiones generadoras | Función (estadísticas en clase) |
-| Profundidad de Comprensiones Anidadas (`nested_comprehension_depth`) | Máximo anidamiento de comprensiones | Función (estadísticas en clase) |
-| Manejo de Excepciones (`exception_handling_complexity`) | Bloques `try` + cláusulas `except` | Función (estadísticas en clase) |
+| Complejidad de Comprensiones (`comprehension_complexity`) | Nº de cláusulas `if` y de `for` adicionales en comprensiones y expresiones generadoras | Función (estadísticas en clase) |
+| Profundidad de Comprensiones Anidadas (`nested_comprehension_depth`) | Máximo anidamiento de cláusulas `for` en comprensiones | Función (estadísticas en clase) |
+| Manejo de Excepciones (`exception_handling_complexity`) | Bloques `try` + cláusulas `except` / `except*` | Función (estadísticas en clase) |
 | Complejidad de Generadores (`generator_complexity`) | Nº de `yield` / `yield from` | Función (estadísticas en clase) |
 
 ### 📏 **Métricas de Tamaño**
@@ -241,11 +241,12 @@ describe exactamente qué cuenta cada métrica y en qué se diferencia de otras 
 - **Funciones**: funciones y funciones asíncronas, incluidas las lambdas asignadas a una variable.
 - **Métodos**: funciones definidas dentro de clases.
 - **Clases**: clases detectadas en el código.
-- **Funciones anidadas** (closures y funciones internas) **no** son entidades propias: su código forma parte
-  de la función que las contiene y suma a sus métricas.
+- **Funciones anidadas** (closures y funciones internas) **no** son entidades propias.
 
-Las métricas de función se calculan sobre todo el cuerpo de la función, incluidas sus funciones anidadas.
-El código suelto a nivel de módulo (fuera de funciones y clases) no se mide con métricas de función.
+Las métricas de complejidad (incluida Halstead) recorren el cuerpo de la función sin entrar en sus
+funciones ni clases anidadas, que por tanto no suman a la función que las contiene; las lambdas en
+línea sí forman parte de la expresión donde aparecen. El código suelto a nivel de módulo (fuera de
+funciones y clases) no se mide con métricas de función.
 
 ### Niveles de cálculo
 
@@ -264,76 +265,85 @@ El código suelto a nivel de módulo (fuera de funciones y clases) no se mide co
 
 | Construcción | Incremento |
 |---|---|
-| `if` | +1 |
-| `elif` | +2 (ver [Limitaciones conocidas](#limitaciones-conocidas)) |
+| `if`, cada `elif` | +1 |
+| expresión condicional (`x if c else y`) | +1 |
 | `for`, `async for`, `while` | +1 |
-| cada `except` de un `try` | +1 |
-| cada `case` de un `match` (incluido `case _`) | +1 |
+| cada `if` de una comprensión o expresión generadora | +1 |
+| cada `except` o `except*` de un `try` | +1 |
+| cada `case` refutable de un `match` | +1 |
+| cada guarda `case … if …` | +1 |
 | expresión booleana con *n* operandos (`a and b and c`) | +(n − 1) |
 
-No suman: `else` (de `if`, bucles o `try`), `finally`, `with`, `assert`, expresiones condicionales
-(`x if c else y`), las cláusulas `for`/`if` de comprensiones y expresiones generadoras, ni `except*`.
-Los operadores `and`/`or` dentro de una comprensión o de una lambda sí suman.
+No suman: `else` (de `if`, bucles o `try`), `finally`, `with`, `assert`, los `for` de las comprensiones
+ni los `case` irrefutables sin guarda (`case _`, `case nombre`).
 
 **Decisiones que difieren de radon:**
 
-1. **Comprensiones fuera de la CC.** Los `for` e `if` de comprensiones y expresiones generadoras no suman.
-   Se miden aparte con `comprehension_complexity`, `nested_comprehension_depth` y `nesting_depth`.
-2. **Funciones anidadas sumadas a la contenedora.** radon reporta los closures por separado y no los suma;
-   PyPex los integra en la función que los define.
-3. **Ternarios, `else` de bucles y `try`, `assert` y `case _`** no suman en PyPex; en radon sí. En
-   particular, ambas herramientas suman cada `except`; la diferencia de `try / except / else` es que radon
-   suma +1 por el `else` de `try` y PyPex no.
+1. **Cláusulas `for` de las comprensiones.** PyPex suma sus `if` pero no sus `for`; radon suma ambos.
+   La iteración de las comprensiones se mide aparte con `comprehension_complexity`,
+   `nested_comprehension_depth` y `nesting_depth`.
+2. **`else` de bucles y de `try`, y `assert`** no suman en PyPex; en radon sí.
+3. **Funciones anidadas.** Ninguna de las dos herramientas las suma a la función contenedora, pero radon
+   las reporta por separado como closures y PyPex no.
 
 Ejemplo (verificado con PyPex y radon 6.0.1):
 
 | Función | PyPex | radon |
 |---|---:|---:|
-| `return [x for x in xs if x > 0]` | 1 | 3 |
-| función con un closure que contiene un `if` | 2 | 1 (closure aparte con 2) |
-| `if / elif / else` | 4 | 3 |
-| `return 1 if x else 0` | 1 | 2 |
-| `match` con `case 1` y `case _` | 3 | 2 |
+| `return [x for x in xs if x > 0]` | 2 | 3 |
+| función con un closure que contiene un `if` | 1 | 1 (closure aparte con 2) |
+| `if / elif / else` | 3 | 3 |
+| `return 1 if x else 0` | 2 | 2 |
+| `match` con `case 1` y `case _` | 2 | 2 |
 | `for … if … break … else` | 3 | 4 |
 | `try / except / else` | 2 | 3 |
 | `assert x` | 1 | 2 |
 
-Sobre el código de click 8.5, el 79 % de las funciones obtiene la misma CC en ambas herramientas;
+Sobre el código de click 8.5, el 92 % de las funciones obtiene la misma CC en ambas herramientas;
 el resto de diferencias se explica por las reglas anteriores.
 
 ### Complejidad cognitiva (`cognitive_complexity`)
 
-Inspirada en la métrica de SonarSource, con estas reglas:
+Sigue la especificación de SonarSource (G. Ann Campbell, 2018). El recorrido empieza en el cuerpo de la
+función con nivel de anidamiento 0:
 
-- `if` (y cada `elif`, que se trata como un `if` anidado), `for`, `async for`, `while` y `match`:
-  +1 más el nivel de anidamiento actual; su contenido queda un nivel más anidado.
-- Cada `case` y cada `except`: +1 (sin penalización por anidamiento); su cuerpo queda un nivel más anidado.
-- Expresión booleana con *n* operandos: +(n − 1).
-- Una función anidada aumenta en 1 el nivel de anidamiento de su cuerpo.
-- El recorrido parte de la propia definición, de modo que el cuerpo de la función ya está en el nivel 1:
-  un `if` en el cuerpo principal suma 2.
-- No suman: `else`, `try`, `finally`, `with`, ternarios, comprensiones, `break`/`continue` ni recursión.
+- **Incremento estructural** (+1 más el nivel de anidamiento): `if`, expresión condicional, `for`,
+  `async for`, `while`, cada `except` / `except*` y `match` (una sola vez; los `case` suman 0).
+- **Incremento híbrido** (+1 sin penalización): cada `elif`, el `else` de un `if` y el `else` de un bucle
+  o de un `try`.
+- **Operadores booleanos**: +1 por cada secuencia de operadores iguales leída de izquierda a derecha
+  (`a and b and c` → +1, `a and b or c` → +2, `a and not (b and c)` → +2).
+- **Anidamiento**: los cuerpos de `if`/`elif`/`else`, bucles, `except`, `else` de `try`, cada `case` de un
+  `match`, la expresión condicional completa y las lambdas en línea quedan un nivel más adentro. El
+  cuerpo de `try` y el de `finally` no anidan, y las condiciones de `if`, `elif` y bucles se evalúan al
+  nivel de la propia estructura.
+- No suman: `try`, `finally`, `with`, comprensiones, `break`/`continue` ni recursión.
 
 ### Profundidad de anidamiento (`nesting_depth`)
 
-Máximo de bloques anidados dentro del cuerpo. Cada uno de estos nodos añade un nivel: `if` (un `elif`
-añade otro), `for`, `while`, `try`, `except`, `with`, `match`, `case` y cada comprensión o expresión
-generadora. Por ejemplo, un `try/except` tiene profundidad 2. Las funciones anidadas no añaden nivel,
-pero su contenido se tiene en cuenta.
+Máximo de bloques anidados dentro del cuerpo. Añaden un nivel: el cuerpo y el `else` de un `if`, `for`,
+`while`, `try` (sus `except` no añaden otro), `with`, `match` (sus `case` no añaden otro) y cada
+comprensión o expresión generadora. Un `elif` es una rama hermana del `if` y queda a su mismo nivel:
+`if / elif / elif / else` tiene profundidad 1, mientras que un `if` dentro de un `else:` tiene
+profundidad 2. Un `try/except` tiene profundidad 1.
 
 ### Complejidad esencial (`essential_complexity`)
 
 No es la complejidad esencial de McCabe (reducibilidad del grafo), sino una aproximación:
 `1 + nº de break + continue + raise + yield/yield from + return anticipados`. Un `return` no cuenta si
-es la última sentencia del cuerpo o está dentro de ella (por ejemplo, en el `if` final).
+está en posición final: es la última sentencia del cuerpo o la última de una rama de la última sentencia
+(`if`/`else`, `match`, `with` o `try`), aplicado de forma recursiva. Un `return` dentro de un bucle
+nunca está en posición final.
 
 ### Métricas específicas de Python
 
 - `logical_complexity`: `1 + Σ(n − 1)` sobre todas las expresiones `and`/`or`.
-- `comprehension_complexity`: nº total de cláusulas `if` en comprensiones (`list`, `set`, `dict`) y
-  expresiones generadoras.
-- `nested_comprehension_depth`: máxima profundidad de comprensiones dentro de comprensiones (1 = sin anidar).
-- `exception_handling_complexity`: nº de bloques `try` + nº de cláusulas `except`.
+- `comprehension_complexity`: por cada comprensión (`list`, `set`, `dict`) o expresión generadora, nº de
+  cláusulas `if` más las cláusulas `for` adicionales a la primera (`[x for r in m for x in r]` suma 1).
+- `nested_comprehension_depth`: máxima profundidad de iteración en comprensiones; cada cláusula `for` es
+  un nivel, también dentro de comprensiones anidadas (1 = un único `for`).
+- `exception_handling_complexity`: nº de bloques `try` (incluidos los de `except*`) + nº de cláusulas
+  `except` / `except*`.
 - `generator_complexity`: nº de expresiones `yield` y `yield from` (las expresiones generadoras no cuentan).
 
 ### Tamaño
@@ -382,18 +392,22 @@ es la última sentencia del cuerpo o está dentro de ella (por ejemplo, en el `i
 
 ### Halstead (`halstead`)
 
-Aproximación sobre el AST. Operadores: operadores binarios, unarios, booleanos y de comparación,
-asignaciones, llamadas y acceso a atributos. Operandos: nombres, constantes, expresión llamada y objeto
-base de un atributo. Con η1/η2 (únicos) y N1/N2 (totales):
-vocabulario η = η1 + η2, longitud N = N1 + N2, volumen V = N·log2 η, dificultad D = (η1/2)·(N2/η2),
-esfuerzo E = D·V, tiempo T = E/18 s y bugs B = V/3000. Los valores no son comparables con los de otras
-herramientas, porque cada una clasifica operadores y operandos de forma distinta.
+Aproximación sobre el AST en la que cada nodo cuenta solo sus propios símbolos, así que nada se cuenta dos
+veces. Operadores: aritméticos, unarios, booleanos (`and`/`or` cuentan *n − 1* veces) y cada operador de
+una comparación encadenada; asignaciones (`=`, `+=`…, `:`, `:=`); llamada `()`, subíndice `[]` y acceso a
+atributo `.`; y las palabras clave de control (`if`, `elif`, `else`, `for`, `while`, `try`, `except`,
+`finally`, `with`, `match`, `case`, `return`, `yield`, `raise`, `break`, `continue`, `assert`, `await`,
+`del`, también los `for`/`if` de las comprensiones). Operandos: nombres leídos o asignados, nombres de
+atributo y constantes (distinguidas por tipo: `1`, `1.0`, `"1"` y `True` son operandos distintos). Con
+η1/η2 (únicos) y N1/N2 (totales): vocabulario η = η1 + η2, longitud N = N1 + N2, volumen V = N·log2 η,
+dificultad D = (η1/2)·(N2/η2), esfuerzo E = D·V, tiempo T = E/18 s y bugs B = V/3000. Los valores no son
+comparables con los de otras herramientas, porque cada una clasifica operadores y operandos de forma
+distinta.
 
 ### Limitaciones conocidas
 
-- Cada `elif` suma 2 a la complejidad ciclomática (se cuenta como rama del `if` anterior y como `if` propio).
-- `try/except*` no se cuenta en la complejidad ciclomática ni en el manejo de excepciones.
-- La complejidad ciclomática no cuenta los `if` de las comprensiones ni las expresiones `x if c else y`; `design_complexity` (iv(G)) sí, por lo que en esas funciones puede superar a la ciclomática.
+- Las funciones anidadas no se reportan como entidades ni suman a la función contenedora, así que su
+  complejidad no aparece en ningún resultado.
 
 ---
 
@@ -718,15 +732,15 @@ Umbrales por defecto (`pypex thresholds`):
 | comprehension_complexity | 2 | 5 | 8 |
 | cyclomatic_complexity | 10 | 20 | 50 |
 | design_complexity | 2 | 5 | 10 |
-| essential_complexity | 1 | 3 | 6 |
-| exception_handling_complexity | 1 | 3 | 6 |
+| essential_complexity | 2 | 4 | 7 |
+| exception_handling_complexity | 3 | 6 | 9 |
 | fan_in_out | 5 | 10 | 20 |
-| generator_complexity | 1 | 3 | 6 |
+| generator_complexity | 3 | 6 | 10 |
 | halstead | 500 | 2000 | 8000 |
 | lcom4 | 2 | 3 | 4 |
 | lines_of_code | 30 | 75 | 150 |
 | logical_complexity | 2 | 5 | 10 |
-| nested_comprehension_depth | 1 | 2 | 3 |
+| nested_comprehension_depth | 2 | 3 | 4 |
 | nesting_depth | 3 | 6 | 9 |
 | parameter_count | 3 | 5 | 7 |
 
