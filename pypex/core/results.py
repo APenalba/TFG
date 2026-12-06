@@ -224,6 +224,7 @@ class ProjectAnalysisResult:
 
         for file_result in self.files.values():
             all_errors.extend([e for e in file_result.errors if e.severity >= min_severity])
+            all_errors.extend([e for e in file_result.warnings if e.severity >= min_severity])
             if file_result.module_metrics:
                 all_errors.extend(
                     [e for e in file_result.module_metrics.errors if e.severity >= min_severity]
