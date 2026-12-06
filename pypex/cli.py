@@ -5,7 +5,7 @@ PyPex es un analizador estático de código Python que calcula métricas de comp
 y genera reportes detallados sobre la calidad y mantenibilidad del código.
 
 Características principales:
-- 14 métricas de complejidad diferentes
+- 16 métricas de complejidad diferentes
 - Múltiples formatos de reporte (HTML, JSON y consola)
 - Análisis a nivel de función, clase, módulo y proyecto
 - Configuración flexible con perfiles de umbrales
@@ -191,7 +191,7 @@ def main(verbose: bool, log_file: str | None = None):
 
     \b
     📖 Para más información y documentación completa:
-      https://github.com/tu-repo/pypex
+      https://github.com/APenalba/TFG
     """
     # Configurar nivel de log según verbosidad
     log_level = logging.DEBUG if verbose else logging.INFO
@@ -689,7 +689,7 @@ def thresholds():
                 "• [yellow]Valores entre bajo y medio:[/yellow] Código aceptable, revisar ocasionalmente 👀\n"
                 "• [red]Valores por encima del umbral alto:[/red] Código problemático, refactoring urgente 🚨\n\n"
                 "🔧 [bold]Cambiar perfil:[/bold] Use [code]--thresholds-profile strict|normal|permissive[/code]\n"
-                "📚 [bold]Más info:[/bold] [link]https://github.com/APenalba/TFG/docs/thresholds[/link]",
+                "📚 [bold]Más info:[/bold] [link]https://github.com/APenalba/TFG#perfiles-de-umbrales[/link]",
                 title="ℹ️  Información Adicional",
                 border_style="green",
             )
