@@ -208,10 +208,7 @@ class ConsoleReporter:
         stats = results.get_summary_stats()
 
         # Score de calidad si está disponible
-        quality_report = self.processor.generate_quality_report(results)
-        score = 0.0
-        if quality_report:
-            score = quality_report.get("overall_quality_score", 0.0)
+        score = self._get_overall_quality_score(results)
 
         # Línea única con información esencial
         status_icon = Icons.SUCCESS if stats["success_rate"] >= 90 else Icons.WARNING
@@ -223,6 +220,18 @@ class ConsoleReporter:
             f"{stats['total_lines_of_code']} LOC, "
             f"Quality: {self.colorize(f'{score:.1f}/100', quality_color)}"
         )
+
+    def _resolve_quality_report(self, results: ProjectAnalysisResult):
+        report = self.processor.generate_quality_report(results)
+        if report is None:
+            return None, self.processor.generate_detailed_quality_report(results)
+        return report, self.processor.generate_detailed_quality_report(results)
+
+    def _get_overall_quality_score(self, results: ProjectAnalysisResult) -> float:
+        quality_report, advanced_report = self._resolve_quality_report(results)
+        if quality_report is not None:
+            return float(quality_report.get("overall_quality_score", 0.0))
+        return float(advanced_report.get("overall_score", 0.0)) if advanced_report else 0.0
 
     def _generate_normal_report(self, results: ProjectAnalysisResult, show_files: bool) -> None:
         """Genera un reporte normal con información balanceada."""
@@ -333,15 +342,18 @@ class ConsoleReporter:
         self, results: ProjectAnalysisResult, detailed: bool = False
     ) -> None:
         """Imprime evaluación de calidad."""
-        quality_report = self.processor.generate_quality_report(results)
-        advanced_quality_report = self.processor.generate_detailed_quality_report(results)
+        quality_report, advanced_quality_report = self._resolve_quality_report(results)
 
         # Usar el reporte disponible
-        report = quality_report or advanced_quality_report
+        report = quality_report if quality_report is not None else advanced_quality_report
         if not report:
             return
 
-        score = report.get("overall_quality_score", 0.0) or report.get("overall_score", 0.0)
+        score = (
+            quality_report.get("overall_quality_score", 0.0)
+            if quality_report is not None
+            else advanced_quality_report.get("overall_score", 0.0)
+        )
         quality_level = self._get_quality_level(score)
         quality_color = self._get_quality_color(score)
 
@@ -352,13 +364,31 @@ class ConsoleReporter:
             )
         )
 
-        if detailed and "detailed_scores" in report:
+        if detailed:
             self.print("   Breakdown:")
-            for category, category_score in report["detailed_scores"].items():
-                category_color = self._get_quality_color(category_score)
-                self.print(
-                    f"   ├─ {category.title()}: {self.colorize(f'{category_score:.1f}/100', category_color)}"
-                )
+            if quality_report is not None and advanced_quality_report is not None:
+                critical_score = advanced_quality_report.get("overall_score")
+                if critical_score is not None:
+                    self.print(f"   ├─ Critical score: {critical_score:.1f}/100")
+            if advanced_quality_report is not None:
+                metrics = advanced_quality_report.get("metrics_analysis", {})
+                for metric, values in metrics.items():
+                    if not isinstance(values, dict):
+                        continue
+                    high = values.get("high_complexity_entities", 0)
+                    medium = values.get("medium_complexity_entities", 0)
+                    if high or medium:
+                        self.print(
+                            f"   ├─ {metric}: {high} high, {medium} medium complexity entities"
+                        )
+            if quality_report is not None:
+                problematic = quality_report.get("problematic_entities", {})
+                if isinstance(problematic, dict):
+                    for metric, count in problematic.items():
+                        if isinstance(count, dict):
+                            count = count.get("count", 0)
+                        if isinstance(count, (int, float)) and count > 0:
+                            self.print(f"   ├─ {metric}: {count} problematic entities")
 
         self.print()
 
@@ -383,13 +413,15 @@ class ConsoleReporter:
                 )
 
             # Totales del proyecto
-            totals = project_report["totals"]
-            cc_total = totals["cyclomatic_complexity"]
-            cog_total = totals["cognitive_complexity"]
-            loc_total = totals["lines_of_code"]
+            totals = project_report.get("totals", {})
+            cc_total = totals.get("cyclomatic_complexity", 0)
+            cog_total = totals.get("cognitive_complexity", 0)
+            loc_total = totals.get("lines_of_code", 0)
 
             cc_color = self._get_complexity_color(cc_total / max(len(results.files), 1))
-            cog_color = self._get_complexity_color(cog_total / max(len(results.files), 1))
+            cog_color = self._get_complexity_color(
+                cog_total / max(len(results.files), 1), metric_name="cognitive_complexity"
+            )
 
             self.print(
                 f"   🔄 Total Complexity: CC {self.colorize(f'{cc_total:.0f}', cc_color)}, "
@@ -437,7 +469,7 @@ class ConsoleReporter:
 
             # Totales del proyecto
             self.print("   📊 Key Metrics:")
-            for metric_name, value in project_report["totals"].items():
+            for metric_name, value in project_report.get("totals", {}).items():
                 self.print(
                     f"      {metric_name.replace('_', ' ').title()}: "
                     f"{self.colorize(f'{value:,}', Colors.CYAN)}"
@@ -551,13 +583,7 @@ class ConsoleReporter:
                 file_display = Path(spot["file_path"]).name if spot["file_path"] else "unknown"
                 line_info = f":{spot['line_start']}" if spot.get("line_start") else ""
 
-                value_color = (
-                    Colors.BRIGHT_RED
-                    if spot["value"] > 20
-                    else Colors.RED
-                    if spot["value"] > 10
-                    else Colors.YELLOW
-                )
+                value_color = self._get_complexity_color(spot["value"], metric_name=spot["metric"])
                 spot_value = f"{spot['value']:.0f}"
                 location_info = f"📍 {file_display}{line_info}"
 
@@ -832,8 +858,16 @@ class ConsoleReporter:
 
             self.print(self.colorize(f"{Icons.ROCKET} Performance:", Colors.BOLD))
 
-            analysis_time = results.analysis_time_ms / 1000
-            files_per_second = performance_report.get("files_per_second", 0)
+            perf = performance_report.get("analysis_performance", {})
+            file_stats = performance_report.get("file_statistics", {})
+            total_time_ms = perf.get("total_analysis_time_ms", results.analysis_time_ms)
+            total_files = perf.get("total_files_processed", results.total_files)
+            analysis_time = total_time_ms / 1000
+            files_per_second = total_files / analysis_time if analysis_time > 0 else 0.0
+            avg_file_time = perf.get(
+                "average_time_per_file_ms",
+                total_time_ms / total_files if total_files > 0 else 0.0,
+            )
 
             self.print(
                 f"   {Icons.CLOCK} Analysis time: {self.colorize(f'{analysis_time:.2f}s', Colors.CYAN)}"
@@ -843,14 +877,17 @@ class ConsoleReporter:
             )
 
             if detailed:
-                memory_usage = performance_report.get("estimated_memory_usage", "N/A")
-                self.print(f"   💾 Memory usage: {self.colorize(str(memory_usage), Colors.CYAN)}")
-
-                avg_file_time = (
-                    (analysis_time / results.total_files * 1000) if results.total_files > 0 else 0
-                )
                 self.print(
                     f"   ⚡ Avg. file time: {self.colorize(f'{avg_file_time:.1f}ms', Colors.CYAN)}"
+                )
+                total_lines = perf.get("total_lines_processed", results.total_lines_of_code)
+                throughput = total_lines / analysis_time if analysis_time > 0 else 0.0
+                self.print(
+                    f"   📈 Throughput: {self.colorize(f'{throughput:.1f} LOC/sec', Colors.CYAN)}"
+                )
+                self.print(f"   📄 Largest file: {file_stats.get('largest_file_lines', 0)} lines")
+                self.print(
+                    f"   📏 Avg. file size: {file_stats.get('average_file_size_lines', 0):.1f} lines"
                 )
 
             self.print()
@@ -911,6 +948,9 @@ class ConsoleReporter:
         issues = []
 
         try:
+            from pypex.metrics.thresholds import get_threshold_config
+
+            threshold_config = get_threshold_config()
             # Verificar métricas del módulo
             if file_result.module_metrics:
                 # Líneas de código
@@ -919,29 +959,35 @@ class ConsoleReporter:
                     issues.append("large file")
 
                 # Complejidad ciclomática total
+                cc_thresholds = threshold_config.get_thresholds("cyclomatic_complexity")
+                coupling_thresholds = threshold_config.get_thresholds("fan_in_out")
+                lcom_thresholds = threshold_config.get_thresholds("lcom4")
                 cc = file_result.module_metrics.get_metric_value("cyclomatic_complexity")
-                if cc and cc > 50:
+                if cc is not None and cc > cc_thresholds["high"]:
                     issues.append("high complexity")
 
                 # Acoplamiento
-                coupling = file_result.module_metrics.get_metric_value("fan_in_out")
+                coupling = file_result.module_metrics.metrics.get("fan_in_out")
                 if isinstance(coupling, dict):
-                    fan_out = coupling.get("fan_out", 0)
-                    if fan_out > 20:
+                    fan_out = coupling.get(
+                        "fan_out", coupling.get("max_fan_out", coupling.get("avg_fan_out", 0))
+                    )
+                    if fan_out > coupling_thresholds["high"]:
                         issues.append("high coupling")
-                elif coupling and coupling > 20:
+                elif isinstance(coupling, (int, float)) and coupling > coupling_thresholds["high"]:
                     issues.append("high coupling")
 
                 # LCOM4 para cohesión
                 lcom4 = file_result.module_metrics.get_metric_value("lcom4")
-                if lcom4 and lcom4 > 5:
+                if lcom4 is not None and lcom4 > lcom_thresholds["high"]:
                     issues.append("low cohesion")
 
             # Verificar entidades problemáticas
             high_complexity_entities = 0
+            entity_cc_threshold = threshold_config.get_thresholds("cyclomatic_complexity")["low"]
             for entity in file_result.entities:
                 entity_cc = entity.metrics.get_metric_value("cyclomatic_complexity")
-                if entity_cc and entity_cc > 10:
+                if entity_cc is not None and entity_cc > entity_cc_threshold:
                     high_complexity_entities += 1
 
             if high_complexity_entities > 3:
@@ -974,32 +1020,50 @@ class ConsoleReporter:
             # Complejidad cognitiva
             cog = file_result.module_metrics.get_metric_value("cognitive_complexity")
             if cog:
-                cog_color = self._get_complexity_color(cog)
+                cog_color = self._get_complexity_color(cog, metric_name="cognitive_complexity")
                 summary_parts.append(f"Cog: {self.colorize(f'{cog:.0f}', cog_color)}")
 
             # Acoplamiento
-            coupling = file_result.module_metrics.get_metric_value("fan_in_out")
+            coupling = file_result.module_metrics.metrics.get("fan_in_out")
             if isinstance(coupling, dict):
-                fan_out = coupling.get("fan_out", 0)
-                coupling_color = (
-                    Colors.RED if fan_out > 20 else Colors.YELLOW if fan_out > 10 else Colors.GREEN
+                fan_out = coupling.get(
+                    "fan_out", coupling.get("max_fan_out", coupling.get("avg_fan_out", 0))
                 )
+                coupling_color = self._get_complexity_color(fan_out, metric_name="fan_in_out")
                 summary_parts.append(f"Coupling: {self.colorize(f'{fan_out:.0f}', coupling_color)}")
+            elif isinstance(coupling, (int, float)):
+                coupling_color = self._get_complexity_color(coupling, metric_name="fan_in_out")
+                summary_parts.append(
+                    f"Coupling: {self.colorize(f'{coupling:.0f}', coupling_color)}"
+                )
 
         except Exception as e:
             logger.debug(f"Error obteniendo resumen de métricas: {e}")
 
         return ", ".join(summary_parts) if summary_parts else ""
 
-    def _get_complexity_color(self, complexity: float) -> str:
+    def _get_complexity_color(
+        self, complexity: float, metric_name: str = "cyclomatic_complexity"
+    ) -> str:
         """Obtiene el color apropiado para un valor de complejidad."""
-        if complexity <= 5:
-            return Colors.GREEN
-        elif complexity <= 10:
-            return Colors.YELLOW
-        elif complexity <= 20:
-            return Colors.RED
-        else:
+        try:
+            from pypex.metrics.thresholds import get_threshold_config
+
+            thresholds = get_threshold_config().get_thresholds(metric_name)
+            if complexity <= thresholds["low"]:
+                return Colors.GREEN
+            if complexity <= thresholds["medium"]:
+                return Colors.YELLOW
+            if complexity <= thresholds["high"]:
+                return Colors.RED
+            return Colors.BRIGHT_RED
+        except Exception:
+            if complexity <= 5:
+                return Colors.GREEN
+            if complexity <= 10:
+                return Colors.YELLOW
+            if complexity <= 20:
+                return Colors.RED
             return Colors.BRIGHT_RED
 
     def _get_metric_status(self, metric_name: str, value: float) -> str:
@@ -1110,8 +1174,7 @@ class ConsoleReporter:
     def quick_summary(self, results: ProjectAnalysisResult) -> str:
         """Genera un resumen rápido en una línea."""
         stats = results.get_summary_stats()
-        quality_report = self.processor.generate_quality_report(results)
-        score = quality_report.get("overall_quality_score", 0.0) if quality_report else 0.0
+        score = self._get_overall_quality_score(results)
 
         return (
             f"{results.project_name}: {stats['successful_files']}/{stats['total_files']} files, "

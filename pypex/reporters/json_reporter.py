@@ -33,7 +33,7 @@ class JSONReporter:
     para exportar resultados de análisis en formato JSON estructurado.
     """
 
-    def __init__(self, output_path: str = "pypex_report.json"):
+    def __init__(self, output_path: str | Path = "pypex_report.json"):
         """
         Inicializa el reporter JSON.
 
@@ -48,7 +48,6 @@ class JSONReporter:
         self,
         analysis_results: ProjectAnalysisResult,
         detail_level: str = "detailed",
-        include_source_code: bool = False,
         include_ast_data: bool = False,
         pretty_print: bool = True,
     ) -> None:
@@ -58,7 +57,6 @@ class JSONReporter:
         Args:
             analysis_results: Resultados del análisis del proyecto
             detail_level: Nivel de detalle ("summary", "detailed", "full")
-            include_source_code: Si incluir fragmentos de código fuente
             include_ast_data: Si incluir datos del AST (solo en nivel "full")
             pretty_print: Si formatear el JSON con indentación
         """
@@ -67,25 +65,13 @@ class JSONReporter:
             if detail_level == "summary":
                 json_data = self._generate_summary_report(analysis_results)
             elif detail_level == "detailed":
-                json_data = self._generate_detailed_report(analysis_results, include_source_code)
+                json_data = self._generate_detailed_report(analysis_results)
             elif detail_level == "full":
-                json_data = self._generate_full_report(
-                    analysis_results, include_source_code, include_ast_data
-                )
+                json_data = self._generate_full_report(analysis_results, include_ast_data)
             else:
                 raise ValueError(f"Nivel de detalle no válido: {detail_level}")
 
-            # Escribir el archivo
-            indent = 2 if pretty_print else None
-            Path(self.output_path).parent.mkdir(parents=True, exist_ok=True)
-            with open(self.output_path, "w", encoding="utf-8") as f:
-                json.dump(
-                    json_data,
-                    f,
-                    indent=indent,
-                    ensure_ascii=False,
-                    default=self._json_serializer,
-                )
+            self._write_json(json_data, self.output_path, pretty_print)
 
             logger.info(
                 f"Reporte JSON generado exitosamente en: {os.path.abspath(self.output_path)}"
@@ -107,7 +93,29 @@ class JSONReporter:
         """
         # Generar estadísticas agregadas
         quality_report = self.processor.generate_quality_report(results)
+        advanced_quality_report = None
+        if quality_report is None:
+            advanced_quality_report = self.processor.generate_detailed_quality_report(results)
         performance_report = self.processor.create_performance_report(results)
+        perf = performance_report.get("analysis_performance", {})
+        file_stats = performance_report.get("file_statistics", {})
+        analysis_time_seconds = perf.get("total_analysis_time_ms", results.analysis_time_ms) / 1000
+        total_files = perf.get("total_files_processed", results.total_files)
+        files_per_second = total_files / analysis_time_seconds if analysis_time_seconds > 0 else 0.0
+        score = (
+            quality_report.get("overall_quality_score", 0.0)
+            if quality_report is not None
+            else advanced_quality_report.get("overall_score", 0.0)
+            if advanced_quality_report is not None
+            else 0.0
+        )
+        recommendations = (
+            quality_report.get("recommendations", [])
+            if quality_report is not None
+            else advanced_quality_report.get("recommendations", [])
+            if advanced_quality_report is not None
+            else []
+        )
 
         # Agregar métricas principales
         main_metrics = {}
@@ -132,20 +140,16 @@ class JSONReporter:
             },
             "metrics_summary": main_metrics,
             "quality_assessment": {
-                "overall_score": quality_report.get("overall_quality_score", 0.0)
-                if quality_report
-                else 0.0,
-                "quality_level": self._get_quality_level(
-                    quality_report.get("overall_quality_score", 0.0) if quality_report else 0.0
-                ),
-                "recommendations_count": len(quality_report.get("recommendations", []))
-                if quality_report
-                else 0,
+                "overall_score": score,
+                "quality_level": self._get_quality_level(score),
+                "recommendations_count": len(recommendations),
             },
             "performance": {
-                "analysis_time_seconds": results.analysis_time_ms / 1000,
-                "files_per_second": performance_report.get("files_per_second", 0),
-                "memory_usage": performance_report.get("estimated_memory_usage", "N/A"),
+                "analysis_time_seconds": analysis_time_seconds,
+                "files_per_second": files_per_second,
+                "average_time_per_file_ms": perf.get("average_time_per_file_ms", 0),
+                "largest_file_lines": file_stats.get("largest_file_lines", 0),
+                "average_file_size_lines": file_stats.get("average_file_size_lines", 0),
             },
             "hot_spots": hot_spots,
             "errors_summary": {
@@ -157,15 +161,12 @@ class JSONReporter:
             },
         }
 
-    def _generate_detailed_report(
-        self, results: ProjectAnalysisResult, include_source: bool = False
-    ) -> dict[str, Any]:
+    def _generate_detailed_report(self, results: ProjectAnalysisResult) -> dict[str, Any]:
         """
         Genera un reporte detallado con métricas por archivo y entidad.
 
         Args:
             results: Resultados del análisis del proyecto
-            include_source: Si incluir fragmentos de código fuente
 
         Returns:
             Dict con información detallada
@@ -178,7 +179,7 @@ class JSONReporter:
         # Procesar archivos
         files_data = {}
         for file_path, file_result in results.files.items():
-            files_data[file_path] = self._process_file_detailed(file_result, include_source)
+            files_data[file_path] = self._process_file_detailed(file_result)
 
         # Métricas agregadas por categoría
         aggregated_metrics = self._generate_aggregated_metrics(results)
@@ -223,7 +224,6 @@ class JSONReporter:
     def _generate_full_report(
         self,
         results: ProjectAnalysisResult,
-        include_source: bool = False,
         include_ast: bool = False,
     ) -> dict[str, Any]:
         """
@@ -231,14 +231,13 @@ class JSONReporter:
 
         Args:
             results: Resultados del análisis del proyecto
-            include_source: Si incluir fragmentos de código fuente
             include_ast: Si incluir datos del AST
 
         Returns:
             Dict con información completa
         """
         # Comenzar con el reporte detallado
-        full_report = self._generate_detailed_report(results, include_source)
+        full_report = self._generate_detailed_report(results)
 
         # Añadir información adicional
         full_report["pypex_report"]["level"] = "full"
@@ -265,15 +264,13 @@ class JSONReporter:
 
         # Configuración utilizada
         full_report["analysis_configuration"] = {
-            "config": self.config,
+            "config": self.config.get_all() if hasattr(self.config, "get_all") else self.config,
             "thresholds_used": self._get_thresholds_info(),
         }
 
         return full_report
 
-    def _process_file_detailed(
-        self, file_result: FileAnalysisResult, include_source: bool = False
-    ) -> dict[str, Any]:
+    def _process_file_detailed(self, file_result: FileAnalysisResult) -> dict[str, Any]:
         """Procesa un archivo para el reporte detallado."""
         file_data: dict[str, Any] = {
             "file_info": {
@@ -293,7 +290,7 @@ class JSONReporter:
 
         # Procesar entidades (funciones y clases)
         for entity in file_result.entities:
-            entity_data = self._process_entity_detailed(entity, include_source)
+            entity_data = self._process_entity_detailed(entity)
             file_data["entities"].append(entity_data)
 
         # Errores del archivo
@@ -316,9 +313,7 @@ class JSONReporter:
 
         return file_data
 
-    def _process_entity_detailed(
-        self, entity: EntityAnalysisResult, include_source: bool = False
-    ) -> dict[str, Any]:
+    def _process_entity_detailed(self, entity: EntityAnalysisResult) -> dict[str, Any]:
         """Procesa una entidad para el reporte detallado."""
         entity_data: dict[str, Any] = {
             "name": entity.name,
@@ -331,7 +326,7 @@ class JSONReporter:
         if entity.children:
             entity_data["children"] = []
             for child in entity.children:
-                child_data = self._process_entity_detailed(child, include_source)
+                child_data = self._process_entity_detailed(child)
                 entity_data["children"].append(child_data)
 
         return entity_data
@@ -573,13 +568,18 @@ class JSONReporter:
 
     def _analyze_file_dependencies(self, file_result: FileAnalysisResult) -> dict[str, Any]:
         """Analiza las dependencias de un archivo."""
-        # Esta información tendría que extraerse del código fuente
-        # Por ahora, retornamos estructura básica
-        return {
-            "import_count": 0,  # Se podría extraer del AST
-            "external_dependencies": [],
-            "internal_dependencies": [],
+        metrics = file_result.module_metrics.metrics if file_result.module_metrics else {}
+        advanced = metrics.get("advanced_coupling", {})
+        analysis = {
+            "import_count": (file_result.basic_ast_data or {}).get("import_count", 0),
         }
+        for key in ("imports_count", "ce", "ca", "instability", "abstractness"):
+            if isinstance(advanced, dict) and key in advanced:
+                analysis[key] = advanced[key]
+        for key in ("advanced_coupling", "fan_in_out"):
+            if key in metrics:
+                analysis[key] = metrics[key]
+        return analysis
 
     def _get_complexity_distribution(self, file_result: FileAnalysisResult) -> dict[str, Any]:
         """Obtiene la distribución de complejidad en el archivo."""
@@ -602,22 +602,59 @@ class JSONReporter:
 
     def _classify_complexity(self, value: float) -> str:
         """Clasifica un valor de complejidad en categorías."""
-        if value <= 5:
+        from pypex.metrics.thresholds import get_threshold_config
+
+        thresholds = get_threshold_config().get_thresholds("cyclomatic_complexity")
+        if value <= thresholds["low"]:
             return "low"
-        elif value <= 10:
+        elif value <= thresholds["medium"]:
             return "medium"
-        elif value <= 20:
+        elif value <= thresholds["high"]:
             return "high"
-        else:
-            return "very_high"
+        return "very_high"
 
     def _generate_dependency_analysis(self, results: ProjectAnalysisResult) -> dict[str, Any]:
         """Genera análisis de dependencias del proyecto."""
+        files = []
+        for path, file_result in results.files.items():
+            data = self._analyze_file_dependencies(file_result)
+            advanced = data.get("advanced_coupling", {})
+            fan = data.get("fan_in_out", {})
+            ce = data.get("ce", advanced.get("ce", 0) if isinstance(advanced, dict) else 0)
+            ca = data.get("ca", advanced.get("ca", 0) if isinstance(advanced, dict) else 0)
+            if isinstance(fan, dict):
+                fan_out = fan.get("fan_out", fan.get("max_fan_out", fan.get("avg_fan_out", 0)))
+            elif isinstance(fan, (int, float)):
+                fan_out = fan
+            else:
+                fan_out = 0
+            files.append({"module": str(path), "ce": ce, "ca": ca, "fan_out": fan_out})
+        total_ce = sum(item["ce"] for item in files if isinstance(item["ce"], (int, float)))
+        total_ca = sum(item["ca"] for item in files if isinstance(item["ca"], (int, float)))
+        total_fan_out = sum(
+            item["fan_out"] for item in files if isinstance(item["fan_out"], (int, float))
+        )
+        project_coupling = (
+            results.project_metrics.metrics if results.project_metrics is not None else {}
+        )
         return {
-            "module_count": results.total_files,
-            "internal_dependencies": {},  # Se podría implementar análisis de imports
-            "external_dependencies": [],
-            "circular_dependencies": [],
+            "module_count": len(files),
+            "project_coupling": {
+                key: project_coupling[key]
+                for key in ("advanced_coupling", "fan_in_out")
+                if key in project_coupling
+            },
+            "coupling_totals": {"ce": total_ce, "ca": total_ca, "fan_out": total_fan_out},
+            "coupling_averages": {
+                "ce": total_ce / len(files) if files else 0,
+                "ca": total_ca / len(files) if files else 0,
+                "fan_out": total_fan_out / len(files) if files else 0,
+            },
+            "most_coupled_modules": sorted(
+                files,
+                key=lambda x: x["fan_out"] if isinstance(x["fan_out"], (int, float)) else 0,
+                reverse=True,
+            )[:5],
         }
 
     def _generate_pattern_analysis(self, results: ProjectAnalysisResult) -> dict[str, Any]:
@@ -626,8 +663,22 @@ class JSONReporter:
             "large_classes": [],
             "long_methods": [],
             "god_classes": [],
-            "feature_envy": [],
         }
+        from pypex.metrics.thresholds import get_threshold_config
+
+        thresholds = get_threshold_config()
+        long_threshold = thresholds.get_thresholds("lines_of_code")["medium"]
+        lcom_high = thresholds.get_thresholds("lcom4")["high"]
+        complexity_high = thresholds.get_thresholds("cyclomatic_complexity")["high"]
+        size_high = thresholds.get_thresholds("lines_of_code")["high"]
+        cbo_high = thresholds.get_thresholds("advanced_coupling")["high"]
+
+        def append_long_method(entity: EntityAnalysisResult, name: str, file_path: str) -> None:
+            loc = entity.metrics.get_metric_value("lines_of_code")
+            if loc is not None and loc > long_threshold:
+                patterns["long_methods"].append(
+                    {"name": name, "file": file_path, "lines_of_code": loc}
+                )
 
         # Identificar clases grandes
         for file_result in results.files.values():
@@ -645,37 +696,54 @@ class JSONReporter:
                                 "method_count": method_count,
                             }
                         )
-
-                # Métodos largos
-                if entity.entity_type in ["function", "method"]:
-                    loc = entity.metrics.get_metric_value("lines_of_code")
-                    if loc and loc > 50:  # Threshold configurable
-                        patterns["long_methods"].append(
+                    metrics = entity.metrics.metrics
+                    lcom = entity.metrics.get_metric_value("lcom4")
+                    complexity = entity.metrics.get_metric_value("cyclomatic_complexity") or 0
+                    loc = entity.metrics.get_metric_value("lines_of_code") or 0
+                    coupling = metrics.get("advanced_coupling", {})
+                    cbo = coupling.get("cbo", 0) if isinstance(coupling, dict) else 0
+                    if (
+                        lcom is not None
+                        and lcom > lcom_high
+                        and (
+                            complexity > complexity_high
+                            or loc > size_high
+                            or method_count > 10
+                            or cbo > cbo_high
+                        )
+                    ):
+                        patterns["god_classes"].append(
                             {
                                 "name": entity.name,
                                 "file": str(file_result.file_path),
+                                "lcom4": lcom,
+                                "cyclomatic_complexity": complexity,
                                 "lines_of_code": loc,
+                                "method_count": method_count,
+                                "cbo": cbo,
                             }
                         )
+
+                if entity.entity_type in ["function", "method"]:
+                    append_long_method(entity, entity.name, str(file_result.file_path))
+                for child in entity.children:
+                    append_long_method(
+                        child, f"{entity.name}.{child.name}", str(file_result.file_path)
+                    )
 
         return patterns
 
     def _get_thresholds_info(self) -> dict[str, Any]:
         """Obtiene información sobre los thresholds utilizados."""
         try:
+            from pypex.metrics.registry import get_registry
             from pypex.metrics.thresholds import get_threshold_config
 
             threshold_config = get_threshold_config()
 
             # Obtener thresholds para métricas principales
-            thresholds_info = {}
-            main_metrics = [
-                "cyclomatic_complexity",
-                "cognitive_complexity",
-                "lines_of_code",
-            ]
-
-            for metric_name in main_metrics:
+            thresholds_info: dict[str, Any] = {"active_profile": threshold_config._active_profile}
+            for metric_name in get_registry().get_available_metrics():
                 try:
                     thresholds = threshold_config.get_thresholds(metric_name)
                     thresholds_info[metric_name] = thresholds
@@ -710,23 +778,32 @@ class JSONReporter:
         else:
             return str(obj)
 
+    def _write_json(
+        self, json_data: dict[str, Any], output_path: str | Path, pretty_print: bool = True
+    ) -> None:
+        path = Path(output_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8") as f:
+            json.dump(
+                json_data,
+                f,
+                indent=2 if pretty_print else None,
+                ensure_ascii=False,
+                default=self._json_serializer,
+            )
+
     # Métodos de conveniencia para generar reportes específicos
 
     def generate_summary(
         self,
         analysis_results: ProjectAnalysisResult,
-        output_path: str | None = None,
+        output_path: str | Path | None = None,
     ) -> dict[str, Any]:
         """Genera solo un reporte de resumen y lo retorna."""
-        if output_path:
-            original_path = self.output_path
-            self.output_path = output_path
-            try:
-                self.generate_report(analysis_results, detail_level="summary")
-            finally:
-                self.output_path = original_path
-
-        return self._generate_summary_report(analysis_results)
+        summary = self._generate_summary_report(analysis_results)
+        if output_path is not None:
+            self._write_json(summary, output_path)
+        return summary
 
     def generate_metrics_only(self, analysis_results: ProjectAnalysisResult) -> dict[str, Any]:
         """Genera un reporte que contiene solo las métricas."""
