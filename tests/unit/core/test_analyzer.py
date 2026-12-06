@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from pypex.core.analyzer import Analyzer
+from pypex.core.file_processor import FileProcessor
 from pypex.core.interfaces import (
     FileAnalysisResult,
     IASTParser,
@@ -22,6 +23,7 @@ from pypex.core.interfaces import (
 )
 from pypex.core.results import AnalysisError, ErrorSeverity
 from pypex.metrics import IMetric
+from pypex.parser.ast_parser import ASTParser
 from pypex.parser.code_entities import Module as ModuleEntity
 
 
@@ -1270,3 +1272,97 @@ class TestAnalyzerConcurrencyAndPerformance:
 
 
 # ... existing TestAnalyzerPerformance class ...
+
+
+class _SpyParser(ASTParser):
+    """ASTParser real que registra las llamadas a parse_with_astroid."""
+
+    def __init__(self):
+        super().__init__()
+        self.astroid_calls: list[str] = []
+
+    def parse_with_astroid(self, file_path):
+        self.astroid_calls.append(str(file_path))
+        return super().parse_with_astroid(file_path)
+
+
+class TestAnalyzeProjectSingleParse:
+    """Cada archivo se parsea una sola vez con Astroid durante analyze_project."""
+
+    def test_parse_with_astroid_called_once_per_file(self, temp_project_dir):
+        parser = _SpyParser()
+        analyzer = Analyzer(parser, FileProcessor())
+
+        result = analyzer.analyze_project(temp_project_dir, {"no_progress_bar": True})
+
+        assert result.successful_files == result.total_files == 5
+        assert len(parser.astroid_calls) == 5
+        assert sorted(parser.astroid_calls) == sorted(set(parser.astroid_calls))
+        assert result.project_metrics is not None
+        assert analyzer._module_cache is None
+
+    def test_syntax_error_file_is_not_reparsed(self, temp_project_dir):
+        broken = temp_project_dir / "broken.py"
+        broken.write_text("def broken(:\n    pass\n")
+        parser = _SpyParser()
+        analyzer = Analyzer(parser, FileProcessor())
+
+        with patch.object(
+            analyzer, "_collect_module_entity", wraps=analyzer._collect_module_entity
+        ) as collect:
+            result = analyzer.analyze_project(temp_project_dir, {"no_progress_bar": True})
+
+        collect.assert_not_called()
+        assert parser.astroid_calls.count(str(broken)) == 1
+        assert result.project_metrics is not None
+
+    def test_mocked_analyze_file_falls_back_to_collect_module_entity(
+        self, mock_file_processor, mock_parser, temp_project_dir
+    ):
+        analyzer = Analyzer(mock_parser, mock_file_processor)
+        file_result = FileAnalysisResult(
+            file_path=temp_project_dir / "module1.py",
+            module_name="module1",
+            file_size=1,
+            line_count=1,
+        )
+        analyzer.project_class = Mock(
+            return_value=Mock(python_files=[temp_project_dir / "module1.py"])
+        )
+
+        with (
+            patch.object(analyzer, "analyze_file", return_value=file_result),
+            patch.object(analyzer, "_collect_module_entity") as collect,
+        ):
+            analyzer.analyze_project(temp_project_dir, {"no_progress_bar": True})
+
+        collect.assert_called_once()
+        assert analyzer._module_cache is None
+
+    def test_module_cache_is_cleared_when_analysis_fails(
+        self, mock_file_processor, mock_parser, temp_project_dir
+    ):
+        analyzer = Analyzer(mock_parser, mock_file_processor)
+        analyzer.project_class = Mock(
+            return_value=Mock(python_files=[temp_project_dir / "module1.py"])
+        )
+
+        with patch.object(analyzer, "analyze_file", side_effect=RuntimeError("boom")):
+            with pytest.raises(RuntimeError):
+                analyzer.analyze_project(temp_project_dir, {"no_progress_bar": True})
+
+        assert analyzer._module_cache is None
+
+
+class TestAnalyzeProjectName:
+    def test_current_directory_uses_real_project_name(
+        self, mock_file_processor, mock_parser, temp_project_dir, monkeypatch
+    ):
+        monkeypatch.chdir(temp_project_dir)
+        analyzer = Analyzer(ASTParser(), FileProcessor())
+
+        result = analyzer.analyze_project(".", {"no_progress_bar": True})
+
+        assert result.project_name == temp_project_dir.name
+        assert result.root_path == temp_project_dir.resolve()
+        assert result.project_metrics is not None
