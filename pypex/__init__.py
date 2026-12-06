@@ -14,4 +14,4 @@ try:
     __version__ = version("pypex")
 except PackageNotFoundError:
     # Para desarrollo local cuando el paquete no está instalado
-    __version__ = "0.1.0-dev"
+    __version__ = "1.0.0-dev"

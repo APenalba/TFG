@@ -1,6 +1,6 @@
 [project]
 name = "pypex"
-version = "0.1.0"
+version = "1.0.0"
 description = "Analizador de Complejidad de Código para Python"
 authors = [{ name = "Alejandro Penalba", email = "apenalbatarrida@gmail.com" }]
 readme = "README.md"
@@ -8,7 +8,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Topic :: Software Development :: Quality Assurance",
     "Programming Language :: Python :: 3",
