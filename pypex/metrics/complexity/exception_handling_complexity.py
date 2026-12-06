@@ -1,10 +1,26 @@
 """Módulo para calcular la métrica de complejidad de manejo de excepciones."""
 
+from collections.abc import Iterator
+
+from astroid import nodes as astroid_nodes
+
 from pypex.metrics.base import BaseMetric
+from pypex.metrics.complexity._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+
+def _walk_function_body(func_node: astroid_nodes.NodeNG) -> Iterator[astroid_nodes.NodeNG]:
+    """Recorre el cuerpo de una función sin entrar en funciones o clases anidadas."""
+    pending = list(iter_function_body(func_node))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, _NESTED_DEF_NODES):
+            continue
+        yield node
+        pending.extend(node.get_children())
 
 
 class ExceptionHandlingComplexityMetric(BaseMetric):
@@ -38,7 +54,8 @@ class ExceptionHandlingComplexityMetric(BaseMetric):
 
     ### Elementos que contribuyen:
     - **exception_handlers_count**: Número de cláusulas except
-    - **try_blocks_count**: Número de bloques try
+    - **try_blocks_count**: Número de bloques try (incluidos los de `except*`)
+    - Los try de funciones o clases anidadas no se cuentan
     - **Se suman ambos**: Cada elemento añade al total
 
     ## Interpretación de valores:
@@ -117,19 +134,27 @@ class ExceptionHandlingComplexityMetric(BaseMetric):
             Dict[str, float]: Umbrales por defecto {low, medium, high}.
         """
         return {
-            "low": 1.0,
-            "medium": 3.0,
-            "high": 6.0,
+            "low": 3.0,  # 0-2: sin manejo o try/except básico
+            "medium": 6.0,  # 3-5: manejo moderado
+            "high": 9.0,  # 6-8: manejo complejo; 9+: muy complejo
         }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula la complejidad de manejo de excepciones de una función."""
         logger.debug(f"Calculando complejidad de excepciones para función: {function.name}")
 
-        # Combinar bloques try y manejadores de excepciones
-        exception_complexity = function.exception_handlers_count + function.try_blocks_count
+        if function.astroid_node is not None:
+            # Cada bloque try (o try con except*) más cada uno de sus manejadores
+            return float(
+                sum(
+                    1 + len(node.handlers)
+                    for node in _walk_function_body(function.astroid_node)
+                    if isinstance(node, (astroid_nodes.Try, astroid_nodes.TryStar))
+                )
+            )
 
-        return float(exception_complexity)
+        # Fallback: contadores del parser
+        return float(function.exception_handlers_count + function.try_blocks_count)
 
     def calculate_class(self, cls: Class) -> dict[str, float]:
         """Calcula estadísticas de complejidad de manejo de excepciones para una clase."""

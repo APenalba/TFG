@@ -1,6 +1,9 @@
 """Módulo para calcular la métrica de complejidad lógica."""
 
+from astroid import nodes as astroid_nodes
+
 from pypex.metrics.base import BaseMetric
+from pypex.metrics.complexity._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
@@ -143,34 +146,22 @@ class LogicalComplexityMetric(BaseMetric):
         Returns:
             int: Número de operadores lógicos encontrados.
         """
-        try:
-            from astroid import nodes as astroid_nodes
-        except ImportError:
-            logger.warning("Astroid no disponible para análisis de complejidad lógica")
-            return 0
-
         logical_ops_count = 0
 
         def count_logical_operators(node):
             nonlocal logical_ops_count
+            if isinstance(node, _NESTED_DEF_NODES):
+                return
 
-            # Nodos BoolOp contienen operadores and/or
-            if isinstance(node, astroid_nodes.BoolOp):
-                # Cada operador lógico incrementa la complejidad
-                # Si hay n valores, hay n-1 operadores
-                if hasattr(node, "values") and len(node.values) > 1:
-                    logical_ops_count += len(node.values) - 1
+            # Si hay n valores, hay n-1 operadores and/or
+            if isinstance(node, astroid_nodes.BoolOp) and len(node.values) > 1:
+                logical_ops_count += len(node.values) - 1
 
-            # Recursión sobre todos los hijos
             for child in node.get_children():
                 count_logical_operators(child)
 
-        # Analizar el cuerpo de la función
-        if hasattr(func_node, "body"):
-            for stmt in func_node.body:
-                count_logical_operators(stmt)
-        elif isinstance(func_node, astroid_nodes.Lambda):
-            count_logical_operators(func_node.body)
+        for stmt in iter_function_body(func_node):
+            count_logical_operators(stmt)
 
         return logical_ops_count
 
