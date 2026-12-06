@@ -24,6 +24,18 @@ from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
 
+DEFAULT_IGNORE_PATTERNS = [
+    "**/__pycache__/**",
+    "**/.git/**",
+    "**/.venv/**",
+    "**/venv/**",
+    "**/.tox/**",
+    "**/.mypy_cache/**",
+    "**/.pytest_cache/**",
+    "**/node_modules/**",
+    "**/.ipynb_checkpoints/**",
+]
+
 
 class FileProcessor(IFileProcessor):
     """Procesador robusto de archivos y directorios de código Python.
@@ -57,19 +69,13 @@ class FileProcessor(IFileProcessor):
 
         Args:
             ignore_patterns: Lista de patrones glob para ignorar archivos/directorios.
+                Si es None se usan los patrones por defecto; una lista vacía desactiva
+                las exclusiones.
             max_file_size: Tamaño máximo de archivo a procesar en bytes.
         """
-        self.ignore_patterns = ignore_patterns or [
-            "**/__pycache__/**",
-            "**/.git/**",
-            "**/.venv/**",
-            "**/venv/**",
-            "**/.tox/**",
-            "**/.mypy_cache/**",
-            "**/.pytest_cache/**",
-            "**/node_modules/**",
-            "**/.ipynb_checkpoints/**",
-        ]
+        self.ignore_patterns = (
+            list(DEFAULT_IGNORE_PATTERNS) if ignore_patterns is None else list(ignore_patterns)
+        )
         self.max_file_size = max_file_size
 
         logger.debug(

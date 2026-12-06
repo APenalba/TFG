@@ -604,3 +604,27 @@ class TestScanRootRelativeMatching:
         (proj / ".venv").symlink_to(tmp_path / "real_env", target_is_directory=True)
 
         assert FileProcessor().should_ignore(proj / ".venv", proj) is True
+
+
+class TestIgnorePatternsDefaults:
+    def test_empty_ignore_patterns_disables_exclusions(self, tmp_path):
+        _touch(tmp_path / ".venv" / "lib.py")
+        _touch(tmp_path / "__pycache__" / "m.py")
+
+        processor = FileProcessor(ignore_patterns=[])
+
+        assert processor.ignore_patterns == []
+        assert processor.should_ignore(tmp_path / ".venv" / "lib.py", tmp_path) is False
+        assert processor.should_ignore(tmp_path / "__pycache__" / "m.py", tmp_path) is False
+
+    def test_none_ignore_patterns_keeps_defaults(self):
+        processor = FileProcessor(ignore_patterns=None)
+
+        assert len(processor.ignore_patterns) == 9
+        assert "**/.venv/**" in processor.ignore_patterns
+
+    def test_defaults_are_not_shared_between_instances(self):
+        first = FileProcessor()
+        first.ignore_patterns.append("**/extra/**")
+
+        assert len(FileProcessor().ignore_patterns) == 9
