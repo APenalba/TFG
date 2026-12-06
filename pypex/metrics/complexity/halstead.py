@@ -1,8 +1,16 @@
 """Módulo para calcular métricas de Halstead de Software."""
 
 import math
+from collections import Counter
+
+from astroid import nodes as astroid_nodes
 
 from pypex.metrics.base import BaseMetric
+from pypex.metrics.complexity._ast_utils import (
+    _NESTED_DEF_NODES,
+    is_elif_branch,
+    iter_function_body,
+)
 from pypex.parser.code_entities import (
     Class,
     CodeEntity,
@@ -13,6 +21,90 @@ from pypex.parser.code_entities import (
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+# Sentencias y expresiones cuyo único operador es su palabra clave
+_KEYWORD_OPERATORS: tuple[tuple[type[astroid_nodes.NodeNG], str], ...] = (
+    (astroid_nodes.IfExp, "if-else"),
+    (astroid_nodes.Return, "return"),
+    (astroid_nodes.Yield, "yield"),
+    (astroid_nodes.YieldFrom, "yield from"),
+    (astroid_nodes.Raise, "raise"),
+    (astroid_nodes.Break, "break"),
+    (astroid_nodes.Continue, "continue"),
+    (astroid_nodes.ExceptHandler, "except"),
+    (astroid_nodes.AsyncWith, "async with"),
+    (astroid_nodes.With, "with"),
+    (astroid_nodes.Match, "match"),
+    (astroid_nodes.MatchCase, "case"),
+    (astroid_nodes.Assert, "assert"),
+    (astroid_nodes.Await, "await"),
+    (astroid_nodes.Delete, "del"),
+    (astroid_nodes.Call, "()"),
+    (astroid_nodes.Subscript, "[]"),
+    (astroid_nodes.Assign, "="),
+    (astroid_nodes.NamedExpr, ":="),
+)
+
+
+def _is_elif(node: astroid_nodes.If) -> bool:
+    """Indica si un ``If`` es la rama ``elif`` de su padre."""
+    parent = node.parent
+    return (
+        isinstance(parent, astroid_nodes.If) and is_elif_branch(parent) and parent.orelse[0] is node
+    )
+
+
+def _count_node(
+    node: astroid_nodes.NodeNG, operators: Counter[str], operands: Counter[str]
+) -> None:
+    """Suma los operadores y operandos propios de un nodo, sin sus hijos."""
+    for node_type, keyword in _KEYWORD_OPERATORS:
+        if isinstance(node, node_type):
+            operators[keyword] += 1
+            return
+
+    if isinstance(node, (astroid_nodes.Name, astroid_nodes.AssignName, astroid_nodes.DelName)):
+        operands[node.name] += 1
+    elif isinstance(node, astroid_nodes.Const):
+        # El tipo evita colisiones entre 1, 1.0, "1", True y el nombre de variable x
+        operands[f"const:{type(node.value).__name__}:{node.value!r}"] += 1
+    elif isinstance(
+        node, (astroid_nodes.Attribute, astroid_nodes.AssignAttr, astroid_nodes.DelAttr)
+    ):
+        operators["."] += 1
+        operands[node.attrname] += 1
+    elif isinstance(node, (astroid_nodes.BinOp, astroid_nodes.UnaryOp, astroid_nodes.AugAssign)):
+        operators[node.op] += 1
+    elif isinstance(node, astroid_nodes.AnnAssign):
+        operators[":"] += 1
+        if node.value is not None:
+            operators["="] += 1
+    elif isinstance(node, astroid_nodes.Compare):
+        for op, _ in node.ops:
+            operators[op] += 1
+    elif isinstance(node, astroid_nodes.BoolOp):
+        operators[node.op] += max(1, len(node.values) - 1)
+    elif isinstance(node, astroid_nodes.If):
+        operators["elif" if _is_elif(node) else "if"] += 1
+        if node.orelse and not is_elif_branch(node):
+            operators["else"] += 1
+    elif isinstance(node, (astroid_nodes.For, astroid_nodes.While)):
+        if isinstance(node, astroid_nodes.AsyncFor):
+            operators["async for"] += 1
+        else:
+            operators["for" if isinstance(node, astroid_nodes.For) else "while"] += 1
+        if node.orelse:
+            operators["else"] += 1
+    elif isinstance(node, (astroid_nodes.Try, astroid_nodes.TryStar)):
+        operators["try"] += 1
+        if node.orelse:
+            operators["else"] += 1
+        if node.finalbody:
+            operators["finally"] += 1
+    elif isinstance(node, astroid_nodes.Comprehension):
+        operators["for"] += 1
+        if node.ifs:
+            operators["if"] += len(node.ifs)
 
 
 class HalsteadMetric(BaseMetric):
@@ -283,65 +375,30 @@ class HalsteadMetric(BaseMetric):
     ) -> tuple[dict[str, int], dict[str, int]]:
         """Extrae operadores y operandos de un nodo AST de Astroid.
 
+        Cada nodo cuenta solo sus propios símbolos; los hijos (incluida la expresión de
+        un ``Call`` o un ``Attribute``) se cuentan al visitarlos, así que nada se cuenta
+        dos veces. Las funciones y clases anidadas no se recorren.
+
         Args:
-            func_node: Nodo de función de Astroid.
+            func_node: Nodo de función (o lambda) de Astroid.
 
         Returns:
             tuple[Dict[str, int], Dict[str, int]]: Conteos de operadores y operandos.
         """
-        # Importar aquí para evitar dependencias circulares
-        try:
-            from astroid import nodes as astroid_nodes
-        except ImportError:
-            logger.warning("Astroid no disponible para análisis de Halstead")
-            return {}, {}
-
-        operators: dict[str, int] = {}
-        operands: dict[str, int] = {}
+        operators: Counter[str] = Counter()
+        operands: Counter[str] = Counter()
 
         def visit(node):
-            if isinstance(
-                node,
-                (
-                    astroid_nodes.BinOp,
-                    astroid_nodes.UnaryOp,
-                    astroid_nodes.Compare,
-                    astroid_nodes.BoolOp,
-                    astroid_nodes.Assign,
-                ),
-            ):
-                op_name = type(node).__name__
-                if hasattr(node, "op"):
-                    op_name = node.op if isinstance(node.op, str) else type(node.op).__name__
-                elif isinstance(node, astroid_nodes.Compare):
-                    op_name = node.ops[0][0]
-
-                operators[op_name] = operators.get(op_name, 0) + 1
-
-            elif isinstance(node, astroid_nodes.Call):
-                operators["Call"] = operators.get("Call", 0) + 1
-                if hasattr(node.func, "as_string"):
-                    operands[node.func.as_string()] = operands.get(node.func.as_string(), 0) + 1
-
-            elif isinstance(node, astroid_nodes.Name):
-                operands[node.name] = operands.get(node.name, 0) + 1
-            elif isinstance(node, astroid_nodes.Const):
-                operands[str(node.value)] = operands.get(str(node.value), 0) + 1
-            elif isinstance(node, astroid_nodes.Attribute):
-                if hasattr(node.expr, "as_string"):
-                    operands[node.expr.as_string()] = operands.get(node.expr.as_string(), 0) + 1
-                operators["."] = operators.get(".", 0) + 1
-
+            if isinstance(node, _NESTED_DEF_NODES):
+                return
+            _count_node(node, operators, operands)
             for child in node.get_children():
                 visit(child)
 
-        if isinstance(func_node, astroid_nodes.Lambda):
-            visit(func_node.body)
-        elif hasattr(func_node, "body"):
-            for stmt in func_node.body:
-                visit(stmt)
+        for stmt in iter_function_body(func_node):
+            visit(stmt)
 
-        return operators, operands
+        return dict(operators), dict(operands)
 
     def calculate_function(self, function: Function) -> dict[str, float] | None:
         """Calcula métricas de Halstead para una función.

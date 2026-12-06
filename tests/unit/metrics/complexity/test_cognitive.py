@@ -93,8 +93,7 @@ def function_with_if(x):
         func = self.factory.create_function_from_code(code, "function_with_if")
 
         complexity = self.metric.calculate_function(func)
-        # Complejidad cognitiva: actual = 2.0
-        assert complexity == 2.0, f"If a nivel 0 debe tener complejidad 2, got {complexity}"
+        assert complexity == 1.0, f"If a nivel 0 debe tener complejidad 1, got {complexity}"
 
     def test_function_with_nested_if(self):
         """Test función con if anidado."""
@@ -109,8 +108,7 @@ def function_nested_if(x, y):
         func = self.factory.create_function_from_code(code, "function_nested_if")
 
         complexity = self.metric.calculate_function(func)
-        # Esperamos: actual = 5.0
-        assert complexity == 5.0, f"If anidado debe tener complejidad 5, got {complexity}"
+        assert complexity == 3.0, f"If anidado debe tener complejidad 3, got {complexity}"
 
     def test_function_with_loops(self):
         """Test función con bucles."""
@@ -129,19 +127,17 @@ def function_with_loops(items, limit):
         func = self.factory.create_function_from_code(code, "function_with_loops")
 
         complexity = self.metric.calculate_function(func)
-        # Cada bucle: actual = 4.0
-        assert complexity == 4.0, f"Dos bucles deben generar complejidad 4, got {complexity}"
+        assert complexity == 2.0, f"Dos bucles deben generar complejidad 2, got {complexity}"
 
     def test_function_with_boolean_operators(self):
         """Test función con operadores booleanos."""
         code = """
 def function_with_booleans(a, b, c, d):
-    # Secuencia de 3 términos and: a and b and c = 2 operadores adicionales
-    if a and b and c:       # +1 (if) + 2 (and operators) = 3
+    # Una única secuencia de and suma +1 sin importar su longitud
+    if a and b and c:       # +1 (if) + 1 (secuencia and) = 2
         return True
 
-    # Secuencia de 2 términos or: a or b = 1 operador adicional
-    if d or a:              # +1 (if) + 1 (or operator) = 2
+    if d or a:              # +1 (if) + 1 (secuencia or) = 2
         return False
 
     return None
@@ -149,9 +145,8 @@ def function_with_booleans(a, b, c, d):
         func = self.factory.create_function_from_code(code, "function_with_booleans")
 
         complexity = self.metric.calculate_function(func)
-        # Esperamos: actual = 7.0
-        assert complexity == 7.0, (
-            f"Operadores booleanos deben generar complejidad 7, got {complexity}"
+        assert complexity == 4.0, (
+            f"Operadores booleanos deben generar complejidad 4, got {complexity}"
         )
 
     def test_empty_function(self):
@@ -196,9 +191,8 @@ def deeply_nested(items, threshold):
         func = self.factory.create_function_from_code(code, "deeply_nested")
 
         complexity = self.metric.calculate_function(func)
-        # Esperamos: actual = 14.0
-        assert complexity == 14.0, (
-            f"Anidamiento profundo debe generar complejidad 14, got {complexity}"
+        assert complexity == 10.0, (
+            f"Anidamiento profundo debe generar complejidad 10, got {complexity}"
         )
 
 
@@ -467,7 +461,7 @@ def function_level_0(x):
         return x
     return 0
 """
-        expected_complexity = 2.0  # Valor real de cognitive complexity
+        expected_complexity = 1.0
     elif nesting_level == 1:
         code = """
 def function_level_1(x, y):
@@ -476,7 +470,7 @@ def function_level_1(x, y):
             return x + y
     return 0
 """
-        expected_complexity = 5.0  # Valor real de cognitive complexity
+        expected_complexity = 3.0
     elif nesting_level == 2:
         code = """
 def function_level_2(x, y, z):
@@ -486,7 +480,7 @@ def function_level_2(x, y, z):
                 return x + y + z
     return 0
 """
-        expected_complexity = 9.0  # Valor real de cognitive complexity (actualizado)
+        expected_complexity = 6.0
     else:  # nesting_level == 3
         code = """
 def function_level_3(a, b, c, d):
@@ -497,7 +491,7 @@ def function_level_3(a, b, c, d):
                     return a + b + c + d
     return 0
 """
-        expected_complexity = 14.0  # Valor real de cognitive complexity (actualizado)
+        expected_complexity = 10.0
 
     func = factory.create_function_from_code(code, f"function_level_{nesting_level}")
     complexity = metric.calculate_function(func)
@@ -513,7 +507,7 @@ def function_level_3(a, b, c, d):
         ("If", 1),
         ("For", 1),
         ("While", 1),
-        ("ExceptHandler", 1),  # except - corregido para coincidir con la implementación
+        ("ExceptHandler", 1),
     ],
 )
 def test_cognitive_complexity_base_increments(structure_type, base_increment):
@@ -529,7 +523,7 @@ def test_function(x):
         return x
     return 0
 """
-        expected_complexity = 2.0
+        expected_complexity = 1.0
     elif structure_type == "For":
         code = """
 def test_function(items):
@@ -537,7 +531,7 @@ def test_function(items):
         print(item)
     return len(items)
 """
-        expected_complexity = 2.0
+        expected_complexity = 1.0
     elif structure_type == "While":
         code = """
 def test_function(x):
@@ -545,7 +539,7 @@ def test_function(x):
         x -= 1
     return x
 """
-        expected_complexity = 2.0
+        expected_complexity = 1.0
     else:  # ExceptHandler
         code = """
 def test_function(x, y):
@@ -554,9 +548,7 @@ def test_function(x, y):
     except ZeroDivisionError:
         return 0
 """
-        expected_complexity = (
-            1.0  # Valor real - los ExceptHandler parece que no cuentan en esta implementación
-        )
+        expected_complexity = 1.0  # try suma 0; except suma +1
 
     func = factory.create_function_from_code(code, "test_function")
     complexity = metric.calculate_function(func)

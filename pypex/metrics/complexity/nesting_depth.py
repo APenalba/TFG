@@ -1,10 +1,33 @@
 """Módulo para calcular la métrica de profundidad de anidamiento (Nesting Depth)."""
 
+from astroid import nodes as astroid_nodes
+
 from pypex.metrics.base import BaseMetric
+from pypex.metrics.complexity._ast_utils import (
+    _NESTED_DEF_NODES,
+    is_elif_branch,
+    iter_function_body,
+)
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+# Nodos (además de if) cuyo contenido queda un nivel más adentro
+_NESTING_NODES = (
+    astroid_nodes.For,
+    astroid_nodes.AsyncFor,
+    astroid_nodes.While,
+    astroid_nodes.With,
+    astroid_nodes.AsyncWith,
+    astroid_nodes.Try,
+    astroid_nodes.TryStar,
+    astroid_nodes.Match,
+    astroid_nodes.ListComp,
+    astroid_nodes.DictComp,
+    astroid_nodes.SetComp,
+    astroid_nodes.GeneratorExp,
+)
 
 
 class NestingDepth(BaseMetric):
@@ -22,14 +45,15 @@ class NestingDepth(BaseMetric):
     La métrica cuenta el número máximo de niveles de estructuras de control anidadas:
 
     ### Estructuras que incrementan el nivel:
-    - `if` / `elif` / `else`: +1 nivel por cada estructura
+    - `if`: +1 nivel para su cuerpo y su `else`; un `elif` es una rama hermana
+      del `if` y queda al mismo nivel (`if / elif / elif / else` tiene profundidad 1)
     - `while` / `for` / `async for`: +1 nivel por cada bucle
-    - `try` / `except` / `finally`: +1 nivel por cada bloque
+    - `try` / `except` / `finally`: +1 nivel para todo el bloque (`except` no añade otro)
     - `with` / `async with`: +1 nivel por cada administrador de contexto
-    - `match` / `case`: +1 nivel por la estructura match y cada case
-    - Funciones/métodos anidados: +1 nivel por cada definición
-    - Clases anidadas: +1 nivel por cada definición
+    - `match` / `case`: +1 nivel para todo el bloque (`case` no añade otro)
     - Comprehensions anidadas: +1 nivel por cada comprensión
+
+    Las funciones y clases anidadas no se recorren ni suman a la función contenedora.
 
     ### Algoritmo paso a paso:
     1. Inicializar nivel_actual = 0, nivel_máximo = 0
@@ -164,55 +188,44 @@ class NestingDepth(BaseMetric):
     def _calculate_nesting_from_ast(self, func_node) -> int:
         """Calcula la profundidad de anidamiento directamente desde el AST.
 
+        Las funciones y clases anidadas no se recorren ni suman a la función contenedora.
+
         Args:
-            func_node: Nodo de función de Astroid.
+            func_node: Nodo de función (o lambda) de Astroid.
 
         Returns:
             int: Profundidad máxima de anidamiento.
         """
-        try:
-            from astroid import nodes as astroid_nodes
-        except ImportError:
-            logger.warning("Astroid no disponible para análisis de anidamiento")
-            return 0
-
         max_depth = 0
 
         def calculate_depth(node, current_depth=0):
             nonlocal max_depth
+            if isinstance(node, _NESTED_DEF_NODES):
+                return
             max_depth = max(max_depth, current_depth)
 
-            # Nodos que incrementan el nivel de anidamiento
-            nesting_nodes = (
-                astroid_nodes.If,
-                astroid_nodes.For,
-                astroid_nodes.While,
-                astroid_nodes.Try,
-                astroid_nodes.With,
-                astroid_nodes.ExceptHandler,
-                astroid_nodes.Match,
-                astroid_nodes.MatchCase,
-                # Comprensiones también anidam
-                astroid_nodes.ListComp,
-                astroid_nodes.DictComp,
-                astroid_nodes.SetComp,
-                astroid_nodes.GeneratorExp,
-            )
+            if isinstance(node, astroid_nodes.If):
+                # La condición está al nivel del if; un elif es una rama hermana, no anidada
+                calculate_depth(node.test, current_depth)
+                for stmt in node.body:
+                    calculate_depth(stmt, current_depth + 1)
+                if is_elif_branch(node):
+                    calculate_depth(node.orelse[0], current_depth)
+                else:
+                    for stmt in node.orelse:
+                        calculate_depth(stmt, current_depth + 1)
+                return
 
-            if isinstance(node, nesting_nodes):
+            # except y case no añaden un nivel propio: forman parte de su try / match
+            if isinstance(node, _NESTING_NODES):
                 current_depth += 1
                 max_depth = max(max_depth, current_depth)
 
-            # Recursión sobre hijos
             for child in node.get_children():
                 calculate_depth(child, current_depth)
 
-        # Analizar el cuerpo de la función
-        if hasattr(func_node, "body"):
-            for stmt in func_node.body:
-                calculate_depth(stmt)
-        elif isinstance(func_node, astroid_nodes.Lambda):
-            calculate_depth(func_node.body)
+        for stmt in iter_function_body(func_node):
+            calculate_depth(stmt)
 
         return max_depth
 

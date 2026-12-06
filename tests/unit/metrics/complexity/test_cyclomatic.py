@@ -105,7 +105,7 @@ def function_with_elif(x):
         func = self.factory.create_function_from_code(code, "function_with_elif")
 
         complexity = self.metric.calculate_function(func)
-        assert complexity == 4.0  # 1 base + 1 if + 1 elif + 1 else condition check
+        assert complexity == 3.0  # 1 base + 1 if + 1 elif (else no suma)
 
     def test_function_with_loops(self):
         """Test función con bucles."""
@@ -155,13 +155,13 @@ def function_with_match(value):
             return "one"
         case 2:          # +1
             return "two"
-        case _:          # +1
+        case _:          # +0 (comodín irrefutable)
             return "other"
 """
         func = self.factory.create_function_from_code(code, "function_with_match")
 
         complexity = self.metric.calculate_function(func)
-        assert complexity == 4.0  # 1 base + 3 cases
+        assert complexity == 3.0  # 1 base + 2 cases refutables
 
     def test_function_with_boolean_operators(self):
         """Test función con operadores booleanos."""
@@ -176,7 +176,7 @@ def function_with_boolean_ops(x, y, z):
         func = self.factory.create_function_from_code(code, "function_with_boolean_ops")
 
         complexity = self.metric.calculate_function(func)
-        assert complexity == 7.0  # 1 base + 1 if + 1 and + 1 elif + 2 or
+        assert complexity == 6.0  # 1 base + 1 if + 1 and + 1 elif + 2 or
 
     def test_complex_function_realistic_scenario(self):
         """Test función compleja con múltiples estructuras de control."""
@@ -197,12 +197,12 @@ def complex_function(data, threshold):
     except Exception:         # +1
         total = 0
 
-    return result if total > 0 else []  # No extra complexity for ternary in return
+    return result if total > 0 else []  # +1 (expresión condicional)
 """
         func = self.factory.create_function_from_code(code, "complex_function")
 
         complexity = self.metric.calculate_function(func)
-        assert complexity == 7.0  # Updated to match actual calculation
+        assert complexity == 7.0  # 1 base + 6 decisiones
 
     def test_empty_function(self):
         """Test función vacía."""
@@ -300,7 +300,7 @@ def medium(self, x):
         return -x
     else:
         return 0
-"""  # Complejidad 4 (actualizada)
+"""  # Complejidad 3
 
         complex_code = """
 def complex(self, data):
@@ -318,7 +318,7 @@ def complex(self, data):
         return sorted(result)
     except Exception:         # +1
         return []
-"""  # Complejidad 7 (actualizada)
+"""  # Complejidad 6
 
         cls = self.factory.create_class_with_methods(
             class_name="VaryingComplexityClass", method_names=["simple", "medium", "complex"]
@@ -330,13 +330,13 @@ def complex(self, data):
 
         result = self.metric.calculate_class(cls)
 
-        expected_average = (1 + 4 + 7) / 3  # 4.0
+        expected_average = (1 + 3 + 6) / 3
         assert abs(result["average"] - expected_average) < 0.01
 
     def test_class_with_all_high_complexity_methods(self):
         """Test clase donde todos los métodos tienen alta complejidad."""
         high_complexity_code = """
-def complex_method(self, data):
+def {name}(self, data):
     if not data:                    # +1
         return None
 
@@ -366,23 +366,23 @@ def complex_method(self, data):
         return final + 10
     else:
         return 0
-"""  # This should calculate to a specific complexity, let me test first
+"""  # Complejidad 11
 
         cls = self.factory.create_class_with_methods(
             class_name="HighComplexityClass", method_names=["complex1", "complex2", "complex3"]
         )
 
-        cls.methods[0] = self.factory.create_function_from_code(high_complexity_code, "complex1")
-        cls.methods[1] = self.factory.create_function_from_code(high_complexity_code, "complex2")
-        cls.methods[2] = self.factory.create_function_from_code(high_complexity_code, "complex3")
+        for index, name in enumerate(["complex1", "complex2", "complex3"]):
+            cls.methods[index] = self.factory.create_function_from_code(
+                high_complexity_code.format(name=name), name
+            )
 
         result = self.metric.calculate_class(cls)
 
-        # First test what the actual complexity is, then update assertion
-        actual_complexity = self.metric.calculate_function(cls.methods[0])
-        assert result["min"] == actual_complexity  # All methods should have same complexity
-        assert result["max"] == actual_complexity
-        assert result["average"] == actual_complexity
+        assert result["min"] == 11.0
+        assert result["max"] == 11.0
+        assert result["average"] == 11.0
+        assert result["high_complexity_methods"] == 3
 
 
 class TestCyclomaticComplexityModuleAndProject:
@@ -472,7 +472,7 @@ def mixed_structures(data, value):
         func = self.factory.create_function_from_code(code, "mixed_structures")
 
         complexity = self.metric.calculate_function(func)
-        assert complexity == 13.0  # Updated to match actual calculation
+        assert complexity == 12.0  # 1 base + 11 decisiones
 
     def test_function_with_only_irrelevant_elements(self):
         """Test función con solo elementos irrelevantes."""
@@ -517,7 +517,9 @@ def method2(self, x):
         cls = self.factory.create_class_with_methods()
         cls.methods[0] = self.factory.create_function_from_code(code1, "method1")  # Complejidad 1
         cls.methods[1] = self.factory.create_function_from_code(code2, "method2")  # Complejidad 2
-        cls.methods[2] = self.factory.create_function_from_code(code1, "method3")  # Complejidad 1
+        cls.methods[2] = self.factory.create_function_from_code(
+            code1.replace("method1", "method3"), "method3"
+        )  # Complejidad 1
 
         aggregated = self.metric.get_aggregated_value(cls)
 
@@ -583,7 +585,7 @@ def validate_input(data, rules):
         validation_func = self.factory.create_function_from_code(code, "validate_input")
 
         complexity = self.metric.calculate_function(validation_func)
-        assert complexity == 8.0  # Updated to match actual calculation
+        assert complexity == 7.0  # 1 base + 6 decisiones
 
 
 # Tests parametrizados
@@ -661,7 +663,7 @@ def test_function(value):
         case _:
             return "other"
 """
-        expected_complexity = 3.0 if should_count else 1.0  # 2 cases
+        expected_complexity = 2.0 if should_count else 1.0  # case 1; case _ no suma
     elif element_type == "bool_op_sequence":
         code = """
 def test_function(x, y):

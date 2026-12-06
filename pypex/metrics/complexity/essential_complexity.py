@@ -1,10 +1,39 @@
 """Módulo para calcular la métrica de complejidad esencial."""
 
+from astroid import nodes as astroid_nodes
+
 from pypex.metrics.base import BaseMetric
+from pypex.metrics.complexity._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+
+def _is_in_tail_position(return_node: astroid_nodes.Return, stmts: list) -> bool:
+    """Indica si ``return_node`` es la última sentencia ejecutada de ``stmts``.
+
+    Solo se mira la última sentencia del bloque; si es una estructura con ramas se
+    comprueba recursivamente la cola de cada rama. Los bucles nunca son posición final.
+    """
+    if not stmts:
+        return False
+    last = stmts[-1]
+    if last is return_node:
+        return True
+    if isinstance(last, astroid_nodes.If):
+        return _is_in_tail_position(return_node, last.body) or _is_in_tail_position(
+            return_node, last.orelse
+        )
+    if isinstance(last, astroid_nodes.Match):
+        return any(_is_in_tail_position(return_node, case.body) for case in last.cases)
+    if isinstance(last, astroid_nodes.With):
+        return _is_in_tail_position(return_node, last.body)
+    if isinstance(last, (astroid_nodes.Try, astroid_nodes.TryStar)):
+        blocks = [last.body, *(handler.body for handler in last.handlers)]
+        blocks += [last.orelse, last.finalbody]
+        return any(_is_in_tail_position(return_node, block) for block in blocks)
+    return False
 
 
 class EssentialComplexityMetric(BaseMetric):
@@ -122,9 +151,9 @@ class EssentialComplexityMetric(BaseMetric):
             Dict[str, float]: Umbrales por defecto {low, medium, high}.
         """
         return {
-            "low": 1.0,
-            "medium": 3.0,
-            "high": 6.0,
+            "low": 2.0,  # 1: completamente estructurado (el mínimo)
+            "medium": 4.0,  # 2-3: pocas salidas no estructuradas
+            "high": 7.0,  # 4-6: moderada; 7+: alta
         }
 
     def calculate_function(self, function: Function) -> float:
@@ -166,56 +195,51 @@ class EssentialComplexityMetric(BaseMetric):
     def _calculate_exceptional_flow_from_ast(self, func_node) -> int:
         """Calcula elementos de flujo excepcional directamente desde el AST.
 
+        Las funciones y clases anidadas no se recorren ni suman a la función contenedora.
+
         Args:
-            func_node: Nodo de función de Astroid.
+            func_node: Nodo de función (o lambda) de Astroid.
 
         Returns:
             int: Número de elementos de flujo excepcional.
         """
-        try:
-            from astroid import nodes as astroid_nodes
-        except ImportError:
-            logger.warning("Astroid no disponible para análisis de complejidad esencial")
-            return 0
-
         exceptional_count = 0
 
-        def count_exceptional_elements(node, in_loop=False, in_function_body=True):
+        def count_exceptional_elements(node):
             nonlocal exceptional_count
+            if isinstance(node, _NESTED_DEF_NODES):
+                return
 
-            # Elementos que indican flujo excepcional
-            if isinstance(node, astroid_nodes.Break):
-                exceptional_count += 1
-            elif isinstance(node, astroid_nodes.Continue):
+            if isinstance(
+                node,
+                (
+                    astroid_nodes.Break,
+                    astroid_nodes.Continue,
+                    astroid_nodes.Raise,
+                    astroid_nodes.Yield,
+                    astroid_nodes.YieldFrom,
+                ),
+            ):
                 exceptional_count += 1
             elif isinstance(node, astroid_nodes.Return):
-                # Return no es excepcional si es la última statement de la función
+                # Un return en posición final no rompe la estructura
                 if not self._is_final_return(node, func_node):
                     exceptional_count += 1
-            elif isinstance(node, astroid_nodes.Raise):
-                exceptional_count += 1
-            elif isinstance(node, (astroid_nodes.Yield, astroid_nodes.YieldFrom)):
-                # Yield en posiciones no esperadas puede ser excepcional
-                exceptional_count += 1
 
-            # Actualizar contexto de bucle
-            new_in_loop = in_loop or isinstance(node, (astroid_nodes.For, astroid_nodes.While))
-
-            # Recursión sobre hijos
             for child in node.get_children():
-                count_exceptional_elements(child, new_in_loop, in_function_body)
+                count_exceptional_elements(child)
 
-        # Analizar el cuerpo de la función
-        if hasattr(func_node, "body"):
-            for stmt in func_node.body:
-                count_exceptional_elements(stmt)
-        elif isinstance(func_node, astroid_nodes.Lambda):
-            count_exceptional_elements(func_node.body, in_function_body=False)
+        for stmt in iter_function_body(func_node):
+            count_exceptional_elements(stmt)
 
         return exceptional_count
 
     def _is_final_return(self, return_node, func_node) -> bool:
-        """Verifica si un return es la última statement de la función.
+        """Verifica si un return está en posición final de la función.
+
+        Un return es final si tras él la función termina en todos los caminos: es la
+        última sentencia del cuerpo o de una rama de la última sentencia (if, match,
+        with, try). Un return dentro de un bucle nunca es final.
 
         Args:
             return_node: Nodo return a verificar.
@@ -224,28 +248,7 @@ class EssentialComplexityMetric(BaseMetric):
         Returns:
             bool: True si es el return final, False si es excepcional.
         """
-        try:
-            if not hasattr(func_node, "body") or not func_node.body:
-                return True
-
-            # Verificar si es la última statement directa del cuerpo de la función
-            last_stmt = func_node.body[-1]
-
-            # Si el último statement es el return directamente
-            if return_node is last_stmt:
-                return True
-
-            # Si está dentro del último statement (ej: if en la última línea)
-            parent = return_node.parent
-            while parent and parent is not func_node:
-                if parent is last_stmt:
-                    return True
-                parent = parent.parent
-
-            return False
-        except Exception:
-            # En caso de error, asumir que no es final (más conservador)
-            return False
+        return _is_in_tail_position(return_node, list(iter_function_body(func_node)))
 
     def _count_exceptional_elements_in_control_flow(self, control_flow_elements) -> int:
         """Cuenta elementos excepcionales en la lista de control_flow_elements.

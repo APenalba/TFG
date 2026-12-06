@@ -1,10 +1,26 @@
 """Módulo para calcular la métrica de complejidad de generadores."""
 
+from collections.abc import Iterator
+
+from astroid import nodes as astroid_nodes
+
 from pypex.metrics.base import BaseMetric
+from pypex.metrics.complexity._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+
+def _walk_function_body(func_node: astroid_nodes.NodeNG) -> Iterator[astroid_nodes.NodeNG]:
+    """Recorre el cuerpo de una función sin entrar en funciones o clases anidadas."""
+    pending = list(iter_function_body(func_node))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, _NESTED_DEF_NODES):
+            continue
+        yield node
+        pending.extend(node.get_children())
 
 
 class GeneratorComplexityMetric(BaseMetric):
@@ -123,15 +139,25 @@ class GeneratorComplexityMetric(BaseMetric):
             Dict[str, float]: Umbrales por defecto {low, medium, high}.
         """
         return {
-            "low": 1.0,
-            "medium": 3.0,
-            "high": 6.0,
+            "low": 3.0,  # 0-2: función regular o generador simple
+            "medium": 6.0,  # 3-5: generador moderado
+            "high": 10.0,  # 6-9: generador complejo; 10+: muy complejo
         }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula la complejidad de generador de una función."""
         logger.debug(f"Calculando complejidad de generador para función: {function.name}")
 
+        if function.astroid_node is not None:
+            return float(
+                sum(
+                    1
+                    for node in _walk_function_body(function.astroid_node)
+                    if isinstance(node, (astroid_nodes.Yield, astroid_nodes.YieldFrom))
+                )
+            )
+
+        # Fallback: contador del parser
         return float(function.yield_expressions_count)
 
     def calculate_class(self, cls: Class) -> dict[str, float]:

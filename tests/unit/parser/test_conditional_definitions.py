@@ -223,7 +223,7 @@ def test_nested_functions_stay_inside_parent() -> None:
     assert _names(module.functions) == ["outer"]
 
 
-def test_nested_function_complexity_still_added_to_parent() -> None:
+def test_nested_function_complexity_not_added_to_parent() -> None:
     module = _analyze(
         """
         def outer(a, b):
@@ -235,7 +235,8 @@ def test_nested_function_complexity_still_added_to_parent() -> None:
             return 2
         """
     )
-    assert CyclomaticComplexity().calculate_function(module.functions[0]) == 3.0
+    # Solo el if de outer: el if de inner pertenece a la función anidada
+    assert CyclomaticComplexity().calculate_function(module.functions[0]) == 2.0
 
 
 # --- Nivel clase ------------------------------------------------------------------------------

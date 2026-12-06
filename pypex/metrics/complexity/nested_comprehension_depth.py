@@ -1,10 +1,20 @@
 """Módulo para calcular la métrica de profundidad de comprensión anidada."""
 
+from astroid import nodes as astroid_nodes
+
 from pypex.metrics.base import BaseMetric
+from pypex.metrics.complexity._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+_COMPREHENSION_NODES = (
+    astroid_nodes.ListComp,
+    astroid_nodes.DictComp,
+    astroid_nodes.SetComp,
+    astroid_nodes.GeneratorExp,
+)
 
 
 class NestedComprehensionDepthMetric(BaseMetric):
@@ -34,7 +44,8 @@ class NestedComprehensionDepthMetric(BaseMetric):
     Nested Depth = max(nesting_level for each comprehension)
 
     ### Elementos que contribuyen:
-    - **nesting_level**: Profundidad máxima de anidamiento
+    - **nesting_level**: Profundidad máxima de anidamiento; cada cláusula for de una
+      comprensión cuenta como un nivel (`[x for row in m for x in row]` tiene profundidad 2)
     - **Se evalúa por función**: Máximo entre todas las comprensiones
     - **Anidamiento real**: No cuenta comprensiones separadas
 
@@ -96,9 +107,9 @@ class NestedComprehensionDepthMetric(BaseMetric):
             Dict[str, float]: Umbrales por defecto {low, medium, high}.
         """
         return {
-            "low": 1.0,
-            "medium": 2.0,
-            "high": 3.0,
+            "low": 2.0,  # 1: comprensión simple
+            "medium": 3.0,  # 2: anidamiento moderado
+            "high": 4.0,  # 3: profundo; 4+: muy profundo
         }
 
     def calculate_function(self, function: Function) -> float:
@@ -133,39 +144,23 @@ class NestedComprehensionDepthMetric(BaseMetric):
         Returns:
             int: Profundidad máxima de anidamiento en comprensiones.
         """
-        try:
-            from astroid import nodes as astroid_nodes
-        except ImportError:
-            logger.warning("Astroid no disponible para análisis de comprensiones")
-            return 0
-
         max_depth = 0
 
         def calculate_comprehension_depth(node, current_depth=0):
             nonlocal max_depth
+            if isinstance(node, _NESTED_DEF_NODES):
+                return
 
-            # Nodos de comprensión que incrementan el nivel de anidamiento
-            comprehension_nodes = (
-                astroid_nodes.ListComp,
-                astroid_nodes.DictComp,
-                astroid_nodes.SetComp,
-                astroid_nodes.GeneratorExp,
-            )
-
-            if isinstance(node, comprehension_nodes):
-                current_depth += 1
+            if isinstance(node, _COMPREHENSION_NODES):
+                # Cada for de la comprensión es un nivel de iteración anidada
+                current_depth += max(1, len(node.generators))
                 max_depth = max(max_depth, current_depth)
 
-            # Recursión sobre hijos
             for child in node.get_children():
                 calculate_comprehension_depth(child, current_depth)
 
-        # Analizar el cuerpo de la función
-        if hasattr(func_node, "body"):
-            for stmt in func_node.body:
-                calculate_comprehension_depth(stmt)
-        elif isinstance(func_node, astroid_nodes.Lambda):
-            calculate_comprehension_depth(func_node.body)
+        for stmt in iter_function_body(func_node):
+            calculate_comprehension_depth(stmt)
 
         return max_depth
 

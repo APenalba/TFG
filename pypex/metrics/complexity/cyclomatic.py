@@ -1,6 +1,9 @@
 """Módulo para calcular la complejidad ciclomática."""
 
+from astroid import nodes as astroid_nodes
+
 from pypex.metrics.base import BaseMetric
+from pypex.metrics.complexity._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
@@ -29,13 +32,17 @@ class CyclomaticComplexity(BaseMetric):
     **M = 1 + número de puntos de decisión**
 
     ### Puntos de decisión que incrementan la complejidad:
-    - `if` / `elif` / `else`: +1 por cada condición
+    - `if` / `elif`: +1 por cada condición (`else` no suma)
     - `while` / `for` / `async for`: +1 por cada bucle
-    - `try` / `except`: +1 por cada manejador de excepción
-    - `match` / `case`: +1 por cada patrón de match
+    - `try` / `except` / `except*`: +1 por cada manejador de excepción
+    - `match` / `case`: +1 por cada `case` refutable y +1 por cada guarda `if`;
+      un `case _` o `case nombre` sin guarda no suma
     - Operadores booleanos `and` / `or`: +1 por cada operador adicional
     - Expresiones condicionales (operador ternario): +1
     - Comprensiones con condiciones: +1 por cada `if` en la comprensión
+
+    Las funciones y clases anidadas no se suman a la función contenedora. Las lambdas
+    en línea sí forman parte de la expresión que las contiene.
 
     ### Algoritmo paso a paso:
     1. Inicializar complejidad = 1 (camino base)
@@ -159,60 +166,63 @@ class CyclomaticComplexity(BaseMetric):
     def _calculate_decision_points_from_ast(self, func_node) -> int:
         """Calcula puntos de decisión directamente desde el AST.
 
+        Las funciones y clases anidadas no se recorren ni suman a la función contenedora.
+
         Args:
-            func_node: Nodo de función de Astroid.
+            func_node: Nodo de función (o lambda) de Astroid.
 
         Returns:
             int: Número de puntos de decisión.
         """
-        try:
-            from astroid import nodes as astroid_nodes
-        except ImportError:
-            logger.warning("Astroid no disponible para análisis ciclomático")
-            return 0
-
         decision_count = 0
 
         def count_decision_points(node):
             nonlocal decision_count
 
-            # Nodos que representan puntos de decisión
-            if isinstance(node, astroid_nodes.If):
+            if isinstance(node, _NESTED_DEF_NODES):
+                return
+
+            # Cada elif es un If anidado en el orelse y se cuenta al visitarlo
+            if isinstance(
+                node,
+                (
+                    astroid_nodes.If,
+                    astroid_nodes.IfExp,
+                    astroid_nodes.For,
+                    astroid_nodes.AsyncFor,
+                    astroid_nodes.While,
+                ),
+            ):
                 decision_count += 1
-                # elif también cuenta como decisión adicional
-                if hasattr(node, "orelse") and node.orelse:
-                    for elif_node in node.orelse:
-                        if isinstance(elif_node, astroid_nodes.If):
-                            decision_count += 1
 
-            elif isinstance(node, (astroid_nodes.For, astroid_nodes.While)):
-                decision_count += 1
+            elif isinstance(node, astroid_nodes.Comprehension):
+                # Cada filtro if de una comprensión o expresión generadora
+                decision_count += len(node.ifs)
 
-            elif isinstance(node, astroid_nodes.Try):
-                # Cada except handler es un punto de decisión
-                if hasattr(node, "handlers"):
-                    decision_count += len(node.handlers)
+            elif isinstance(node, (astroid_nodes.Try, astroid_nodes.TryStar)):
+                # Cada except / except* es un punto de decisión
+                decision_count += len(node.handlers)
 
-            elif isinstance(node, astroid_nodes.Match):
-                # Cada case es un punto de decisión
-                if hasattr(node, "cases"):
-                    decision_count += len(node.cases)
+            elif isinstance(node, astroid_nodes.MatchCase):
+                # Un case irrefutable sin guarda (case _ o case nombre) no decide nada
+                is_irrefutable = (
+                    isinstance(node.pattern, astroid_nodes.MatchAs) and node.pattern.pattern is None
+                )
+                if not is_irrefutable:
+                    decision_count += 1
+                if node.guard is not None:
+                    decision_count += 1
 
             elif isinstance(node, astroid_nodes.BoolOp):
-                # Operadores lógicos and/or crean caminos adicionales
-                if hasattr(node, "values") and len(node.values) > 1:
+                # Cada operador and/or adicional crea un camino
+                if len(node.values) > 1:
                     decision_count += len(node.values) - 1
 
-            # Recursión sobre hijos
             for child in node.get_children():
                 count_decision_points(child)
 
-        # Analizar el cuerpo de la función
-        if hasattr(func_node, "body"):
-            for stmt in func_node.body:
-                count_decision_points(stmt)
-        elif isinstance(func_node, astroid_nodes.Lambda):
-            count_decision_points(func_node.body)
+        for stmt in iter_function_body(func_node):
+            count_decision_points(stmt)
 
         return decision_count
 
