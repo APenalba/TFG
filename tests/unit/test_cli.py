@@ -18,6 +18,18 @@ from pypex.cli import (
     thresholds,
     validate_metrics_list,
 )
+from pypex.metrics.thresholds import get_threshold_config
+from pypex.services.config_service import get_config
+
+
+@pytest.fixture(autouse=True)
+def _reset_global_cli_state():
+    """El CLI modifica ConfigService y ThresholdConfig, que son singletons."""
+    get_config().reset_for_testing()
+    get_threshold_config().set_active_profile("normal")
+    yield
+    get_config().reset_for_testing()
+    get_threshold_config().set_active_profile("normal")
 
 
 @pytest.fixture
@@ -879,7 +891,7 @@ class TestThresholdsCommand:
         self.runner = pytest.importorskip("click.testing").CliRunner()
 
     @patch("pypex.cli.get_registry")
-    @patch("pypex.metrics.thresholds.get_threshold_config")
+    @patch("pypex.cli.get_threshold_config")
     def test_thresholds_error_handling(
         self,
         mock_get_threshold_config,
@@ -890,11 +902,11 @@ class TestThresholdsCommand:
 
         result = self.runner.invoke(thresholds)
 
-        # El comando debe manejar el error graciosamente
-        assert result.exit_code == 0  # No debe fallar completamente
+        assert result.exit_code != 0
+        assert "Error al cargar umbrales: Registry error" in result.output
 
     @patch("pypex.cli.get_registry")
-    @patch("pypex.metrics.thresholds.get_threshold_config")
+    @patch("pypex.cli.get_threshold_config")
     @patch("pypex.cli.get_presentation_service")
     def test_thresholds_general_exception_handling(
         self,
@@ -911,9 +923,8 @@ class TestThresholdsCommand:
 
         result = self.runner.invoke(thresholds)
 
-        assert result.exit_code == 0  # No debe fallar completamente
-        # Verificar que se maneja el error correctamente
-        assert len(result.output) >= 0  # Al menos algo de output
+        assert result.exit_code != 0
+        assert "Error al cargar umbrales: Registry loading error" in result.output
 
 
 # Tests de integración básicos
@@ -1115,3 +1126,234 @@ class TestAnalyzeNoPythonFiles:
 
         assert result.exit_code == 1
         assert "no es un archivo Python" in result.output
+
+
+class TestAnalyzeConfigPrecedence:
+    """Tests de la CLI real (sin mocks) sobre precedencia CLI > archivo > defecto."""
+
+    def setup_method(self):
+        self.runner = pytest.importorskip("click.testing").CliRunner()
+
+    @staticmethod
+    def _project(tmp_path):
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        (proj / "mod.py").write_text("def add(a, b):\n    return a + b\n")
+        (proj / "skip_me.py").write_text("x = 1\n")
+        return proj
+
+    @staticmethod
+    def _yaml(tmp_path, data):
+        path = tmp_path / "pypex.yaml"
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        return path
+
+    def test_yaml_overrides_click_default(self, tmp_path):
+        proj = self._project(tmp_path)
+        cfg = self._yaml(tmp_path, {"format": "json", "output_path": str(tmp_path / "r.json")})
+
+        result = self.runner.invoke(main, ["analyze", str(proj), "-c", str(cfg)])
+
+        assert result.exit_code == 0, result.output
+        assert json.loads((tmp_path / "r.json").read_text())["files"]
+
+    def test_cli_overrides_yaml(self, tmp_path):
+        proj = self._project(tmp_path)
+        cfg = self._yaml(
+            tmp_path,
+            {"format": "json", "output_path": str(tmp_path / "yaml.json"), "max_file_size": 1},
+        )
+        out = tmp_path / "cli.json"
+
+        result = self.runner.invoke(
+            main,
+            ["analyze", str(proj), "-c", str(cfg), "-f", "json", "-o", str(out), "-s", "100000"],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert out.exists()
+        assert not (tmp_path / "yaml.json").exists()
+        assert get_config().get("max_file_size") == 100000
+
+    def test_yaml_max_file_size_applies(self, tmp_path):
+        proj = self._project(tmp_path)
+        cfg = self._yaml(tmp_path, {"max_file_size": 1})
+
+        result = self.runner.invoke(main, ["analyze", str(proj), "-c", str(cfg)])
+
+        assert get_config().get("max_file_size") == 1
+        assert result.exit_code == 1
+
+    def test_default_ignore_patterns_preserved_without_ignore(self, tmp_path):
+        proj = self._project(tmp_path)
+        (proj / ".venv").mkdir()
+        (proj / ".venv" / "dep.py").write_text("y = 1\n")
+        out = tmp_path / "r.json"
+
+        result = self.runner.invoke(main, ["analyze", str(proj), "-f", "json", "-o", str(out)])
+
+        assert result.exit_code == 0, result.output
+        assert len(get_config().get("ignore_patterns")) == 9
+        assert not any(".venv" in key for key in json.loads(out.read_text())["files"])
+
+    def test_cli_ignore_overrides_defaults(self, tmp_path):
+        proj = self._project(tmp_path)
+        out = tmp_path / "r.json"
+
+        result = self.runner.invoke(
+            main, ["analyze", str(proj), "-f", "json", "-o", str(out), "-i", "**/skip_me.py"]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert get_config().get("ignore_patterns") == ["**/skip_me.py"]
+        assert not any("skip_me" in key for key in json.loads(out.read_text())["files"])
+
+    def test_empty_ignore_patterns_in_yaml_disables_ignores(self, tmp_path):
+        proj = self._project(tmp_path)
+        (proj / ".venv").mkdir()
+        (proj / ".venv" / "dep.py").write_text("y = 1\n")
+        cfg = self._yaml(tmp_path, {"ignore_patterns": []})
+        out = tmp_path / "r.json"
+
+        result = self.runner.invoke(
+            main, ["analyze", str(proj), "-c", str(cfg), "-f", "json", "-o", str(out)]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert get_config().get("ignore_patterns") == []
+        assert any(".venv" in key for key in json.loads(out.read_text())["files"])
+
+    def test_thresholds_profile_from_cli(self, tmp_path):
+        proj = self._project(tmp_path)
+
+        result = self.runner.invoke(main, ["analyze", str(proj), "--thresholds-profile", "strict"])
+
+        assert result.exit_code == 0, result.output
+        assert get_threshold_config()._active_profile == "strict"
+
+    def test_thresholds_profile_from_yaml(self, tmp_path):
+        proj = self._project(tmp_path)
+        cfg = self._yaml(tmp_path, {"thresholds_profile": "strict"})
+
+        result = self.runner.invoke(main, ["analyze", str(proj), "-c", str(cfg)])
+
+        assert result.exit_code == 0, result.output
+        assert get_threshold_config()._active_profile == "strict"
+
+    def test_cli_thresholds_profile_overrides_yaml(self, tmp_path):
+        proj = self._project(tmp_path)
+        cfg = self._yaml(tmp_path, {"thresholds_profile": "strict"})
+
+        result = self.runner.invoke(
+            main, ["analyze", str(proj), "-c", str(cfg), "-t", "permissive"]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert get_threshold_config()._active_profile == "permissive"
+
+    @pytest.mark.parametrize(
+        "data",
+        [{"format": "xml"}, {"thresholds_profile": "extreme"}, {"verbosity": "loud"}],
+    )
+    def test_invalid_yaml_values_rejected(self, tmp_path, data):
+        proj = self._project(tmp_path)
+        cfg = self._yaml(tmp_path, data)
+
+        result = self.runner.invoke(main, ["analyze", str(proj), "-c", str(cfg)])
+
+        assert result.exit_code != 0
+        assert "inválid" in result.output
+
+    @pytest.mark.parametrize("content", ["- a\n- b\n", "just text\n"])
+    def test_non_dict_yaml_rejected(self, tmp_path, content):
+        proj = self._project(tmp_path)
+        cfg = tmp_path / "bad.yaml"
+        cfg.write_text(content, encoding="utf-8")
+
+        result = self.runner.invoke(main, ["analyze", str(proj), "-c", str(cfg)])
+
+        assert result.exit_code != 0
+        assert "diccionario" in result.output
+
+    def test_yaml_output_format_key_honored_and_cli_overrides(self, tmp_path):
+        proj = self._project(tmp_path)
+        json_out = tmp_path / "r.json"
+        cfg = self._yaml(tmp_path, {"output_format": "json", "output_path": str(json_out)})
+
+        result = self.runner.invoke(main, ["analyze", str(proj), "-c", str(cfg)])
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(json_out.read_text(encoding="utf-8"))["files"]
+
+        html_out = tmp_path / "r.html"
+        result_cli = self.runner.invoke(
+            main, ["analyze", str(proj), "-c", str(cfg), "-f", "html", "-o", str(html_out)]
+        )
+
+        assert result_cli.exit_code == 0, result_cli.output
+        assert "<html" in html_out.read_text(encoding="utf-8").lower()
+
+    def test_yaml_null_values_fall_back_to_defaults(self, tmp_path):
+        proj = self._project(tmp_path)
+        (proj / ".venv").mkdir()
+        (proj / ".venv" / "dep.py").write_text("y = 1\n")
+        cfg = self._yaml(
+            tmp_path,
+            {
+                "output_format": None,
+                "max_file_size": None,
+                "thresholds_profile": None,
+                "verbosity": None,
+                "ignore_patterns": None,
+                "output_path": None,
+            },
+        )
+
+        result = self.runner.invoke(main, ["analyze", str(proj), "-c", str(cfg)])
+
+        assert result.exit_code == 0, result.output
+        assert get_config().get("output_format") == "console"
+        assert get_config().get("max_file_size") == 1024 * 1024
+        assert get_threshold_config()._active_profile == "normal"
+        assert len(get_config().get("ignore_patterns")) == 9
+
+
+class TestAnalyzeConsoleToFile:
+    """`-f console -o archivo` escribe el reporte de consola en un archivo."""
+
+    def setup_method(self):
+        self.runner = pytest.importorskip("click.testing").CliRunner()
+
+    @staticmethod
+    def _project(tmp_path):
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        (proj / "mod.py").write_text("def add(a, b):\n    return a + b\n")
+        return proj
+
+    def test_console_output_file(self, tmp_path):
+        proj = self._project(tmp_path)
+        out = tmp_path / "nested" / "deeper" / "out.txt"
+
+        result = self.runner.invoke(main, ["analyze", str(proj), "-f", "console", "-o", str(out)])
+
+        assert result.exit_code == 0, result.output
+        text = out.read_text(encoding="utf-8")
+        assert text.strip()
+        assert "\x1b[" not in text
+        assert "Reporte generado exitosamente" in result.output
+        assert "CONSOLE" in result.output
+
+    def test_console_output_respects_verbosity(self, tmp_path):
+        proj = self._project(tmp_path)
+        quiet = tmp_path / "quiet.txt"
+        verbose = tmp_path / "verbose.txt"
+
+        for out, level in ((quiet, "quiet"), (verbose, "verbose")):
+            result = self.runner.invoke(
+                main,
+                ["analyze", str(proj), "-f", "console", "-o", str(out), "--verbosity", level],
+            )
+            assert result.exit_code == 0, result.output
+
+        assert 0 < len(quiet.read_text(encoding="utf-8")) < len(verbose.read_text(encoding="utf-8"))

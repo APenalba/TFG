@@ -41,6 +41,15 @@ except ImportError:
     _TQDM_AVAILABLE = False
 
 
+def _normalize_log_level(level: int | str, default: int = logging.INFO) -> int:
+    """Convierte un nivel de logging (int o nombre) a su valor entero."""
+    if isinstance(level, int) and not isinstance(level, bool):
+        return level
+    if isinstance(level, str):
+        return logging.getLevelNamesMapping().get(level.upper(), default)
+    return default
+
+
 def _get_logging_config() -> dict[str, Any]:
     """Obtiene configuración de logging desde ConfigService o valores por defecto."""
     try:
@@ -50,8 +59,12 @@ def _get_logging_config() -> dict[str, Any]:
         config = get_config()
 
         return {
-            "console_level": config.get("logging.console_level", logging.INFO),
-            "file_level": config.get("logging.file_level", logging.DEBUG),
+            "console_level": _normalize_log_level(
+                config.get("logging.console_level", logging.INFO), logging.INFO
+            ),
+            "file_level": _normalize_log_level(
+                config.get("logging.file_level", logging.DEBUG), logging.DEBUG
+            ),
             "format": config.get(
                 "logging.format", "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
             ),
@@ -69,6 +82,9 @@ def _get_logging_config() -> dict[str, Any]:
 
 # Cacheo de loggers para reutilización
 _loggers: dict[str, logging.Logger] = {}
+
+# Archivo de log activo establecido por configure_logging()
+_active_log_file: str | Path | None = None
 
 
 class IProgressBar(Protocol):
@@ -209,6 +225,7 @@ class ProgressBarManager:
 
         # Intentar usar Rich si está disponible y preferido
         if self.prefer_rich and _RICH_AVAILABLE:
+            rich_bar: RichProgressBar | None = None
             try:
                 progress = Progress(
                     TextColumn("[progress.description]{task.description}"),
@@ -218,24 +235,38 @@ class ProgressBarManager:
                     TimeElapsedColumn(),
                     transient=True,
                 )
-                with progress:
+                progress.start()
+                try:
                     task_id = progress.add_task(description, total=total)
-                    yield RichProgressBar(progress, task_id)
-                return
+                except Exception:
+                    progress.stop()
+                    raise
+                rich_bar = RichProgressBar(progress, task_id)
             except Exception:
                 pass  # Fallback a la siguiente opción
 
+            if rich_bar is not None:
+                try:
+                    yield rich_bar
+                finally:
+                    progress.stop()
+                return
+
         # Intentar usar tqdm si está disponible y preferido
         if self.prefer_tqdm and _TQDM_AVAILABLE:
+            tqdm_bar: TqdmProgressBar | None = None
             try:
                 tqdm_instance = tqdm(total=total, desc=description)
+                tqdm_bar = TqdmProgressBar(tqdm_instance)
+            except Exception:
+                pass  # Fallback a la implementación simple
+
+            if tqdm_bar is not None:
                 try:
-                    yield TqdmProgressBar(tqdm_instance)
+                    yield tqdm_bar
                 finally:
                     tqdm_instance.close()
                 return
-            except Exception:
-                pass  # Fallback a la implementación simple
 
         # Fallback a implementación simple
         simple_bar = SimpleProgressBar(total, description)
@@ -426,8 +457,8 @@ def get_presentation_service() -> IPresentationService:
 
 
 def configure_logging(
-    console_level: int | None = None,
-    file_level: int | None = None,
+    console_level: int | str | None = None,
+    file_level: int | str | None = None,
     log_file: str | Path | None = None,
     log_format: str | None = None,
 ) -> None:
@@ -439,18 +470,23 @@ def configure_logging(
         log_file: Archivo de log opcional
         log_format: Formato de log opcional
     """
-    global LOGGING_CONFIG
+    global _active_log_file
 
-    # Obtener configuración actual
-    logging_config = _get_logging_config()
+    from pypex.services.config_service import get_config
 
-    # Actualizar configuración con parámetros
+    config = get_config()
+
+    # Persistir los parámetros para que los loggers nuevos los hereden
     if console_level is not None:
-        logging_config["console_level"] = console_level
+        config.set("logging.console_level", _normalize_log_level(console_level, logging.INFO))
     if file_level is not None:
-        logging_config["file_level"] = file_level
+        config.set("logging.file_level", _normalize_log_level(file_level, logging.DEBUG))
     if log_format is not None:
-        logging_config["format"] = log_format
+        config.set("logging.format", log_format)
+    _active_log_file = log_file
+
+    # Obtener configuración resultante
+    logging_config = _get_logging_config()
 
     # Configurar logging básico
     logging.basicConfig(
@@ -461,7 +497,7 @@ def configure_logging(
 
     # Aplicar a loggers existentes
     for logger in _loggers.values():
-        _configure_logger_handlers(logger, log_file)
+        _configure_logger_handlers(logger, log_file, logging_config)
 
 
 def configure_progress_bars(prefer_rich: bool = True, prefer_tqdm: bool = True) -> None:
@@ -505,14 +541,23 @@ def get_logger(name: str, log_file: str | Path | None = None) -> logging.Logger:
     return logger
 
 
-def _configure_logger_handlers(logger: logging.Logger, log_file: str | Path | None = None) -> None:
+def _configure_logger_handlers(
+    logger: logging.Logger,
+    log_file: str | Path | None = None,
+    logging_config: dict[str, Any] | None = None,
+) -> None:
     """Configura los handlers de un logger específico."""
     # Obtener configuración actual
-    logging_config = _get_logging_config()
+    if logging_config is None:
+        logging_config = _get_logging_config()
+    effective_log_file = log_file if log_file is not None else _active_log_file
+    console_level = _normalize_log_level(logging_config["console_level"], logging.INFO)
+    file_level = _normalize_log_level(logging_config["file_level"], logging.DEBUG)
 
     # Limpiar handlers existentes
     for handler in logger.handlers[:]:
         logger.removeHandler(handler)
+        handler.close()
 
     # Los loggers de PyPex tienen sus propios handlers; sin esto el mensaje
     # se emitiría también por el handler raíz que añade logging.basicConfig()
@@ -527,7 +572,7 @@ def _configure_logger_handlers(logger: logging.Logger, log_file: str | Path | No
     else:
         console_handler = logging.StreamHandler(sys.stderr)
 
-    console_handler.setLevel(logging_config["console_level"])
+    console_handler.setLevel(console_level)
 
     # Usar formato simplificado para Rich, completo para StreamHandler
     if _RICH_AVAILABLE:
@@ -541,13 +586,13 @@ def _configure_logger_handlers(logger: logging.Logger, log_file: str | Path | No
     logger.addHandler(console_handler)
 
     # Handler de archivo si se especifica
-    if log_file:
-        file_handler = logging.FileHandler(log_file, encoding="utf-8")
-        file_handler.setLevel(logging_config["file_level"])
+    if effective_log_file:
+        file_handler = logging.FileHandler(effective_log_file, encoding="utf-8")
+        file_handler.setLevel(file_level)
         file_formatter = logging.Formatter(
             fmt=logging_config["format"], datefmt=logging_config["date_format"]
         )
         file_handler.setFormatter(file_formatter)
         logger.addHandler(file_handler)
 
-    logger.setLevel(min(logging_config["console_level"], logging_config["file_level"]))
+    logger.setLevel(min(console_level, file_level) if effective_log_file else console_level)
