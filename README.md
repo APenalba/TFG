@@ -1,193 +1,131 @@
-# 🐍 PyPex: Analizador Integral de Métricas y Calidad de Código Python
+# PyPex: analizador de métricas de complejidad y calidad para Python
 
 <div align="center">
 
 [![Python Version](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://python.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Development Status](https://img.shields.io/badge/status-alpha-orange.svg)](https://github.com/APenalba/TFG)
+[![Status](https://img.shields.io/badge/status-stable-green.svg)](https://github.com/APenalba/TFG)
 [![CI](https://github.com/APenalba/TFG/actions/workflows/ci.yml/badge.svg)](https://github.com/APenalba/TFG/actions/workflows/ci.yml)
 
-**Analizador profesional de métricas de calidad, complejidad, cohesión y mantenibilidad para proyectos Python**
-
-[📊 Ver Reporte PyPex del Proyecto](https://apenalba.github.io/TFG)
-
-[🚀 Instalación](#-instalación) • [📊 Características](#-características-principales) • [🎯 Uso Rápido](#-uso-rápido) • [📖 Metodología](#metodología-de-las-métricas) • [🤝 Contribuir](#-contribuir)
+[Reporte de PyPex sobre su propio código](https://apenalba.github.io/TFG)
 
 </div>
 
 ---
 
-## 📋 Tabla de Contenidos
+## Índice
 
-- [🔍 ¿Qué es PyPex?](#-qué-es-pypex)
-- [📊 Características Principales](#-características-principales)
-- [🚀 Instalación](#-instalación)
-- [🎯 Uso Rápido](#-uso-rápido)
-- [📈 Métricas Disponibles](#-métricas-disponibles)
+- [Qué es PyPex](#qué-es-pypex)
+- [Características](#características)
+- [Instalación](#instalación)
+- [Uso rápido](#uso-rápido)
+- [Métricas disponibles](#métricas-disponibles)
 - [Metodología de las métricas](#metodología-de-las-métricas)
-- [🖥️ Comandos CLI](#️-comandos-cli)
-- [⚙️ Configuración](#️-configuración)
-- [📊 Formatos de Salida](#-formatos-de-salida)
-- [🎚️ Perfiles de Umbrales](#️-perfiles-de-umbrales)
-- [🏗️ Arquitectura](#️-arquitectura)
-- [🧪 Testing](#-testing)
-- [🤝 Contribuir](#-contribuir)
-- [📞 Soporte y Contacto](#-soporte-y-contacto)
-- [📄 Licencia](#-licencia)
+- [Comandos CLI](#comandos-cli)
+- [Configuración](#configuración)
+- [Formatos de salida](#formatos-de-salida)
+- [Perfiles de umbrales](#perfiles-de-umbrales)
+- [Arquitectura](#arquitectura)
+- [Testing](#testing)
+- [Contribuir](#contribuir)
+- [Contacto](#contacto)
+- [Licencia](#licencia)
 
 ---
 
-## 🔍 ¿Qué es PyPex?
+## Qué es PyPex
 
-**PyPex** es una herramienta profesional de análisis estático de código diseñada para evaluar **métricas integrales de calidad de software** en proyectos Python. Desarrollada como proyecto de **Trabajo de Fin de Grado (TFG)**, combina métricas tradicionales de ingeniería de software con análisis específicos para Python.
+PyPex es un analizador estático de código Python que calcula 16 métricas de complejidad, tamaño, acoplamiento,
+cohesión y diseño sobre el AST de [astroid](https://github.com/pylint-dev/astroid), y las presenta en consola,
+JSON o un informe HTML autocontenido. Nació como Trabajo de Fin de Grado (TFG) y se usa como herramienta de
+línea de comandos o como librería.
 
-### 🎯 Objetivo Principal
+Casos de uso:
 
-Proporcionar a desarrolladores, equipos de desarrollo y auditores de código una herramienta completa para:
-
-- **Medir** métricas de calidad de código de forma objetiva y comprehensiva
-- **Evaluar** complejidad, cohesión, acoplamiento y mantenibilidad del software
-- **Identificar** puntos problemáticos que requieren refactoring
-- **Generar** reportes profesionales para stakeholders
-- **Monitorear** la evolución de la calidad del código
-
----
-
-## 📊 Características Principales
-
-### 🔢 **16 Métricas de Calidad Integral**
-- **Complejidad**: Ciclomática, cognitiva, esencial, anidamiento
-- **Cohesión y Acoplamiento**: LCOM4, Fan-In/Fan-Out, CBO
-- **Calidad de Diseño**: Métricas de Halstead, complejidad de diseño
-- **Tamaño y Documentación**: LOC, SLOC, ratio documentación/código
-- **Específicas Python**: Comprehensions, generadores, manejo excepciones
-- **Métricas de Proyecto**: LOC, Halstead, Fan-Out e indicadores de acoplamiento agregados
-
-### 📊 **Análisis Multi-Nivel**
-- **Función**: Análisis detallado de métodos y funciones
-- **Clase**: Métricas de cohesión y diseño orientado a objetos
-- **Módulo**: Análisis de archivos individuales y documentación
-- **Proyecto**: Métricas agregadas y panorama arquitectónico general
-
-### 🎨 **Múltiples Formatos de Salida**
-- **HTML**: Reportes web interactivos con gráficos y navegación
-- **JSON**: Datos estructurados para integración con CI/CD
-- **Consola**: Salida rica con colores, tablas e iconos
-
-### ⚙️ **Configuración Flexible**
-- **Archivos de configuración** YAML o JSON
-- **Perfiles de umbrales** (strict/normal/permissive)
-- **Filtros avanzados** para archivos y directorios
-- **Métricas selectivas** - incluir/excluir específicas
-
-### 🎯 **Fácil Integración**
-- **CLI simple** con comandos intuitivos
-- **Configuración por argumentos** o archivos
-- **Logging detallado** para debugging
-- **API programática** para integraciones custom ([ejemplos](examples/README.md))
+- Localizar funciones, clases y módulos candidatos a refactorización.
+- Comparar la complejidad de un proyecto frente a umbrales configurables.
+- Generar datos estructurados (JSON) para integrarlos en CI u otras herramientas.
 
 ---
 
-## 🚀 Instalación
+## Características
 
-### Requisitos Previos
+- **16 métricas** agrupadas en complejidad estructural, específicas de Python, tamaño, acoplamiento y cohesión, y diseño. Cada una documenta qué cuenta y en qué difiere de otras herramientas (ver [Metodología](#metodología-de-las-métricas)).
+- **Cuatro niveles de análisis**: función/método, clase, módulo y proyecto. No todas las métricas se calculan en todos los niveles; la tabla de [métricas](#métricas-disponibles) lo indica.
+- **Tres formatos de salida**: consola (Rich, cuatro niveles de verbosidad), JSON e informe HTML autocontenido.
+- **Umbrales configurables** por métrica (`low`/`medium`/`high`) y tres perfiles (`strict`, `normal`, `permissive`).
+- **Configuración por archivo** YAML o JSON y por opciones de línea de comandos (estas últimas tienen precedencia).
+- **Filtros**: patrones glob de exclusión, selección y exclusión de métricas, y límite de tamaño de archivo.
+- **API de Python** para integrarlo como librería (ver [`examples/`](examples/README.md)).
 
-- **Python 3.12+**
-- **[uv](https://docs.astral.sh/uv/)** (gestor de dependencias y entornos)
+---
 
-### Instalación desde Código Fuente
+## Instalación
+
+Requiere **Python 3.12 o superior** y [uv](https://docs.astral.sh/uv/).
 
 ```bash
-# Clonar el repositorio
 git clone https://github.com/APenalba/TFG.git
 cd TFG
 
-# Crear el entorno e instalar dependencias
+# Crea el entorno e instala las dependencias (incluido el grupo de desarrollo)
 uv sync
 
-# Verificar instalación
+# Verifica la instalación
 uv run pypex --help
 ```
 
-### Instalación en Modo Desarrollo
+También se puede invocar como módulo: `uv run python -m pypex --help`.
+
+Para desarrollo, instala además los hooks de pre-commit:
 
 ```bash
-# uv sync instala también el grupo de desarrollo (pytest, ruff, mypy...)
-uv sync
-
-# Instalar pre-commit hooks
 uv run pre-commit install
-
-# Ejecutar tests
-uv run pytest
-```
-
-### Uso con Python directo
-
-```bash
-# Si no se puede usar como comando
-uv run python -m pypex --help
 ```
 
 ---
 
-## 🎯 Uso Rápido
+## Uso rápido
 
 Los ejemplos usan `pypex` directamente. Con `uv`, antepón `uv run` o activa el entorno virtual del proyecto.
 
-### Análisis Básico
-
 ```bash
-# Análisis completo del directorio actual
-pypex analyze .
-
-# Análisis de un archivo específico
+# Analizar un directorio (salida de consola) o un archivo
+pypex analyze ./src
 pypex analyze mi_script.py
 
-# Análisis de un proyecto con salida detallada
-pypex analyze --verbosity verbose ./mi_proyecto
-```
+# Más o menos detalle en consola: quiet, normal, verbose, debug
+pypex analyze --verbosity verbose ./src
 
-### Reportes Avanzados
-
-```bash
-# Generar reporte HTML interactivo
+# Informe HTML y datos JSON
 pypex analyze --format html --output reporte.html ./src
+pypex analyze --format json --output datos.json ./src
 
-# Exportar datos a JSON
-pypex analyze --format json --output datos.json ./proyecto
-
-# Análisis con métricas específicas
+# Solo algunas métricas
 pypex analyze -m cyclomatic_complexity -m cognitive_complexity ./src
-```
 
-### Configuración Avanzada
-
-```bash
-# Usar archivo de configuración
-pypex analyze --config pypex.yaml ./proyecto
-
-# Análisis estricto para código de alta calidad
+# Configuración desde archivo, perfil estricto y exclusiones
+pypex analyze --config pypex-config.example.yaml ./src
 pypex analyze --thresholds-profile strict ./src
+pypex analyze --ignore "**/tests/**" --ignore "**/migrations/**" ./src
 
-# Excluir archivos de test y configuración
-pypex analyze --ignore "test_*.py" --ignore "setup.py" ./proyecto
+# Mostrar las métricas y sus umbrales vigentes
+pypex thresholds
 ```
 
-### Ver Configuración
+Salida de `pypex analyze --verbosity quiet pypex` sobre este repositorio:
 
-```bash
-# Mostrar todas las métricas y umbrales configurados
-pypex thresholds
+```text
+✅ pypex: 58/58 files, 18225 LOC, Quality: 65.7/100
 ```
 
 ---
 
-## 📈 Métricas Disponibles
+## Métricas disponibles
 
-PyPex implementa **16 métricas** organizadas en **5 categorías**:
+PyPex implementa **16 métricas** en cinco categorías. En las tablas, «estadísticas en clase» indica que en una clase se informan la media, el máximo, el mínimo y el número de métodos, no un valor agregado.
 
-### 🔄 **Complejidad Estructural**
+### Complejidad estructural
 
 | Métrica (`nombre`) | Qué mide | Niveles |
 |--------------------|----------|---------|
@@ -197,7 +135,7 @@ PyPex implementa **16 métricas** organizadas en **5 categorías**:
 | Complejidad Esencial (`essential_complexity`) | 1 + salidas no estructuradas (`break`, `continue`, `raise`, `yield`, `return` anticipado) | Función (estadísticas en clase) |
 | Complejidad Lógica (`logical_complexity`) | 1 + operadores `and`/`or` | Función (estadísticas en clase) |
 
-### 🐍 **Específicas de Python**
+### Específicas de Python
 
 | Métrica (`nombre`) | Qué mide | Niveles |
 |--------------------|----------|---------|
@@ -206,14 +144,14 @@ PyPex implementa **16 métricas** organizadas en **5 categorías**:
 | Manejo de Excepciones (`exception_handling_complexity`) | Bloques `try` + cláusulas `except` / `except*` | Función (estadísticas en clase) |
 | Complejidad de Generadores (`generator_complexity`) | Nº de `yield` / `yield from` | Función (estadísticas en clase) |
 
-### 📏 **Métricas de Tamaño**
+### Tamaño
 
 | Métrica (`nombre`) | Qué mide | Niveles |
 |--------------------|----------|---------|
 | Líneas de Código (`lines_of_code`) | SLOC: líneas que no están en blanco, no son solo comentario y no son docstring | Función, clase, módulo, proyecto |
 | Conteo de Parámetros (`parameter_count`) | Nº de parámetros (incluye `*args`, `**kwargs`; excluye `self`/`cls` en métodos, salvo `@staticmethod`) | Función y método; media por método en clase; no aplica a módulo ni proyecto |
 
-### 🔗 **Acoplamiento y Cohesión**
+### Acoplamiento y cohesión
 
 | Métrica (`nombre`) | Qué mide | Niveles |
 |--------------------|----------|---------|
@@ -221,14 +159,14 @@ PyPex implementa **16 métricas** organizadas en **5 categorías**:
 | LCOM4 (`lcom4`) | Componentes conexos del grafo de métodos (sin `@staticmethod`) | Clase |
 | Acoplamiento Avanzado (`advanced_coupling`) | CBO, RFC, MPC (clase, sin contar llamadas a la propia clase); Ce, Ca, inestabilidad, abstracción, distancia a la secuencia principal (módulo y proyecto) | Clase, módulo, proyecto |
 
-### 🏗️ **Calidad de Diseño**
+### Diseño
 
 | Métrica (`nombre`) | Qué mide | Niveles |
 |--------------------|----------|---------|
 | Complejidad de Diseño (`design_complexity`) | iv(G) de McCabe: 1 + decisiones que contienen o gobiernan una llamada (1 ≤ iv(G) ≤ v(G)) | Función (estadísticas en clase) |
 | Halstead (`halstead`) | η1, η2, N1, N2, vocabulario, longitud, volumen, dificultad, esfuerzo, tiempo, bugs | Función, clase, módulo, proyecto |
 
-Detalles de cálculo en [Metodología de las métricas](#metodología-de-las-métricas).
+El cálculo exacto de cada una se detalla en [Metodología de las métricas](#metodología-de-las-métricas).
 
 ## Metodología de las métricas
 
@@ -409,246 +347,158 @@ distinta.
 - Las funciones anidadas no se reportan como entidades ni suman a la función contenedora, así que su
   complejidad no aparece en ningún resultado.
 
----
-
-## 🖥️ Comandos CLI
-
-PyPex proporciona **2 comandos principales** con múltiples opciones:
-
-### `pypex analyze` - Análisis de Código
-
-**Sintaxis**: `pypex analyze [OPCIONES] RUTA`
-
-#### Opciones Principales
-
-| Opción | Descripción | Ejemplo |
-|--------|-------------|---------|
-| `--output`, `-o` | Archivo de salida del reporte | `-o reporte.html` |
-| `--format`, `-f` | Formato de salida (html/json/console) | `-f html` |
-| `--config`, `-c` | Archivo de configuración | `-c pypex.yaml` |
-| `--verbosity` | Nivel de detalle (quiet/normal/verbose/debug) | `--verbosity verbose` |
-
-#### Selección de Métricas
-
-| Opción | Descripción | Ejemplo |
-|--------|-------------|---------|
-| `--metrics`, `-m` | Métricas específicas a calcular | `-m cyclomatic_complexity` |
-| `--exclude-metrics`, `-x` | Métricas a excluir | `-x lcom4 -x design_complexity` |
-
-#### Filtros y Configuración
-
-| Opción | Descripción | Ejemplo |
-|--------|-------------|---------|
-| `--ignore`, `-i` | Patrones glob para ignorar | `-i "test_*.py" -i "__pycache__"` |
-| `--max-file-size`, `-s` | Tamaño máximo de archivo (bytes) | `-s 2097152` |
-| `--thresholds-profile`, `-t` | Perfil de umbrales | `-t strict` |
-
-#### Ejemplos de Uso
-
-```bash
-# Análisis básico con salida normal
-pypex analyze ./proyecto
-
-# Reporte HTML completo con métricas específicas
-pypex analyze \
-  --format html \
-  --output reporte_completo.html \
-  --metrics cyclomatic_complexity \
-  --metrics cognitive_complexity \
-  --metrics nesting_depth \
-  --verbosity verbose \
-  ./src
-
-# Análisis estricto excluyendo tests
-pypex analyze \
-  --thresholds-profile strict \
-  --ignore "test_*.py" \
-  --ignore "*_test.py" \
-  --format json \
-  --output calidad_codigo.json \
-  ./mi_proyecto
-
-# Análisis de proyecto grande con configuración
-pypex analyze \
-  --config pypex.yaml \
-  --max-file-size 5242880 \
-  --verbosity debug \
-  ./proyecto_grande
-```
-
-### `pypex thresholds` - Ver Configuración
-
-**Sintaxis**: `pypex thresholds`
-
-Muestra una tabla detallada con:
-- **Todas las métricas** disponibles numeradas
-- **Umbrales configurados** (Bajo/Medio/Alto)
-- **Descripciones** completas de cada métrica
-- **Perfil activo** y consejos de uso
-
-```bash
-# Ver todos los umbrales configurados
-pypex thresholds
-```
-
-### Opciones Globales
-
-| Opción | Descripción | Aplicación |
-|--------|-------------|------------|
-| `-v`, `--verbose` | Activar modo verboso | Todos los comandos |
-| `--version` | Mostrar la versión | Comando principal |
-| `--log-file` | Archivo para logs detallados | Debugging |
-| `--help` | Mostrar ayuda | Cada comando |
 
 ---
 
-## ⚙️ Configuración
+## Comandos CLI
 
-PyPex admite configuración a través de **archivos YAML/JSON** y **argumentos CLI**, con precedencia para los argumentos de línea de comandos.
-
-### Archivo de Configuración de Ejemplo
-
-```yaml
-# pypex.yaml - Configuración completa de ejemplo
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# 🔧 CONFIGURACIÓN GENERAL
-# ═══════════════════════════════════════════════════════════════════════════════
-
-# Tamaño máximo de archivo a procesar (en bytes)
-max_file_size: 1048576  # 1MB
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# 📊 CONFIGURACIÓN DE MÉTRICAS
-# ═══════════════════════════════════════════════════════════════════════════════
-
-# Métricas específicas a calcular (omitir para usar todas)
-metrics:
-  - "cyclomatic_complexity"
-  - "cognitive_complexity"
-  - "nesting_depth"
-  - "lines_of_code"
-  - "parameter_count"
-  - "fan_in_out"
-
-# Métricas a excluir del análisis
-exclude_metrics:
-  - "lcom4"  # Solo para clases
-  - "halstead"  # Métricas muy técnicas
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# 🗂️ FILTROS DE ARCHIVOS
-# ═══════════════════════════════════════════════════════════════════════════════
-
-ignore_patterns:
-  # Directorios comunes
-  - "__pycache__"
-  - ".git"
-  - ".pytest_cache"
-  - ".mypy_cache"
-  - "venv"
-  - "env"
-
-  # Archivos de prueba
-  - "test_*.py"
-  - "*_test.py"
-  - "tests.py"
-
-  # Configuración
-  - "setup.py"
-  - "conftest.py"
-
-  # Temporales
-  - "*.tmp"
-  - "*.bak"
-  - "*.pyc"
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# 📝 CONFIGURACIÓN DE LOGGING
-# ═══════════════════════════════════════════════════════════════════════════════
-
-verbose: false
-log_file: null
-```
-
-### Umbrales personalizados
-
-Se pueden definir los tres niveles para una métrica en la configuración:
-
-```yaml
-thresholds:
-  cyclomatic_complexity:
-    low: 5
-    medium: 10
-    high: 20
-```
-
-### Usar Configuración
-
-```bash
-# Usar archivo de configuración
-pypex analyze --config pypex.yaml ./proyecto
-
-# Sobrescribir configuración desde CLI
-pypex analyze --config pypex.yaml -m cyclomatic_complexity ./src
-```
-
----
-
-## 📊 Formatos de Salida
-
-PyPex admite **3 formatos principales** de salida, cada uno optimizado para casos de uso específicos:
-
-### 🖥️ **Consola (console)** - *Por defecto*
-
-Salida rica en la terminal con **4 niveles de verbosidad**:
-
-#### `--verbosity quiet`
+### `pypex analyze`
 
 ```text
-✅ pypex: 56/56 files, 20375 LOC, Quality: 53.7/100
+pypex analyze [OPCIONES] RUTA
 ```
 
-#### `--verbosity normal` *(por defecto)*
+`RUTA` es un archivo o un directorio.
 
-Muestra el resumen del análisis, las métricas agregadas y los puntos de mayor complejidad.
+| Opción | Descripción |
+|--------|-------------|
+| `-o`, `--output ARCHIVO` | Archivo de salida del reporte. Obligatorio con `html` y `json`; con `console` escribe el reporte (sin colores) en el archivo en lugar de imprimirlo |
+| `-f`, `--format` | `console` (por defecto), `html` o `json` |
+| `-c`, `--config ARCHIVO` | Archivo de configuración YAML o JSON |
+| `--verbosity` | `quiet`, `normal` (por defecto), `verbose` o `debug`. Solo aplica al formato `console` |
+| `-m`, `--metrics MÉTRICA` | Métricas a calcular (repetible). Por defecto, todas |
+| `-x`, `--exclude-metrics MÉTRICA` | Métricas a excluir (repetible) |
+| `-i`, `--ignore PATRÓN` | Patrón glob a ignorar (repetible). Sustituye a los patrones por defecto |
+| `-s`, `--max-file-size BYTES` | Tamaño máximo de archivo (por defecto, 1 MiB) |
+| `-t`, `--thresholds-profile` | `strict`, `normal` (por defecto) o `permissive` |
 
-#### `--verbosity verbose`
+Las opciones explícitas tienen precedencia sobre el archivo de configuración, y este sobre los valores por defecto.
 
-Añade detalles por archivo y entidad, además de recomendaciones.
+Niveles de `--verbosity`:
 
-#### `--verbosity debug`
+- `quiet`: una línea de resumen.
+- `normal`: resumen, métricas agregadas y puntos de mayor complejidad.
+- `verbose`: añade detalle por archivo y entidad, y recomendaciones.
+- `debug`: añade configuración, procesamiento, tiempos y errores.
 
-Incluye información de configuración, procesamiento, tiempos y errores para depuración.
-
-### 🌐 **HTML (html)** - *Reportes Interactivos*
-
-Genera reportes web profesionales con:
-
-- **Dashboard principal** con resumen ejecutivo
-- **Navegación por módulos** y funciones
-- **Gráficos interactivos** (histogramas, heatmaps)
-- **Tablas ordenables** y filtros
-- **Detalles drill-down** por métrica
-- **Recomendaciones** contextuales
-- **Exportación** de datos
+Ejemplos:
 
 ```bash
-pypex analyze --format html --output reporte_completo.html ./proyecto
+# Informe HTML con métricas concretas
+pypex analyze --format html --output reporte.html \
+  -m cyclomatic_complexity -m cognitive_complexity -m nesting_depth ./src
+
+# JSON con perfil estricto, excluyendo tests
+pypex analyze --thresholds-profile strict \
+  --ignore "**/tests/**" --format json --output calidad.json ./proyecto
 ```
 
-**Características del reporte HTML:**
-- 📊 **Dashboard**: Resumen ejecutivo con KPIs
-- 🗂️ **Navegación**: Árbol de archivos interactivo
-- 📈 **Gráficos**: Distribuciones y tendencias
-- 🔍 **Detalles**: Análisis función por función
-- 💡 **Recomendaciones**: Sugerencias de mejora
-- 🎨 **Responsive**: Funciona en móviles y desktop
+### `pypex thresholds`
 
-### 📄 **JSON (json)** - *Integración y Análisis*
+Muestra una tabla con las 16 métricas, sus umbrales vigentes (`low`/`medium`/`high`), su descripción y el perfil activo.
 
-Datos estructurados para integración con herramientas externas. Este extracto real se generó al analizar
-`pypex/metrics/thresholds.py`; se muestran las claves de primer nivel y una entidad completa:
+### Opciones globales
+
+Se indican antes del subcomando (`pypex -v analyze ...`).
+
+| Opción | Descripción |
+|--------|-------------|
+| `-v`, `--verbose` | Registro detallado (nivel DEBUG) |
+| `--log-file ARCHIVO` | Escribe el registro en un archivo |
+| `--version` | Muestra la versión |
+| `--help` | Muestra la ayuda |
+
+---
+
+## Configuración
+
+[`pypex-config.example.yaml`](pypex-config.example.yaml) contiene todas las opciones reconocidas con sus valores por defecto y se puede usar tal cual:
+
+```bash
+pypex analyze --config pypex-config.example.yaml ./src
+```
+
+Resumen de su contenido (el archivo completo incluye además los umbrales de las 16 métricas):
+
+```yaml
+# Formato: console, html, json (equivale a --format)
+output_format: "console"
+
+# Detalle en consola: quiet, normal, verbose, debug (equivale a --verbosity)
+verbosity: "normal"
+
+# Tamaño máximo de archivo en bytes (equivale a --max-file-size)
+max_file_size: 1048576
+
+# strict, normal, permissive (equivale a --thresholds-profile)
+thresholds_profile: "normal"
+
+# Sin `metrics` se calculan las 16 métricas
+# metrics:
+#   - "cyclomatic_complexity"
+#   - "cognitive_complexity"
+# exclude_metrics:
+#   - "halstead"
+
+# Patrones glob a ignorar (sustituyen a los patrones por defecto)
+ignore_patterns:
+  - "**/__pycache__/**"
+  - "**/.git/**"
+  - "**/.venv/**"
+  - "**/venv/**"
+  - "**/.tox/**"
+  - "**/.mypy_cache/**"
+  - "**/.pytest_cache/**"
+  - "**/node_modules/**"
+  - "**/.ipynb_checkpoints/**"
+
+logging:
+  console_level: "INFO"
+  file_level: "INFO"
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+  date_format: "%Y-%m-%d %H:%M:%S"
+
+# Umbrales por métrica; si se omite una, usa su umbral por defecto
+thresholds:
+  cyclomatic_complexity: {low: 10, medium: 20, high: 50}
+  # ... resto de métricas en pypex-config.example.yaml
+```
+
+Con la opción `--metrics`/`--exclude-metrics` en la CLI se sustituye lo definido en `metrics`/`exclude_metrics` del archivo.
+
+---
+
+## Formatos de salida
+
+### Consola (`console`, por defecto)
+
+Salida con tablas y colores (Rich) y cuatro niveles de verbosidad (ver [`pypex analyze`](#pypex-analyze)). Con `--verbosity quiet`:
+
+```text
+✅ pypex: 58/58 files, 18225 LOC, Quality: 65.7/100
+```
+
+### HTML (`html`)
+
+```bash
+pypex analyze --format html --output reporte.html ./proyecto
+```
+
+Genera un único archivo `.html` autocontenido (estilos, scripts e iconos incrustados; no carga recursos externos). Contenido:
+
+- **Barra lateral** con tres paneles: explorador con el árbol jerárquico de paquetes y módulos y búsqueda en tiempo real; navegación entre las secciones del análisis; y documentación de métricas.
+- **Resumen del proyecto** con indicadores clave: archivos totales, exitosos y fallidos, líneas de código, tasa de éxito, entidades y errores críticos.
+- **Calidad básica y avanzada**: puntuación y recomendaciones según el perfil de umbrales (ver [Perfiles](#perfiles-de-umbrales)), con una ayuda contextual en cada bloque.
+- **Rendimiento del análisis** y **métricas de proyecto**.
+- **Detalle por módulo, clase y función** con el valor de cada métrica.
+- **Documentación integrada de las 16 métricas**, con umbrales y ejemplos.
+- **Atajos de teclado**: `Ctrl/Cmd+F` busca módulos, `Ctrl/Cmd+B` muestra u oculta la barra lateral, `Ctrl/Cmd+1/2/3` cambia de panel, `Alt+A` abre el análisis, `Ctrl/Cmd+M` abre la documentación de métricas, `?` muestra la ayuda y `Esc` cierra los diálogos.
+
+El [reporte del propio PyPex](https://apenalba.github.io/TFG) se genera con este formato mediante el workflow `.github/workflows/pages.yml`.
+
+### JSON (`json`)
+
+Datos estructurados para procesarlos con otras herramientas. El siguiente extracto es real (de `pypex analyze --format json pypex/metrics/thresholds.py`): muestra las claves de primer nivel y una función completa.
 
 ```json
 {
@@ -669,37 +519,37 @@ Datos estructurados para integración con herramientas externas. Este extracto r
             "entity_name": "get_threshold_config",
             "entity_type": "function",
             "metrics": {
-              "nesting_depth": 1.0,
-              "comprehension_complexity": 0.0,
-              "design_complexity": 1.0,
-              "exception_handling_complexity": 0.0,
-              "fan_in_out": 1,
-              "essential_complexity": 1.0,
+              "cognitive_complexity": 1.0,
               "nested_comprehension_depth": 0.0,
               "logical_complexity": 1.0,
+              "design_complexity": 2.0,
               "cyclomatic_complexity": 2.0,
-              "halstead": {
-                "eta1": 3.0,
-                "eta2": 3.0,
-                "N1": 3.0,
-                "N2": 5.0,
-                "vocabulary": 6,
-                "length": 8,
-                "volume": 20.67970000576925,
-                "difficulty": 2.5,
-                "effort": 51.69925001442312,
-                "time": 2.87218055635684,
-                "bugs": 0.006893233335256416
-              },
-              "cognitive_complexity": 2.0,
-              "generator_complexity": 0.0,
+              "exception_handling_complexity": 0.0,
+              "lines_of_code": 5.0,
               "parameter_count": 0.0,
-              "lines_of_code": 5.0
+              "generator_complexity": 0.0,
+              "halstead": {
+                "eta1": 5.0,
+                "eta2": 3.0,
+                "N1": 5.0,
+                "N2": 5.0,
+                "vocabulary": 8,
+                "length": 10,
+                "volume": 30.0,
+                "difficulty": 4.166666666666667,
+                "effort": 125.00000000000001,
+                "time": 6.9444444444444455,
+                "bugs": 0.01
+              },
+              "comprehension_complexity": 0.0,
+              "fan_in_out": 1.0,
+              "essential_complexity": 1.0,
+              "nesting_depth": 1.0
             },
             "metadata": {},
             "errors": []
           },
-          "source_info": {"line_start": 248, "line_end": 257}
+          "source_info": {"line_start": 303, "line_end": 312}
         }
       ]
     }
@@ -710,18 +560,13 @@ Datos estructurados para integración con herramientas externas. Este extracto r
 }
 ```
 
-**Casos de uso del formato JSON:**
-- **CI/CD**: Integración con pipelines
-- **Análisis histórico**: Seguimiento de evolución
-- **Dashboards**: Herramientas de monitoring
-- **Investigación**: Análisis estadístico
+Desde Python, `JSONReporter` ofrece además los niveles `summary`, `detailed` y `full` y la salida solo de métricas ([ejemplos](examples/README.md)).
 
 ---
 
-## 🎚️ Perfiles de Umbrales
+## Perfiles de umbrales
 
-Cada métrica define tres umbrales (`low`, `medium`, `high`) que clasifican un valor en cuatro niveles:
-**Baja** (< low), **Media** (< medium), **Alta** (< high) y **Muy Alta** (≥ high).
+Cada métrica define tres umbrales (`low`, `medium`, `high`) que clasifican un valor en cuatro niveles: **Baja** (< low), **Media** (< medium), **Alta** (< high) y **Muy Alta** (≥ high).
 
 Umbrales por defecto (`pypex thresholds`):
 
@@ -744,166 +589,136 @@ Umbrales por defecto (`pypex thresholds`):
 | nesting_depth | 3 | 6 | 9 |
 | parameter_count | 3 | 5 | 7 |
 
-Los umbrales se pueden personalizar en el archivo de configuración indicando los tres valores en `thresholds:`.
+### Umbrales personalizados
+
+Se definen en la sección `thresholds:` del archivo de configuración con los tres valores (`low <= medium <= high`). Una métrica sin entrada usa su umbral por defecto.
+
+```yaml
+thresholds:
+  cyclomatic_complexity:
+    low: 5
+    medium: 10
+    high: 20
+```
 
 ### Perfil (`--thresholds-profile`)
 
-El perfil no modifica los valores de las métricas ni los umbrales. Decide qué informes de calidad
-(`quality_reports` en JSON) se generan y con qué umbral se considera problemática una entidad:
+El perfil actúa en dos puntos:
 
-| Perfil | Informe básico | Informe avanzado |
-|---|---|---|
-| `normal` (por defecto) | sí, umbral `medium` | sí, umbral `high` |
-| `strict` | no | sí, umbral `high` |
-| `permissive` | sí, umbral `low` | no |
+1. **Qué informes de calidad se generan** (`quality_reports` en JSON; bloques de calidad en HTML) y con qué nivel de umbral se considera problemática una entidad:
 
-El perfil se indica en la línea de comandos (`--thresholds-profile`).
+   | Perfil | Informe básico | Informe avanzado |
+   |---|---|---|
+   | `normal` (por defecto) | sí, umbral `medium` | sí, umbral `high` |
+   | `strict` | no | sí, umbral `high` |
+   | `permissive` | sí, umbral `low` | no |
+
+2. **Escala de los umbrales por defecto**: `ThresholdConfig` multiplica los umbrales por defecto de cada métrica por `0.7` (`strict`), `1.0` (`normal`) o `1.5` (`permissive`). Por ejemplo, con `strict` el umbral `high` de `cyclomatic_complexity` pasa de 50 a 35. Los umbrales personalizados definidos en `thresholds:` **no** se escalan.
+
+El perfil se indica con `--thresholds-profile` o con `thresholds_profile` en el archivo de configuración.
 
 ---
 
-## 🏗️ Arquitectura
+## Arquitectura
 
-PyPex sigue una **arquitectura modular** diseñada para extensibilidad y mantenimiento:
-
-### Componentes Principales
-
-```
+```text
 pypex/
-├── core/                    # 🏗️ Núcleo del sistema
+├── core/                    # Orquestación del análisis
 │   ├── analyzer.py          # Coordinador principal
 │   ├── project.py           # Modelo de proyecto
-│   ├── file_processor.py    # Procesamiento de archivos
-│   ├── results.py           # Gestión de resultados
-│   ├── results_processor.py # Procesamiento de resultados
+│   ├── file_processor.py    # Descubrimiento y lectura de archivos
+│   ├── results.py           # Modelos de resultados
+│   ├── results_processor.py # Calidad, hot spots y recomendaciones
 │   └── interfaces.py        # Interfaces y contratos
 │
-├── parser/                  # 🔍 Análisis de código
-│   ├── ast_parser.py        # Parser de AST
-│   ├── astroid_visitor.py   # Visitante de nodos
-│   ├── code_entities.py     # Entidades de código
-│   └── node_visitor.py      # Patrón visitor
+├── parser/                  # AST y entidades de código
+│   ├── ast_parser.py
+│   ├── astroid_visitor.py
+│   ├── code_entities.py
+│   └── node_visitor.py
 │
-├── metrics/                 # 📊 Sistema de métricas
+├── metrics/                 # Sistema de métricas
 │   ├── base.py              # Interfaz base
 │   ├── registry.py          # Registro de métricas
 │   ├── engine.py            # Motor de cálculo
-│   ├── thresholds.py        # Configuración de umbrales
-│   │
-│   ├── complexity/          # Métricas de complejidad
-│   ├── coupling/            # Métricas de acoplamiento
-│   ├── cohesion/            # Métricas de cohesión
-│   ├── design/              # Métricas de diseño
-│   └── size/                # Métricas de tamaño
+│   ├── thresholds.py        # Umbrales y perfiles
+│   ├── complexity/          # Complejidad estructural y específicas de Python, Halstead
+│   ├── coupling/            # fan_in_out, advanced_coupling
+│   ├── cohesion/            # lcom4
+│   ├── design/              # design_complexity
+│   └── size/                # lines_of_code, parameter_count
 │
-├── reporters/               # 📄 Sistema de reportes
+├── reporters/
 │   ├── console_reporter.py  # Salida en consola
 │   ├── json_reporter.py     # Exportación JSON
-│   └── html/                # Reporte HTML
+│   └── html/                # Informe HTML
+│       ├── html_reporter.py, html_renderer.py, html_formatter.py
+│       ├── package_organizer.py       # Árbol jerárquico de paquetes
+│       ├── metrics_documentation.py   # Documentación de métricas
+│       ├── static_assets.py, svg_icons.py
+│       └── static/                    # styles.css y scripts.js incrustados en el informe
 │
-├── assets/                  # Recursos estáticos
-├── services/                # 🔧 Servicios transversales
-│   ├── config_service.py    # Gestión de configuración
-│   └── logging_service.py   # Sistema de logging
+├── assets/                  # Iconos SVG del explorador
+├── services/
+│   ├── config_service.py    # Configuración (singleton)
+│   └── logging_service.py   # Logging
 │
-├── __main__.py              # Entrada para python -m pypex
-└── cli.py                   # 🖥️ Interfaz de línea de comandos
+├── __main__.py              # python -m pypex
+└── cli.py                   # Interfaz de línea de comandos
 ```
 
-### Flujo de Ejecución
+Flujo de ejecución: la CLI procesa argumentos y configuración; `Analyzer` coordina el análisis; `FileProcessor` localiza y lee los archivos; el parser genera el AST y las entidades; el motor calcula las métricas registradas sobre cada entidad; y un reporter genera la salida.
 
-1. **CLI** → Procesa argumentos y configuración
-2. **Analyzer** → Coordina el análisis completo
-3. **FileProcessor** → Procesa archivos individuales
-4. **Parser** → Genera AST de código Python
-5. **Metrics** → Calcula métricas sobre entidades
-6. **Reporter** → Genera salida en formato deseado
-
-### Patrones de Diseño
-
-- **Singleton**: `MetricsRegistry`, `ThresholdConfig` y `ConfigService`
+Los componentes `MetricsRegistry`, `ThresholdConfig` y `ConfigService` son singletons.
 
 ---
 
-## 🧪 Testing
+## Testing
 
-PyPex incluye una **suite completa de tests** para garantizar calidad y robustez:
-
-La CI (`.github/workflows/ci.yml`) ejecuta lint (`ruff check` y `ruff format --check`), tests en Python 3.12, 3.13 y 3.14, y mypy (obligatorio). `pyproject.toml` configura `--cov=pypex --cov-report=term-missing` por defecto.
-
-### Estructura de Tests
-
+```bash
+uv run pytest                          # toda la suite, con cobertura (--cov=pypex)
+uv run pytest tests/unit/metrics/      # un subconjunto
+uv run pytest -m golden                # solo los tests de referencia
 ```
+
+`pyproject.toml` activa la cobertura por defecto y convierte las advertencias en errores (`filterwarnings = ["error"]`). La cobertura de líneas actual es del 89 %.
+
+```text
 tests/
-├── conftest.py             # Restaura el MetricsRegistry global
-└── unit/
-    ├── core/
-    ├── metrics/<categoría>/
-    ├── parser/
-    ├── reporters/
-    └── services/
+├── conftest.py     # Restaura el MetricsRegistry global entre tests
+├── unit/           # Tests unitarios: core, metrics, parser, reporters, services, CLI
+└── golden/         # Tests de referencia sobre un corpus fijo
+    ├── corpus/     #   Código Python de entrada
+    ├── expected/   #   Snapshots de métricas esperadas
+    └── README.md   #   Cómo regenerarlos y diferencias conocidas con radon
 ```
 
-### Ejecutar Tests
+Los tests `golden` fijan los resultados del pipeline completo y comparan la complejidad ciclomática con [radon](https://radon.readthedocs.io/); ver [`tests/golden/README.md`](tests/golden/README.md).
+
+### Calidad del código
 
 ```bash
-# Ejecutar todos los tests
-uv run pytest
-
-# Tests con cobertura
-uv run pytest --cov-report=html
-
-# Tests específicos
-uv run pytest tests/unit/metrics/complexity/
-
-# Tests verbose
-uv run pytest -v
-
-# Tests con output detallado
-uv run pytest -s
-```
-
-### Herramientas de Calidad
-
-```bash
-# Linting (incluye orden de imports)
-uv run ruff check .
-
-# Formateo
-uv run ruff format .
-
-# Type checking con mypy
-uv run mypy pypex/
-
-# Ejecutar todas las validaciones
+uv run ruff check .          # lint (incluye orden de imports)
+uv run ruff format --check . # formato
+uv run mypy pypex            # tipos
 uv run pre-commit run --all-files
 ```
 
-### Métricas de Calidad del Código
-
-- **Linting y formateo**: Ruff
-- **Tipos**: mypy debe pasar (check obligatorio en CI y hook de pre-commit)
-- **Líneas de código**: ~36 500 líneas de Python (código + tests)
+La CI (`.github/workflows/ci.yml`) ejecuta lint, formato, mypy y la suite de tests en Python 3.12, 3.13 y 3.14.
 
 ---
 
-## 🤝 Contribuir
+## Contribuir
 
-¡Las contribuciones son bienvenidas! PyPex es un proyecto de **código abierto** desarrollado como TFG.
+1. Haz un fork del repositorio y crea una rama (`git checkout -b feature/nueva-metrica`).
+2. Desarrolla siguiendo las convenciones del proyecto: Ruff (formato y lint), docstrings estilo Google y tipos validados por mypy.
+3. Añade tests para el código nuevo.
+4. Ejecuta los tests y las validaciones de [Calidad del código](#calidad-del-código).
+5. Abre un Pull Request con una descripción clara del cambio. Si modifica snapshots `golden`, explica el motivo.
 
-### Cómo Contribuir
+### Añadir una métrica
 
-1. **Fork** el repositorio
-2. **Crear** una rama para tu feature (`git checkout -b feature/nueva-metrica`)
-3. **Desarrollar** siguiendo las convenciones del proyecto
-4. **Añadir tests** para tu código
-5. **Ejecutar** la suite de tests y validaciones
-6. **Commit** con mensajes descriptivos
-7. **Push** a tu rama (`git push origin feature/nueva-metrica`)
-8. **Crear** un Pull Request
-
-### Guías de Desarrollo
-
-#### Añadir Nueva Métrica
+Una métrica hereda de `BaseMetric`, calcula su valor por entidad, define sus umbrales por defecto y se registra en el `MetricsRegistry`:
 
 ```python
 from pypex.metrics.base import BaseMetric
@@ -925,77 +740,21 @@ class MiMetrica(BaseMetric):
 get_registry().register_metric(MiMetrica())
 ```
 
-#### Estructura de Commits
+### Ideas futuras
 
-```
-Add complexity metric ABC
-Fix LCOM4 cohesion calculation
-Update metric documentation
-Add tests for fan-in/fan-out
-Refactor the registry
-```
-
-#### Code Style
-
-- **Python**: PEP 8 + Ruff formatter
-- **Docstrings**: Google style
-- **Tipos**: mypy debe pasar (check obligatorio en CI y hook de pre-commit)
-- **Tests**: Para toda nueva funcionalidad
-- **Logging**: Para debugging y errores
-
-### Roadmap
-#### v1.0.0
-- [ ] Plugin system para métricas custom
-- [ ] Integración con IDEs (VS Code, PyCharm)
-- [ ] Cobertura de tests >85%
+- Sistema de plugins para métricas externas.
+- Integración con editores (VS Code, PyCharm).
 
 ---
 
-## 📞 Soporte y Contacto
+## Contacto
 
-### Desarrollador Principal
+**Alejandro Penalba Tarrida** · TFG, Universidad de Barcelona · [LinkedIn](https://www.linkedin.com/in/apentar/)
 
-**Alejandro Penalba Tarrida**
-- 🎓 TFG - Universidad de Barcelona
-- 💼 LinkedIn: [linkedin.com/in/apentar](https://www.linkedin.com/in/apentar/)
-
-### Reportar Bugs
-
-Al reportar bugs, incluye:
-- Versión de PyPex y Python
-- Comando ejecutado completo
-- Salida de error completa
-- Código de ejemplo (si aplica)
-- Sistema operativo
+Para informar de un error, abre una [issue](https://github.com/APenalba/TFG/issues) con la versión de PyPex y de Python, el comando completo, la salida de error y, si es posible, un fragmento de código que lo reproduzca.
 
 ---
 
-## 📄 Licencia
+## Licencia
 
-Este proyecto está licenciado bajo la **Licencia MIT** - ver el archivo [LICENSE](LICENSE) para detalles.
-
-```
-MIT License
-
-Copyright (c) 2025 Alejandro Penalba Tarrida
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-```
-
-<div align="center">
-
-[⬆️ Volver al inicio](#-pypex-analizador-integral-de-métricas-y-calidad-de-código-python)
-
-</div>
+Distribuido bajo la licencia MIT; ver [LICENSE](LICENSE).
