@@ -22,7 +22,7 @@
       "total_dependencies": 3.0
     },
     "fan_in_out": {
-      "avg_coupling": 0.818182,
+      "avg_coupling": 0.727273,
       "entity_count": 44,
       "highly_coupled_entities": 0,
       "max_coupling": 4,
