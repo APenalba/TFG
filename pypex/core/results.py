@@ -137,8 +137,13 @@ class FileAnalysisResult:
 
     @property
     def was_successful(self) -> bool:
-        """Indica si el análisis fue exitoso (sin errores críticos)."""
-        return not any(error.severity == ErrorSeverity.CRITICAL for error in self.errors)
+        """Indica si el análisis fue exitoso.
+
+        Un fallo de astroid con fallback correcto a AST (severidad ``WARNING``) sigue
+        siendo exitoso; un error de sintaxis o un fallo total del parseo
+        (``ERROR``/``CRITICAL``) no lo es.
+        """
+        return not any(error.severity >= ErrorSeverity.ERROR for error in self.errors)
 
     @property
     def has_detailed_metrics(self) -> bool:

@@ -5,6 +5,7 @@ import ast
 import astroid
 import pytest
 
+from pypex.core.interfaces import ParsingError
 from pypex.parser.ast_parser import ASTParser, resolve_module_name
 
 
@@ -75,8 +76,44 @@ class TestASTParser:
 
     def test_parse_file_invalid(self, ast_parser, invalid_python_file):
         """Prueba el parseo de un archivo Python con errores de sintaxis."""
-        with pytest.raises(SyntaxError):
+        with pytest.raises(ParsingError):
             ast_parser.parse_file(invalid_python_file)
+
+    def test_parse_with_astroid_invalid(self, ast_parser, invalid_python_file):
+        """Los errores de sintaxis con astroid también se reportan como ParsingError."""
+        with pytest.raises(ParsingError):
+            ast_parser.parse_with_astroid(invalid_python_file)
+
+    def test_parse_file_pep263_latin1(self, ast_parser, tmp_path):
+        """Se respeta la declaración de codificación PEP 263."""
+        file_path = tmp_path / "latin.py"
+        file_path.write_bytes("# -*- coding: latin-1 -*-\nname = 'ñandú'\n".encode("latin-1"))
+
+        tree = ast_parser.parse_file(file_path)
+        assign = tree.body[0]
+        assert isinstance(assign, ast.Assign)
+        assert isinstance(assign.value, ast.Constant)
+        assert assign.value.value == "ñandú"
+
+        astroid_tree = ast_parser.parse_with_astroid(file_path)
+        assert isinstance(astroid_tree, astroid.nodes.Module)
+
+    def test_parse_file_undecodable_raises_parsing_error(self, ast_parser, tmp_path):
+        """Bytes no UTF-8 sin cookie de codificación -> ParsingError, no UnicodeDecodeError."""
+        file_path = tmp_path / "bad_bytes.py"
+        file_path.write_bytes(b"x = '\xff\xfe'\n")
+
+        with pytest.raises(ParsingError):
+            ast_parser.parse_file(file_path)
+        with pytest.raises(ParsingError):
+            ast_parser.parse_with_astroid(file_path)
+
+    def test_parse_file_unknown_encoding_raises_parsing_error(self, ast_parser, tmp_path):
+        file_path = tmp_path / "unknown_enc.py"
+        file_path.write_bytes(b"# -*- coding: not-a-codec -*-\nx = 1\n")
+
+        with pytest.raises(ParsingError):
+            ast_parser.parse_file(file_path)
 
     def test_parse_file_nonexistent(self, ast_parser):
         """Prueba el parseo de un archivo que no existe."""

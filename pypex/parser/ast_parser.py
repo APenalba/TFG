@@ -8,11 +8,12 @@ Classes:
 """
 
 import ast
+import tokenize
 from pathlib import Path
 
 import astroid
 
-from pypex.core.interfaces import IASTParser
+from pypex.core.interfaces import IASTParser, ParsingError
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
@@ -77,7 +78,8 @@ class ASTParser(IASTParser):
 
         Raises:
             FileNotFoundError: Si el archivo no existe.
-            SyntaxError: Si el archivo contiene errores de sintaxis.
+            ParsingError: Si el archivo no se puede leer/decodificar (se respeta la
+                declaración de codificación PEP 263) o contiene errores de sintaxis.
         """
         path = Path(file_path)
         logger.debug(f"Parseando archivo con AST estándar: {path}")
@@ -86,20 +88,30 @@ class ASTParser(IASTParser):
             logger.error(f"El archivo {file_path} no existe o no es un archivo")
             raise FileNotFoundError(f"El archivo {file_path} no existe")
 
+        source = self._read_source(path)
         try:
-            with open(path, encoding="utf-8") as file:
-                source = file.read()
-
-            logger.debug(f"Archivo leído correctamente: {len(source)} caracteres")
             ast_tree = ast.parse(source, filename=str(path))
-            logger.debug(f"AST generado correctamente para {path}")
-            return ast_tree
-        except SyntaxError as e:
+        except (SyntaxError, ValueError) as e:
             logger.error(f"Error de sintaxis parseando {file_path}: {str(e)}")
-            raise SyntaxError(f"Error al parsear {file_path}: {str(e)}") from e
-        except Exception as e:
-            logger.error(f"Error inesperado parseando {file_path}: {str(e)}")
-            raise
+            raise ParsingError(f"Error al parsear {file_path}: {str(e)}") from e
+        logger.debug(f"AST generado correctamente para {path}")
+        return ast_tree
+
+    @staticmethod
+    def _read_source(path: Path) -> str:
+        """Lee el código fuente respetando la codificación PEP 263 (``tokenize.open``).
+
+        Raises:
+            ParsingError: Si la codificación declarada es inválida o no se puede decodificar.
+        """
+        try:
+            with tokenize.open(path) as file:
+                source = file.read()
+        except (SyntaxError, UnicodeError, LookupError, OSError) as e:
+            logger.error(f"No se pudo leer {path}: {str(e)}")
+            raise ParsingError(f"Error al leer {path}: {str(e)}") from e
+        logger.debug(f"Archivo leído correctamente: {len(source)} caracteres")
+        return source
 
     def parse_with_astroid(self, file_path: str | Path) -> astroid.nodes.Module:
         """Parsea un archivo Python usando astroid para análisis más avanzados.
@@ -112,7 +124,7 @@ class ASTParser(IASTParser):
 
         Raises:
             FileNotFoundError: Si el archivo no existe.
-            Exception: Si hay errores al parsear el archivo.
+            ParsingError: Si hay errores de lectura, codificación o parseo.
         """
         path = Path(file_path)
         logger.debug(f"Parseando archivo con Astroid: {path}")
@@ -121,17 +133,17 @@ class ASTParser(IASTParser):
             logger.error(f"El archivo {file_path} no existe o no es un archivo")
             raise FileNotFoundError(f"El archivo {file_path} no existe")
 
-        try:
-            content = path.read_text(encoding="utf-8")
-            logger.debug(f"Archivo leído para Astroid: {len(content)} caracteres")
+        content = self._read_source(path)
+        logger.debug(f"Archivo leído para Astroid: {len(content)} caracteres")
 
+        try:
             module_name = resolve_module_name(path)
             astroid_tree = astroid.parse(content, module_name=module_name, path=str(path))
-            logger.debug(f"Árbol Astroid generado correctamente para {path}")
-            return astroid_tree
         except Exception as e:
             logger.error(f"Error parseando {file_path} con Astroid: {str(e)}")
-            raise Exception(f"Error al parsear {file_path} con astroid: {str(e)}") from e
+            raise ParsingError(f"Error al parsear {file_path} con astroid: {str(e)}") from e
+        logger.debug(f"Árbol Astroid generado correctamente para {path}")
+        return astroid_tree
 
     def extract_functions(self, tree: ast.Module) -> list[ast.FunctionDef]:
         """Extrae todas las definiciones de funciones del AST.

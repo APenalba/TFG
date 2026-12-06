@@ -457,6 +457,24 @@ class Analyzer(IAnalyzer):
         except Exception as e:
             logger.warning(f"No se pudo recopilar entidad de módulo para {file_path}: {e}")
 
+    def _is_excluded_single_file(self, path_obj: Path) -> bool:
+        """Indica si el procesador de archivos excluye un archivo analizado en solitario."""
+        return self.file_processor.should_ignore(path_obj, path_obj.parent) is True
+
+    def _single_file_exclusion_reason(self, path_obj: Path) -> str:
+        """Mensaje que explica por qué se descarta un archivo individual."""
+        max_size = getattr(self.file_processor, "max_file_size", None)
+        try:
+            size = path_obj.stat().st_size
+        except OSError:
+            size = 0
+        if isinstance(max_size, int) and size > max_size:
+            return (
+                f"El archivo {path_obj} no se analiza: su tamaño ({size} bytes) "
+                f"supera el máximo permitido ({max_size} bytes)."
+            )
+        return f"El archivo {path_obj} no se analiza: coincide con un patrón de exclusión."
+
     def analyze(
         self, path: str | Path, config: dict[str, Any] | None = None
     ) -> ProjectAnalysisResult:
@@ -502,6 +520,21 @@ class Analyzer(IAnalyzer):
                 analysis_timestamp=datetime.now().isoformat(),
                 total_files=1,
             )
+
+            # Los archivos .py también respetan --ignore y --max-file-size
+            if path_obj.suffix == ".py" and self._is_excluded_single_file(path_obj):
+                result.total_files = 0
+                reason = self._single_file_exclusion_reason(path_obj)
+                logger.warning(reason)
+                result.global_errors.append(
+                    AnalysisError(
+                        message=reason,
+                        severity=ErrorSeverity.WARNING,
+                        component="analyzer",
+                        file_path=str(path_obj),
+                    )
+                )
+                return result
 
             file_result = self.analyze_file(path_obj, current_config)
             result.files[str(path_obj)] = file_result

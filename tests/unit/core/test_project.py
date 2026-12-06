@@ -113,3 +113,45 @@ class TestHasErrors:
         project.errors.append(self._error(severity))
 
         assert project.has_errors(min_severity) is expected
+
+
+class TestGetModuleNameResolution:
+    def test_relative_path_is_resolved_against_project(self, tmp_path, monkeypatch):
+        pkg = tmp_path / "pkg"
+        pkg.mkdir()
+        (pkg / "mod.py").write_text("x = 1\n")
+        (pkg / "__init__.py").write_text("")
+        project = Project(tmp_path, FileProcessor(), Mock(spec=IASTParser))
+
+        monkeypatch.chdir(tmp_path)
+
+        assert project.get_module_name(Path("pkg/mod.py")) == "pkg.mod"
+        assert project.get_module_name(Path("pkg/__init__.py")) == "pkg"
+
+    def test_outside_path_still_raises(self, tmp_path):
+        (tmp_path / "mod.py").write_text("x = 1\n")
+        project = Project(tmp_path, FileProcessor(), Mock(spec=IASTParser))
+
+        with pytest.raises(ValueError, match="no está dentro del proyecto"):
+            project.get_module_name(Path("/definitely/elsewhere/x.py"))
+
+
+class TestParseAllFilesDuplicateNames:
+    def test_duplicate_module_names_do_not_overwrite(self, tmp_path):
+        (tmp_path / "pkg").mkdir()
+        (tmp_path / "pkg.py").write_text("x = 1\n")
+        (tmp_path / "pkg" / "__init__.py").write_text("y = 2\n")
+        project = Project(tmp_path, FileProcessor(), Mock(spec=IASTParser))
+
+        def fake_parse(file_path):
+            module = Mock()
+            module.name = "pkg"
+            module.source = Path(file_path).name
+            return module
+
+        project.parse_file = fake_parse  # type: ignore[method-assign]
+        project.parse_all_files()
+
+        assert len(project.modules) == 2
+        assert "pkg" in project.modules
+        assert any(key.startswith("pkg#") for key in project.modules)

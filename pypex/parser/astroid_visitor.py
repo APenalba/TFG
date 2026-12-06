@@ -547,8 +547,8 @@ class AstroidNodeVisitor:
         for _ in func_node.nodes_of_class(astroid_nodes.Return, skip_klass=_NESTED_SCOPE_NODES):
             return_points_count += 1
         for sub_node in func_node.nodes_of_class(
-            astroid_nodes.Try, skip_klass=_NESTED_SCOPE_NODES
-        ):  # TryStar should be included if supported
+            (astroid_nodes.Try, astroid_nodes.TryStar), skip_klass=_NESTED_SCOPE_NODES
+        ):  # TryStar: `try ... except*`
             try_blocks_count += 1
             if sub_node.finalbody:
                 finally_blocks_count += 1
@@ -590,6 +590,9 @@ class AstroidNodeVisitor:
         # Correctly identify modified global/nonlocal variables
         declared_globals = set(global_vars_accessed)
         declared_nonlocals = set(nonlocal_vars_accessed)
+
+        # Un nombre declarado global/nonlocal no es una variable local de la función
+        local_vars_set -= declared_globals | declared_nonlocals
 
         # Iterate over all AssignName nodes within the function to find modifications
         for assign_name_node in func_node.nodes_of_class(
@@ -998,22 +1001,12 @@ class AstroidNodeVisitor:
         is_pkg_init = self.file_path.name == "__init__.py" if self.file_path else False
 
         # has_main_block
-        has_main = False
-        for if_node in self.module_node.nodes_of_class(astroid_nodes.If):
-            # Check for `if __name__ == "__main__":`
-            test = if_node.test
-            if (
-                isinstance(test, astroid_nodes.Compare)
-                and isinstance(test.left, astroid_nodes.Name)
-                and test.left.name == "__name__"
-            ):
-                if len(test.ops) == 1 and test.ops[0][0] == "==":
-                    if (
-                        isinstance(test.ops[0][1], astroid_nodes.Const)
-                        and test.ops[0][1].value == "__main__"
-                    ):
-                        has_main = True
-                        break
+        has_main = any(
+            _is_main_guard(if_node.test)
+            for if_node in self.module_node.nodes_of_class(
+                astroid_nodes.If, skip_klass=_NESTED_SCOPE_NODES
+            )
+        )
 
         start_line = self._get_line_number(self.module_node, "fromlineno", 1)
         # For module, tolineno might be more reliable than end_lineno for full file length
@@ -1111,3 +1104,16 @@ class AstroidNodeVisitor:
                     ):
                         attrs.add(ann_assign_node.target.attrname)
         return attrs
+
+
+def _is_main_guard(test: astroid_nodes.NodeNG) -> bool:
+    """True si ``test`` es ``__name__ == "__main__"`` (en cualquiera de los dos órdenes)."""
+    if not isinstance(test, astroid_nodes.Compare) or len(test.ops) != 1:
+        return False
+    operator, right = test.ops[0]
+    if operator != "==":
+        return False
+    sides = (test.left, right)
+    has_name = any(isinstance(n, astroid_nodes.Name) and n.name == "__name__" for n in sides)
+    has_main = any(isinstance(n, astroid_nodes.Const) and n.value == "__main__" for n in sides)
+    return has_name and has_main
