@@ -455,3 +455,35 @@ def test_syntax_error_file_is_reported_as_failed(partial_project: Path, tmp_path
     }
     assert statuses["broken.py"] is False
     assert statuses["__init__.py"] is True
+
+
+class TestConsoleColorDetection:
+    """El reporte de consola del CLI autodetecta colores (TTY, NO_COLOR, FORCE_COLOR)."""
+
+    # Solo secuencias de color (SGR); con FORCE_COLOR la barra de progreso de Rich
+    # también emite códigos de control del cursor, que no son colores
+    SGR = re.compile(r"\x1b\[[0-9;]*m")
+
+    @staticmethod
+    def _run(project: Path, env: dict[str, str]) -> str:
+        result = CliRunner().invoke(
+            main, ["analyze", str(project)], env=env, catch_exceptions=False
+        )
+        assert result.exit_code == 0, result.output
+        return result.stdout
+
+    def test_non_tty_output_has_no_ansi_codes(self, project):
+        out = self._run(project, {"NO_COLOR": "", "FORCE_COLOR": ""})
+        assert "Quality Score" in out
+        assert not self.SGR.search(out)
+
+    def test_force_color_enables_ansi_codes(self, project):
+        assert self.SGR.search(self._run(project, {"NO_COLOR": "", "FORCE_COLOR": "1"}))
+
+    def test_no_color_wins_over_force_color(self, project):
+        assert not self.SGR.search(self._run(project, {"NO_COLOR": "1", "FORCE_COLOR": "1"}))
+
+    def test_console_report_has_no_startup_info_logs(self, project):
+        result = CliRunner().invoke(main, ["analyze", str(project)])
+        assert "iniciado" not in result.output
+        assert "Analizando ruta" not in result.output

@@ -1779,3 +1779,71 @@ class TestProjectReportBoundaries:
         ):
             report = ResultsProcessor().create_project_report(project)
         assert report["complexity_distribution"] == {"low": 1, "medium": 1, "high": 0}
+
+
+def _project_with_entities_list(*entities):
+    module = FileAnalysisResult(
+        file_path="pkg/mod.py",
+        module_name="pkg.mod",
+        file_size=1,
+        line_count=1,
+        entities=list(entities),
+    )
+    return ProjectAnalysisResult(
+        project_name="pkg",
+        root_path="pkg",
+        analysis_timestamp="2026-01-01T00:00:00",
+        files={"pkg/mod.py": module},
+    )
+
+
+class TestQualityEvaluationRegressions:
+    """Score y entidades problemáticas: tipo de entidad, umbrales por escala y frontera."""
+
+    def setup_method(self):
+        self.processor = ResultsProcessor()
+
+    def test_composite_metric_uses_entity_type_component(self):
+        halstead = {"volume": 120.0, "effort": 90000.0, "time": 5000.0, "difficulty": 9.0}
+        function = _scalar_entity("f", {"halstead": halstead}, "function")
+        method = _scalar_entity("m", {"halstead": halstead}, "method")
+
+        assert self.processor._extract_metric_scalar(function, "halstead") == 120.0
+        assert self.processor._extract_metric_scalar(method, "halstead") == 120.0
+
+    def test_class_coupling_uses_cbo_not_the_sum_of_components(self):
+        coupling = {"cbo": 2.0, "rfc": 30.0, "mpc": 25.0, "external_methods_called": 20.0}
+        cls = _scalar_entity("C", {"advanced_coupling": coupling}, "class")
+
+        assert self.processor._extract_metric_scalar(cls, "advanced_coupling") == 2.0
+
+    def test_class_lines_of_code_use_class_scale_thresholds(self):
+        cls = _scalar_entity("Big", {"lines_of_code": 120.0}, "class")
+        func = _scalar_entity("long", {"lines_of_code": 120.0}, "function")
+        thresholds = {"lines_of_code": 75.0}  # escala de función (nivel medium)
+
+        problematic = self.processor.find_problematic_entities(
+            _project_with_entities_list(cls, func), thresholds, "medium"
+        )
+
+        assert [e.name for e in problematic["lines_of_code"]] == ["long"]
+
+    def test_value_equal_to_threshold_is_problematic(self):
+        entity = _scalar_entity("f", {"cyclomatic_complexity": 20.0}, "function")
+
+        problematic = self.processor.find_problematic_entities(
+            _project_with_entities_list(entity), {"cyclomatic_complexity": 20.0}
+        )
+
+        assert problematic["cyclomatic_complexity"] == [entity]
+
+    def test_score_counts_each_entity_once(self):
+        bad = _scalar_entity("bad", {"a": 50.0, "b": 50.0, "c": 50.0}, "function")
+        good = _scalar_entity("good", {"a": 1.0, "b": 1.0, "c": 1.0}, "function")
+        project = _project_with_entities_list(bad, good)
+        problematic = self.processor.find_problematic_entities(
+            project, {"a": 10.0, "b": 10.0, "c": 10.0}
+        )
+
+        assert sum(len(v) for v in problematic.values()) == 3
+        assert self.processor._calculate_quality_score(project, problematic) == 50.0

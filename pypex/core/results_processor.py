@@ -26,8 +26,25 @@ from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
 
+
 # Claves candidatas (por orden de prioridad) para obtener un escalar representativo
 # de una métrica compuesta (dict de componentes).
+def _unique_entities(
+    problematic: dict[str, list[EntityAnalysisResult]],
+) -> dict[int, EntityAnalysisResult]:
+    """Entidades problemáticas sin repetir (una entidad puede fallar en varias métricas)."""
+    return {id(entity): entity for entities in problematic.values() for entity in entities}
+
+
+# Tipo de entidad de los resultados -> tipo que entienden los ``aggregate_result`` de las métricas
+_AGGREGATION_ENTITY_TYPES = {
+    "function": "function",
+    "method": "function",
+    "class": "class",
+    "module": "module",
+    "project": "project",
+}
+
 _SCALAR_COMPONENT_PRIORITY = (
     "total",
     "sum",
@@ -227,7 +244,12 @@ class ResultsProcessor:
             metric = None
         if metric is not None and hasattr(metric, "aggregate_result"):
             try:
-                aggregated = metric.aggregate_result(raw)
+                # El componente representativo depende del tipo de entidad (p. ej. Halstead
+                # usa ``volume`` en funciones y ``avg_volume`` en clases; sin el tipo se
+                # acababa sumando volumen, esfuerzo, tiempo...)
+                aggregated = metric.aggregate_result(
+                    raw, _AGGREGATION_ENTITY_TYPES.get(getattr(entity, "entity_type", ""))
+                )
             except Exception:
                 aggregated = None
             if _is_number(aggregated):
@@ -242,23 +264,39 @@ class ResultsProcessor:
         return float(sum(numeric_values)) if numeric_values else None
 
     def find_problematic_entities(
-        self, results: ProjectAnalysisResult, thresholds: dict[str, float]
+        self,
+        results: ProjectAnalysisResult,
+        thresholds: dict[str, float],
+        threshold_level: str | None = None,
     ) -> dict[str, list[EntityAnalysisResult]]:
-        """Encuentra entidades que superan umbrales específicos."""
+        """Encuentra entidades que alcanzan los umbrales (``valor >= umbral``).
+
+        Args:
+            results: Resultados del análisis.
+            thresholds: Umbral por métrica.
+            threshold_level: Nivel del que proceden los umbrales (``"medium"``...). Si se
+                indica, las métricas con escala propia por tipo de entidad (p. ej. las
+                líneas de código de una clase) usan el umbral de ese nivel para su tipo.
+        """
 
         problematic: dict[str, list[EntityAnalysisResult]] = {
             metric: [] for metric in thresholds.keys()
         }
+        threshold_cache: dict[tuple[str, str | None], float] = {}
 
         for file_result in results.files.values():
             if not file_result.was_successful:
                 continue
 
             for entity in file_result.entities:
-                self._check_entity_thresholds(entity, thresholds, problematic)
+                self._check_entity_thresholds(
+                    entity, thresholds, problematic, threshold_level, threshold_cache
+                )
 
                 for child in entity.children:
-                    self._check_entity_thresholds(child, thresholds, problematic)
+                    self._check_entity_thresholds(
+                        child, thresholds, problematic, threshold_level, threshold_cache
+                    )
 
         return problematic
 
@@ -267,12 +305,39 @@ class ResultsProcessor:
         entity: EntityAnalysisResult,
         thresholds: dict[str, float],
         problematic: dict[str, list[EntityAnalysisResult]],
+        threshold_level: str | None = None,
+        threshold_cache: dict[tuple[str, str | None], float] | None = None,
     ) -> None:
-        """Verifica si una entidad supera los umbrales."""
+        """Verifica si una entidad alcanza los umbrales (misma frontera que ``interpret``)."""
+        entity_type = _AGGREGATION_ENTITY_TYPES.get(getattr(entity, "entity_type", ""))
         for metric_name, threshold in thresholds.items():
             value = self._extract_metric_scalar(entity, metric_name)
-            if value is not None and value > threshold:
+            if value is None:
+                continue
+            if threshold_level is not None:
+                cache = threshold_cache if threshold_cache is not None else {}
+                key = (metric_name, entity_type)
+                if key not in cache:
+                    cache[key] = self._entity_threshold(
+                        metric_name, entity_type, threshold_level, threshold
+                    )
+                threshold = cache[key]
+            if value >= threshold:
                 problematic[metric_name].append(entity)
+
+    @staticmethod
+    def _entity_threshold(
+        metric_name: str, entity_type: str | None, level: str, default: float
+    ) -> float:
+        """Umbral de ``level`` para el tipo de entidad, o ``default`` si no hay uno propio."""
+        try:
+            from pypex.metrics import get_registry
+
+            metric = get_registry().get_metric(metric_name)
+            value = metric.get_thresholds_for_entity(entity_type).get(level)
+        except Exception:
+            return default
+        return float(value) if _is_number(value) else default
 
     def _get_all_registered_metrics(self) -> list[str]:
         """Obtiene dinámicamente todas las métricas registradas."""
@@ -335,9 +400,9 @@ class ResultsProcessor:
         thresholds = self._get_quality_metrics_config(threshold_level)
         logger.debug(f"Thresholds obtenidos para {len(thresholds)} métricas")
 
-        problematic = self.find_problematic_entities(results, thresholds)
-        total_problematic = sum(len(entities) for entities in problematic.values())
-        logger.debug(f"Encontradas {total_problematic} entidades problemáticas en total")
+        problematic = self.find_problematic_entities(results, thresholds, threshold_level)
+        unique_problematic = len(_unique_entities(problematic))
+        logger.debug(f"Encontradas {unique_problematic} entidades problemáticas distintas")
 
         quality_score = self._calculate_quality_score(results, problematic)
         logger.info(f"Puntuación de calidad calculada: {quality_score:.2f}")
@@ -355,6 +420,7 @@ class ResultsProcessor:
             "problematic_entities": {
                 metric: len(entities) for metric, entities in problematic.items()
             },
+            "unique_problematic_entities": unique_problematic,
             "files_with_issues": len(
                 [file for file in results.files.values() if not file.was_successful or file.errors]
             ),
@@ -375,6 +441,11 @@ class ResultsProcessor:
     ) -> float:
         """Calcula un score de calidad simple (0-100).
 
+        Es el porcentaje de entidades (funciones, métodos y clases) sin ninguna métrica
+        en nivel HIGH, menos una penalización por errores críticos. Una entidad con
+        varias métricas altas cuenta una sola vez: así el score no depende de cuántas
+        métricas estén activas.
+
         NOTA: Algoritmo simple para análisis básico. El análisis avanzado usa ponderación diferente.
         """
 
@@ -386,9 +457,9 @@ class ResultsProcessor:
         if total_entities == 0:
             return 100.0
 
-        total_problematic = sum(len(entities) for entities in problematic.values())
+        total_problematic = len(_unique_entities(problematic))
 
-        # Score base
+        # Score base: fracción de entidades sin problemas
         base_score = max(0, 100 - (total_problematic / total_entities * 100))
 
         # Penalización por errores críticos
@@ -661,13 +732,13 @@ class ResultsProcessor:
 
             for entity in file_result.entities:
                 value = self._extract_metric_scalar(entity, metric_name)
-                if value is not None and value > threshold_value:
+                if value is not None and value >= threshold_value:
                     problematic_entities.append(entity)
 
                 # Incluir métodos de clases
                 for child in entity.children:
                     child_value = self._extract_metric_scalar(child, metric_name)
-                    if child_value is not None and child_value > threshold_value:
+                    if child_value is not None and child_value >= threshold_value:
                         problematic_entities.append(child)
 
         # Ordenar por valor de métrica descendente
@@ -706,7 +777,7 @@ class ResultsProcessor:
 
             for entity in file_result.entities:
                 value = self._extract_metric_scalar(entity, metric_name)
-                if value is not None and value > threshold_value:
+                if value is not None and value >= threshold_value:
                     entities_with_file.append(
                         {
                             "entity": entity,
@@ -718,7 +789,7 @@ class ResultsProcessor:
                 # Incluir métodos de clases
                 for child in entity.children:
                     child_value = self._extract_metric_scalar(child, metric_name)
-                    if child_value is not None and child_value > threshold_value:
+                    if child_value is not None and child_value >= threshold_value:
                         entities_with_file.append(
                             {
                                 "entity": child,
