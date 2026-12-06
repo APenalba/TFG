@@ -12,7 +12,9 @@ Note:
     con análisis robusto usando Astroid y fallback a AST estándar.
 """
 
+import ast
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -316,10 +318,7 @@ class Project(IProject):
                     if ast_tree:
                         module.ast_node = ast_tree
                         # Extraer docstring básica si está disponible
-                        if hasattr(ast_tree, "body") and ast_tree.body:
-                            first_stmt = ast_tree.body[0]
-                            if hasattr(first_stmt, "value") and hasattr(first_stmt.value, "s"):
-                                module.docstring = first_stmt.value.s
+                        module.docstring = ast.get_docstring(ast_tree)
                 except Exception as ast_e:
                     logger.error(f"También falló el fallback AST para {file_path}: {str(ast_e)}")
                     self._add_parsing_error(
@@ -433,6 +432,9 @@ class Project(IProject):
 
         for module in self.modules.values():
             for import_stmt in module.imports:
+                # Los imports relativos y sin módulo no son dependencias externas
+                if import_stmt.is_relative or not import_stmt.module:
+                    continue
                 # Verificar si el import es externo al proyecto
                 if import_stmt.module not in module_names:
                     # Excluir imports estándar y built-ins comunes
@@ -461,52 +463,11 @@ class Project(IProject):
         Returns:
             bool: True si es un módulo estándar, False en caso contrario
         """
-        # Lista simplificada de módulos estándar comunes
-        # En una implementación más robusta, esto podría ser más completo
-        standard_modules = {
-            "os",
-            "sys",
-            "pathlib",
-            "json",
-            "csv",
-            "datetime",
-            "time",
-            "collections",
-            "itertools",
-            "functools",
-            "re",
-            "math",
-            "random",
-            "urllib",
-            "http",
-            "email",
-            "logging",
-            "typing",
-            "dataclasses",
-            "abc",
-            "enum",
-            "weakref",
-            "copy",
-            "pickle",
-            "unittest",
-            "threading",
-            "multiprocessing",
-            "subprocess",
-            "argparse",
-            "configparser",
-            "tempfile",
-            "shutil",
-            "glob",
-            "ast",
-            "inspect",
-            "importlib",
-            "pkgutil",
-            "sqlite3",
-        }
+        if not module_name:
+            return False
 
-        # Obtener el módulo raíz (antes del primer punto)
         root_module = module_name.split(".")[0]
-        return root_module in standard_modules
+        return root_module in sys.stdlib_module_names or root_module in sys.builtin_module_names
 
     def get_summary(self) -> dict[str, Any]:
         """Obtiene un resumen detallado del proyecto.
@@ -550,10 +511,7 @@ class Project(IProject):
         Returns:
             bool: True si hay errores de la severidad especificada o mayor
         """
-        severities = [ErrorSeverity.WARNING, ErrorSeverity.ERROR, ErrorSeverity.CRITICAL]
-        min_index = severities.index(min_severity)
-
-        return any(severities.index(error.severity) >= min_index for error in self.errors)
+        return any(error.severity >= min_severity for error in self.errors)
 
     def get_errors_by_severity(self, severity: ErrorSeverity) -> list[AnalysisError]:
         """Obtiene todos los errores de una severidad específica.
