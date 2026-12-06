@@ -681,12 +681,13 @@ uv run pytest tests/unit/metrics/      # un subconjunto
 uv run pytest -m golden                # solo los tests de referencia
 ```
 
-`pyproject.toml` activa la cobertura por defecto y convierte las advertencias en errores (`filterwarnings = ["error"]`). La cobertura de líneas actual es del 89 %.
+`pyproject.toml` activa la cobertura por defecto y convierte las advertencias en errores (`filterwarnings = ["error"]`). La cobertura de líneas actual es del 90 %.
 
 ```text
 tests/
 ├── conftest.py     # Restaura el MetricsRegistry global entre tests
 ├── unit/           # Tests unitarios: core, metrics, parser, reporters, services, CLI
+├── integration/    # Tests end-to-end del CLI sobre el pipeline real
 └── golden/         # Tests de referencia sobre un corpus fijo
     ├── corpus/     #   Código Python de entrada
     ├── expected/   #   Snapshots de métricas esperadas
