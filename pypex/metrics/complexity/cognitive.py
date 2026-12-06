@@ -1,10 +1,16 @@
 """Módulo para calcular la complejidad cognitiva."""
 
-import ast
+from collections.abc import Iterable
+from itertools import pairwise
 
-import astroid
+from astroid import nodes as astroid_nodes
 
 from pypex.metrics.base import BaseMetric
+from pypex.metrics.complexity._ast_utils import (
+    _NESTED_DEF_NODES,
+    is_elif_branch,
+    iter_function_body,
+)
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
@@ -23,38 +29,38 @@ class CognitiveComplexity(BaseMetric):
 
     ## ¿Cómo se calcula?
 
-    La complejidad cognitiva se basa en tres reglas fundamentales:
+    Se sigue la especificación de SonarSource (Campbell, 2018) con tres tipos de incremento:
 
-    ### B0 - Incremento básico:
-    Las siguientes estructuras incrementan la complejidad en +1:
-    - `if` / `elif` / `else if`
-    - `switch` / `match` (y cada `case`)
-    - `while` / `for` / `do-while`
-    - `catch` / `except`
-    - `goto` / `break` / `continue` que salta múltiples niveles
-    - Operadores binarios en secuencias (`&&` / `and`, `||` / `or`)
-    - Cada función/método recursivo
+    ### Incremento estructural (+1 + nivel de anidamiento):
+    - `if` (el primero de una cadena) y expresión condicional `a if c else b`
+    - `for` / `async for` / `while`
+    - cada `except` / `except*`
+    - `match` (una sola vez; cada `case` suma +0)
 
-    ### N - Penalización por anidamiento:
-    Por cada nivel de anidamiento, se añade una penalización adicional:
-    - Nivel 1: +0 penalización
-    - Nivel 2: +1 penalización
-    - Nivel 3: +2 penalización
-    - Nivel n: +(n-1) penalización
+    ### Incremento híbrido (+1 sin penalización de anidamiento):
+    - cada `elif` y el `else` de un `if`
+    - el `else` de `for` / `while` / `try`
 
-    ### Estructuras que incrementan el anidamiento:
-    - `if` / `else if` / `else`
-    - `switch` / `match`
-    - `for` / `while` / `do-while`
-    - `catch` / `except`
-    - Funciones/métodos anidados
+    ### Incremento fundamental (+1):
+    - cada secuencia de operadores booleanos iguales leída de izquierda a derecha:
+      `a and b and c` → +1, `a and b or c` → +2, `a and (b or c) and d` → +3
+
+    ### Estructuras que incrementan el anidamiento de su cuerpo:
+    - `if` / `elif` / `else`, expresión condicional y lambdas en línea
+    - `for` / `while` (y su `else`)
+    - `except` y `else` de `try` (el cuerpo de `try` y `finally` no anidan)
+    - cada `case` de un `match`
+
+    Las condiciones de `if` / `elif` y las cabeceras de los bucles se evalúan al nivel de la
+    estructura, no dentro de ella.
+    Las funciones y clases anidadas no se suman a la función contenedora.
 
     ### Algoritmo paso a paso:
-    1. Recorrer el AST manteniendo el nivel de anidamiento actual
-    2. Para cada estructura B0: incrementar complejidad en 1 + nivel_anidamiento
-    3. Para cada secuencia de operadores booleanos: +número_operadores_adicionales
-    4. Al entrar en estructuras anidables: incrementar nivel_anidamiento
-    5. Al salir de estructuras anidables: decrementar nivel_anidamiento
+    1. Recorrer el cuerpo de la función empezando en nivel de anidamiento 0
+    2. Para cada incremento estructural: sumar 1 + nivel_anidamiento
+    3. Para cada incremento híbrido o fundamental: sumar 1
+    4. Al entrar en el cuerpo de una estructura anidable: incrementar nivel_anidamiento
+    5. Al salir de ella: decrementar nivel_anidamiento
 
     ## Interpretación de valores:
 
@@ -95,9 +101,9 @@ class CognitiveComplexity(BaseMetric):
     | Aspecto | Ciclomática | Cognitiva |
     |---------|-------------|-----------|
     | **Anidamiento** | No considera | Penaliza fuertemente |
-    | **else/elif** | Cuenta todas | No cuenta else simples |
+    | **else/elif** | Solo cuenta elif | elif y else suman +1 sin anidamiento |
     | **Operadores booleanos** | Cuenta todos | Solo secuencias |
-    | **switch/match** | Cuenta cases | Cuenta estructura + cases |
+    | **switch/match** | Cuenta cases | Cuenta solo la estructura |
     | **Enfoque** | Caminos de ejecución | Dificultad mental |
 
     ## Ejemplo de cálculo:
@@ -105,17 +111,17 @@ class CognitiveComplexity(BaseMetric):
     ```python
     def ejemplo_cognitiva(items):           # Base = 0
         total = 0
-        if len(items) > 0:                  # +1 (B0) + 0 (nivel 0) = 1
-            for item in items:              # +1 (B0) + 1 (nivel 1) = 2
-                if item.is_valid():         # +1 (B0) + 2 (nivel 2) = 3
-                    if item.process():      # +1 (B0) + 3 (nivel 3) = 4
+        if len(items) > 0:                  # +1 (estructural) + 0 (nivel 0) = 1
+            for item in items:              # +1 (estructural) + 1 (nivel 1) = 2
+                if item.is_valid():         # +1 (estructural) + 2 (nivel 2) = 3
+                    if item.process():      # +1 (estructural) + 3 (nivel 3) = 4
                         total += item.value
-                    else:                   # +0 (else simple no cuenta)
+                    else:                   # +1 (híbrido)
                         logger.warning("Failed")
-                elif item.is_special():     # +1 (B0) + 2 (nivel 2) = 3
+                elif item.is_special():     # +1 (híbrido)
                     total += item.special_value
         return total
-    # Complejidad cognitiva total = 1 + 2 + 3 + 4 + 3 = 13
+    # Complejidad cognitiva total = 1 + 2 + 3 + 4 + 1 + 1 = 12
     ```
 
     ## Beneficios de usar esta métrica:
@@ -155,43 +161,10 @@ class CognitiveComplexity(BaseMetric):
             "high": 50.0,  # 26+: difícil de entender
         }
 
-    def _calculate_cognitive_complexity_ast(self, node: ast.AST, nesting_level: int = 0) -> int:
-        """Calcula la complejidad cognitiva de un nodo AST.
-
-        Args:
-            node: Nodo AST a analizar.
-            nesting_level: Nivel de anidamiento actual.
-
-        Returns:
-            int: Complejidad cognitiva.
-        """
-        complexity = 0
-
-        # Estructuras que incrementan complejidad
-        if isinstance(node, (ast.If, ast.While, ast.For)):
-            # +1 por la estructura de control
-            complexity += 1
-
-            # Penalización adicional por anidamiento
-            complexity += nesting_level
-
-            # Incrementar nivel de anidamiento para hijos
-            nesting_level += 1
-
-        elif isinstance(node, ast.BoolOp):
-            # +1 por cada operador booleano adicional
-            complexity += len(node.values) - 1
-
-        # Recursivamente analizar hijos
-        for child in ast.iter_child_nodes(node):
-            complexity += self._calculate_cognitive_complexity_ast(child, nesting_level)
-
-        return complexity
-
     def _calculate_cognitive_complexity_astroid(
-        self, node: astroid.nodes.NodeNG, nesting_level: int = 0
+        self, node: astroid_nodes.NodeNG, nesting_level: int = 0
     ) -> int:
-        """Calcula la complejidad cognitiva de un nodo Astroid.
+        """Calcula la complejidad cognitiva de un nodo Astroid según SonarSource.
 
         Args:
             node: Nodo Astroid a analizar.
@@ -200,74 +173,122 @@ class CognitiveComplexity(BaseMetric):
         Returns:
             int: Complejidad cognitiva.
         """
-        complexity = 0
-        new_nesting_level = nesting_level
-
-        # Estructuras que incrementan complejidad y/o anidamiento
-        if isinstance(
-            node,
-            (
-                astroid.nodes.If,
-                astroid.nodes.While,
-                astroid.nodes.For,
-                astroid.nodes.AsyncFor,
-            ),
-        ):
-            complexity += 1  # B0: Incremento base por estructura de control
-            complexity += nesting_level  # N: Incremento por anidamiento
-            new_nesting_level += 1  # Incrementa el nivel para los hijos de esta estructura
-
-        elif isinstance(node, astroid.nodes.Match):
-            complexity += 1  # B0: Incremento base por la estructura match
-            complexity += nesting_level  # N: Incremento por anidamiento
-            # Los case dentro del match no incrementan el new_nesting_level entre sí,
-            # pero el contenido de cada case está anidado.
-            # El incremento de new_nesting_level para el contenido de los MatchCase se maneja abajo.
-
-        elif isinstance(
-            node, astroid.nodes.Try
-        ):  # try...except, try...finally, try...except...else...finally
-            # El try en sí no incrementa, pero cada handler (except/except*) sí.
-            # El contenido de los handlers está anidado.
-            pass  # El incremento se maneja al iterar sobre los handlers abajo.
-
-        elif isinstance(node, astroid.nodes.BoolOp):  # and, or
-            # B1: Incremento por cada operador booleano adicional en una secuencia
-            # (ej. 'a and b and c' tiene +2)
-            # No incrementa el nivel de anidamiento.
-            complexity += len(node.values) - 1
-
-        elif isinstance(node, astroid.nodes.FunctionDef) or isinstance(
-            node, astroid.nodes.AsyncFunctionDef
-        ):
-            # Las definiciones de funciones anidadas incrementan el nivel de anidamiento
-            # pero no la complejidad del método/función exterior directamente.
-            # La complejidad de la función anidada se calcula por separado.
-            # Aquí, solo ajustamos el nivel de anidamiento para su cuerpo.
-            new_nesting_level += 1
-
-        # Recursivamente analizar hijos, aplicando el new_nesting_level
-        for child in node.get_children():
-            current_child_nesting_level = new_nesting_level
-
-            if isinstance(node, astroid.nodes.Match) and isinstance(child, astroid.nodes.MatchCase):
-                # Cada MatchCase (case) añade +1 a la complejidad
-                # y su cuerpo está anidado dentro del Match.
-                complexity += 1  # B0: Incremento por cada case
-                current_child_nesting_level += 1  # Cuerpo del case está más anidado
-            elif isinstance(node, astroid.nodes.Try) and isinstance(
-                child, astroid.nodes.ExceptHandler
-            ):
-                # Cada ExceptHandler (except/except*) añade +1
-                # y su cuerpo está anidado.
-                complexity += 1  # B0: Incremento por cada except/except*
-                current_child_nesting_level += 1  # Cuerpo del handler está más anidado
-
-            complexity += self._calculate_cognitive_complexity_astroid(
-                child, current_child_nesting_level
+        if isinstance(node, _NESTED_DEF_NODES):
+            # Las definiciones anidadas no suman a la función contenedora
+            return 0
+        if isinstance(node, astroid_nodes.Lambda):
+            # Una lambda en línea incrementa el anidamiento de su cuerpo
+            return self._calculate_cognitive_complexity_astroid(node.body, nesting_level + 1)
+        if isinstance(node, astroid_nodes.If):
+            return self._complexity_if(node, nesting_level)
+        if isinstance(node, astroid_nodes.IfExp):
+            return (
+                1
+                + nesting_level
+                + self._sum_nodes([node.test, node.body, node.orelse], nesting_level + 1)
             )
+        if isinstance(node, (astroid_nodes.For, astroid_nodes.AsyncFor)):
+            header = self._sum_nodes([node.target, node.iter], nesting_level)
+            return 1 + nesting_level + header + self._complexity_loop_blocks(node, nesting_level)
+        if isinstance(node, astroid_nodes.While):
+            header = self._calculate_cognitive_complexity_astroid(node.test, nesting_level)
+            return 1 + nesting_level + header + self._complexity_loop_blocks(node, nesting_level)
+        if isinstance(node, (astroid_nodes.Try, astroid_nodes.TryStar)):
+            return self._complexity_try(node, nesting_level)
+        if isinstance(node, astroid_nodes.Match):
+            complexity = 1 + nesting_level
+            complexity += self._calculate_cognitive_complexity_astroid(node.subject, nesting_level)
+            for case in node.cases:
+                if case.guard is not None:
+                    complexity += self._calculate_cognitive_complexity_astroid(
+                        case.guard, nesting_level + 1
+                    )
+                complexity += self._sum_nodes(case.body, nesting_level + 1)
+            return complexity
+        if isinstance(node, astroid_nodes.BoolOp):
+            return self._complexity_bool_op(node, nesting_level)
 
+        return self._sum_nodes(node.get_children(), nesting_level)
+
+    def _sum_nodes(self, nodes: Iterable[astroid_nodes.NodeNG], nesting_level: int) -> int:
+        """Suma la complejidad cognitiva de varios nodos al mismo nivel de anidamiento."""
+        return sum(
+            self._calculate_cognitive_complexity_astroid(child, nesting_level) for child in nodes
+        )
+
+    def _complexity_if(self, node: astroid_nodes.If, nesting_level: int) -> int:
+        """Complejidad de una cadena if / elif / else.
+
+        El ``if`` suma +1 más el anidamiento; cada ``elif`` y el ``else`` final suman +1
+        sin penalización de anidamiento. Los cuerpos se recorren un nivel más adentro.
+        """
+        complexity = 1 + nesting_level
+        current = node
+        while True:
+            complexity += self._calculate_cognitive_complexity_astroid(current.test, nesting_level)
+            complexity += self._sum_nodes(current.body, nesting_level + 1)
+            if is_elif_branch(current):
+                current = current.orelse[0]
+                complexity += 1  # elif: incremento híbrido
+                continue
+            if current.orelse:
+                complexity += 1  # else: incremento híbrido
+                complexity += self._sum_nodes(current.orelse, nesting_level + 1)
+            return complexity
+
+    def _complexity_loop_blocks(
+        self,
+        node: astroid_nodes.For | astroid_nodes.AsyncFor | astroid_nodes.While,
+        nesting_level: int,
+    ) -> int:
+        """Cuerpo y ``else`` de un bucle; el ``else`` suma +1 sin anidamiento."""
+        complexity = self._sum_nodes(node.body, nesting_level + 1)
+        if node.orelse:
+            complexity += 1 + self._sum_nodes(node.orelse, nesting_level + 1)
         return complexity
+
+    def _complexity_try(
+        self, node: astroid_nodes.Try | astroid_nodes.TryStar, nesting_level: int
+    ) -> int:
+        """Complejidad de try / except / else / finally.
+
+        ``try`` y ``finally`` no suman ni anidan; cada ``except`` suma +1 más el anidamiento
+        y anida su cuerpo; el ``else`` suma +1 sin anidamiento y anida su cuerpo.
+        """
+        complexity = self._sum_nodes(node.body, nesting_level)
+        for handler in node.handlers:
+            complexity += 1 + nesting_level
+            if handler.type is not None:
+                complexity += self._calculate_cognitive_complexity_astroid(
+                    handler.type, nesting_level
+                )
+            complexity += self._sum_nodes(handler.body, nesting_level + 1)
+        if node.orelse:
+            complexity += 1 + self._sum_nodes(node.orelse, nesting_level + 1)
+        complexity += self._sum_nodes(node.finalbody, nesting_level)
+        return complexity
+
+    def _complexity_bool_op(self, node: astroid_nodes.BoolOp, nesting_level: int) -> int:
+        """Complejidad de una expresión booleana según SonarSource.
+
+        Suma +1 por cada secuencia contigua de operadores iguales, leyendo los operadores
+        de izquierda a derecha tras aplanar los ``BoolOp`` anidados (``a and b or c`` → +2).
+        """
+        operators: list[str] = []
+        leaves: list[astroid_nodes.NodeNG] = []
+
+        def flatten(bool_op: astroid_nodes.BoolOp) -> None:
+            for index, value in enumerate(bool_op.values):
+                if index:
+                    operators.append(bool_op.op)
+                if isinstance(value, astroid_nodes.BoolOp):
+                    flatten(value)
+                else:
+                    leaves.append(value)
+
+        flatten(node)
+        sequences = 1 + sum(1 for left, right in pairwise(operators) if left != right)
+        return sequences + self._sum_nodes(leaves, nesting_level)
 
     def calculate_function(self, function: Function) -> float:
         """Calcula la complejidad cognitiva de una función.
@@ -286,7 +307,7 @@ class CognitiveComplexity(BaseMetric):
 
         # Calcular directamente desde el nodo AST si está disponible
         if function.astroid_node is not None:
-            complexity = self._calculate_cognitive_complexity_astroid(function.astroid_node, 0)
+            complexity = self._sum_nodes(iter_function_body(function.astroid_node), 0)
             return float(complexity)
 
         # Fallback: función sin AST detectable
