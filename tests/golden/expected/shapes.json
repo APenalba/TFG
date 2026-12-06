@@ -41,7 +41,7 @@
         "design_complexity": 2.0,
         "essential_complexity": 1.0,
         "exception_handling_complexity": 0.0,
-        "fan_in_out": 2,
+        "fan_in_out": 2.0,
         "generator_complexity": 0.0,
         "halstead": {
           "N1": 4.0,
@@ -71,12 +71,12 @@
       "line_end": 21,
       "metrics": {
         "advanced_coupling": {
-          "cbo": 2.0,
-          "external_classes_used": 1.0,
-          "external_methods_called": 1.0,
+          "cbo": 1.0,
+          "external_classes_used": 0.0,
+          "external_methods_called": 0.0,
           "inheritance_coupling": 1.0,
-          "mpc": 1.0,
-          "rfc": 4.0
+          "mpc": 0.0,
+          "rfc": 3.0
         },
         "cognitive_complexity": {
           "average": 0.0,
@@ -99,10 +99,10 @@
           "min": 1.0
         },
         "design_complexity": {
-          "average": 0.333333,
+          "average": 1.0,
           "max": 1.0,
           "method_count": 3.0,
-          "methods_with_calls": 1
+          "methods_with_calls": 0
         },
         "essential_complexity": {
           "average": 1.333333,
@@ -135,11 +135,11 @@
           "min_volume": 0.0
         },
         "lcom4": {
-          "attribute_connections": 0.0,
-          "connected_components": 2,
-          "lcom4": 2.0,
+          "attribute_connections": 1.0,
+          "connected_components": 1,
+          "lcom4": 1.0,
           "method_connections": 1.0,
-          "total": 2.0,
+          "total": 1.0,
           "total_methods": 3
         },
         "lines_of_code": 10.0,
@@ -176,10 +176,10 @@
             "cognitive_complexity": 0.0,
             "comprehension_complexity": 0.0,
             "cyclomatic_complexity": 1.0,
-            "design_complexity": 0.0,
+            "design_complexity": 1.0,
             "essential_complexity": 1.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 0,
+            "fan_in_out": 0.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 1.0,
@@ -211,10 +211,10 @@
             "cognitive_complexity": 0.0,
             "comprehension_complexity": 0.0,
             "cyclomatic_complexity": 1.0,
-            "design_complexity": 0.0,
+            "design_complexity": 1.0,
             "essential_complexity": 2.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 0,
+            "fan_in_out": 0.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 0.0,
@@ -249,7 +249,7 @@
             "design_complexity": 1.0,
             "essential_complexity": 1.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 1,
+            "fan_in_out": 1.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 3.0,
@@ -281,8 +281,8 @@
       "line_end": 34,
       "metrics": {
         "advanced_coupling": {
-          "cbo": 3.0,
-          "external_classes_used": 2.0,
+          "cbo": 1.0,
+          "external_classes_used": 0.0,
           "external_methods_called": 3.0,
           "inheritance_coupling": 1.0,
           "mpc": 3.0,
@@ -310,9 +310,9 @@
         },
         "design_complexity": {
           "average": 1.0,
-          "max": 3.0,
+          "max": 1.0,
           "method_count": 3.0,
-          "methods_with_calls": 1
+          "methods_with_calls": 0
         },
         "essential_complexity": {
           "average": 1.0,
@@ -345,11 +345,11 @@
           "min_volume": 10.0
         },
         "lcom4": {
-          "attribute_connections": 1.0,
-          "connected_components": 2,
-          "lcom4": 2.0,
+          "attribute_connections": 3.0,
+          "connected_components": 1,
+          "lcom4": 1.0,
           "method_connections": 0.0,
-          "total": 2.0,
+          "total": 1.0,
           "total_methods": 3
         },
         "lines_of_code": 9.0,
@@ -386,10 +386,10 @@
             "cognitive_complexity": 0.0,
             "comprehension_complexity": 0.0,
             "cyclomatic_complexity": 1.0,
-            "design_complexity": 3.0,
+            "design_complexity": 1.0,
             "essential_complexity": 1.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 3,
+            "fan_in_out": 3.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 4.0,
@@ -421,10 +421,10 @@
             "cognitive_complexity": 0.0,
             "comprehension_complexity": 0.0,
             "cyclomatic_complexity": 1.0,
-            "design_complexity": 0.0,
+            "design_complexity": 1.0,
             "essential_complexity": 1.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 0,
+            "fan_in_out": 0.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 4.0,
@@ -456,10 +456,10 @@
             "cognitive_complexity": 0.0,
             "comprehension_complexity": 0.0,
             "cyclomatic_complexity": 1.0,
-            "design_complexity": 0.0,
+            "design_complexity": 1.0,
             "essential_complexity": 1.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 0,
+            "fan_in_out": 0.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 2.0,
@@ -491,12 +491,12 @@
       "line_end": 57,
       "metrics": {
         "advanced_coupling": {
-          "cbo": 3.0,
-          "external_classes_used": 2.0,
-          "external_methods_called": 6.0,
+          "cbo": 1.0,
+          "external_classes_used": 0.0,
+          "external_methods_called": 5.0,
           "inheritance_coupling": 1.0,
-          "mpc": 7.0,
-          "rfc": 11.0
+          "mpc": 5.0,
+          "rfc": 10.0
         },
         "cognitive_complexity": {
           "average": 0.6,
@@ -519,10 +519,10 @@
           "min": 1.0
         },
         "design_complexity": {
-          "average": 1.4,
-          "max": 3.0,
+          "average": 1.2,
+          "max": 2.0,
           "method_count": 5.0,
-          "methods_with_calls": 3
+          "methods_with_calls": 1
         },
         "essential_complexity": {
           "average": 1.2,
@@ -555,12 +555,12 @@
           "min_volume": 7.924813
         },
         "lcom4": {
-          "attribute_connections": 2.0,
-          "connected_components": 4,
-          "lcom4": 4.0,
+          "attribute_connections": 6.0,
+          "connected_components": 2,
+          "lcom4": 2.0,
           "method_connections": 0.0,
-          "total": 4.0,
-          "total_methods": 5
+          "total": 2.0,
+          "total_methods": 4
         },
         "lines_of_code": 17.0,
         "logical_complexity": {
@@ -596,10 +596,10 @@
             "cognitive_complexity": 0.0,
             "comprehension_complexity": 0.0,
             "cyclomatic_complexity": 1.0,
-            "design_complexity": 3.0,
+            "design_complexity": 1.0,
             "essential_complexity": 1.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 3,
+            "fan_in_out": 3.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 5.0,
@@ -631,10 +631,10 @@
             "cognitive_complexity": 0.0,
             "comprehension_complexity": 0.0,
             "cyclomatic_complexity": 1.0,
-            "design_complexity": 0.0,
+            "design_complexity": 1.0,
             "essential_complexity": 1.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 0,
+            "fan_in_out": 0.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 3.0,
@@ -666,10 +666,10 @@
             "cognitive_complexity": 1.0,
             "comprehension_complexity": 0.0,
             "cyclomatic_complexity": 2.0,
-            "design_complexity": 0.0,
+            "design_complexity": 1.0,
             "essential_complexity": 1.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 0,
+            "fan_in_out": 0.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 6.0,
@@ -704,7 +704,7 @@
             "design_complexity": 1.0,
             "essential_complexity": 1.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 1,
+            "fan_in_out": 1.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 1.0,
@@ -736,10 +736,10 @@
             "cognitive_complexity": 2.0,
             "comprehension_complexity": 0.0,
             "cyclomatic_complexity": 2.0,
-            "design_complexity": 3.0,
+            "design_complexity": 2.0,
             "essential_complexity": 2.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 3,
+            "fan_in_out": 3.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 4.0,
@@ -771,8 +771,8 @@
       "line_end": 62,
       "metrics": {
         "advanced_coupling": {
-          "cbo": 3.0,
-          "external_classes_used": 2.0,
+          "cbo": 2.0,
+          "external_classes_used": 1.0,
           "external_methods_called": 4.0,
           "inheritance_coupling": 1.0,
           "mpc": 4.0,
@@ -799,10 +799,10 @@
           "min": 1.0
         },
         "design_complexity": {
-          "average": 4.0,
-          "max": 4.0,
+          "average": 1.0,
+          "max": 1.0,
           "method_count": 1.0,
-          "methods_with_calls": 1
+          "methods_with_calls": 0
         },
         "essential_complexity": {
           "average": 1.0,
@@ -876,10 +876,10 @@
             "cognitive_complexity": 0.0,
             "comprehension_complexity": 0.0,
             "cyclomatic_complexity": 1.0,
-            "design_complexity": 4.0,
+            "design_complexity": 1.0,
             "essential_complexity": 1.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 4,
+            "fan_in_out": 4.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 3.0,
@@ -911,8 +911,8 @@
       "line_end": 77,
       "metrics": {
         "advanced_coupling": {
-          "cbo": 1.0,
-          "external_classes_used": 1.0,
+          "cbo": 0.0,
+          "external_classes_used": 0.0,
           "external_methods_called": 2.0,
           "inheritance_coupling": 0.0,
           "mpc": 3.0,
@@ -939,10 +939,10 @@
           "min": 1.0
         },
         "design_complexity": {
-          "average": 0.75,
+          "average": 1.0,
           "max": 1.0,
           "method_count": 4.0,
-          "methods_with_calls": 3
+          "methods_with_calls": 0
         },
         "essential_complexity": {
           "average": 1.0,
@@ -975,11 +975,11 @@
           "min_volume": 4.0
         },
         "lcom4": {
-          "attribute_connections": 1.0,
-          "connected_components": 3,
-          "lcom4": 3.0,
+          "attribute_connections": 4.0,
+          "connected_components": 1,
+          "lcom4": 1.0,
           "method_connections": 0.0,
-          "total": 3.0,
+          "total": 1.0,
           "total_methods": 4
         },
         "lines_of_code": 10.0,
@@ -1016,10 +1016,10 @@
             "cognitive_complexity": 0.0,
             "comprehension_complexity": 0.0,
             "cyclomatic_complexity": 1.0,
-            "design_complexity": 0.0,
+            "design_complexity": 1.0,
             "essential_complexity": 1.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 0,
+            "fan_in_out": 0.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 2.0,
@@ -1054,7 +1054,7 @@
             "design_complexity": 1.0,
             "essential_complexity": 1.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 1,
+            "fan_in_out": 1.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 3.0,
@@ -1089,7 +1089,7 @@
             "design_complexity": 1.0,
             "essential_complexity": 1.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 1,
+            "fan_in_out": 1.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 2.0,
@@ -1124,7 +1124,7 @@
             "design_complexity": 1.0,
             "essential_complexity": 1.0,
             "exception_handling_complexity": 0.0,
-            "fan_in_out": 1,
+            "fan_in_out": 1.0,
             "generator_complexity": 0.0,
             "halstead": {
               "N1": 3.0,
