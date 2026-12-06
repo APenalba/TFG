@@ -19,7 +19,9 @@ Note:
     puede sobreescribir estos valores por configuración.
 """
 
+import math
 from enum import Enum
+from typing import Any
 
 from pypex.services.logging_service import get_logger
 
@@ -142,7 +144,45 @@ class ThresholdConfig:
         logger.warning(f"Usando umbrales genéricos para métrica desconocida: {metric_name}")
         return {"low": 5.0, "medium": 10.0, "high": 15.0}
 
-    def get_thresholds(self, metric_name: str, profile: str = None) -> dict[str, float]:
+    def _validate_thresholds(self, thresholds: Any) -> dict[str, float]:
+        """Valida un diccionario de umbrales y devuelve una copia defensiva.
+
+        Args:
+            thresholds: Valor a validar.
+
+        Returns:
+            Dict[str, float]: Copia nueva con las claves ``low``, ``medium`` y ``high``.
+
+        Raises:
+            ValueError: Si no es un dict con las tres claves, si algún valor no es
+                un número finito (los ``bool`` se rechazan) o si no se cumple
+                ``low <= medium <= high``.
+        """
+        if not isinstance(thresholds, dict):
+            raise ValueError("Los umbrales deben ser un diccionario")
+
+        missing = [key for key in ("low", "medium", "high") if key not in thresholds]
+        if missing:
+            raise ValueError(
+                "El diccionario de umbrales debe contener las claves 'low', 'medium' y 'high'"
+            )
+
+        for key in ("low", "medium", "high"):
+            value = thresholds[key]
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                raise ValueError(f"El umbral '{key}' debe ser numérico, no {type(value).__name__}")
+            if not math.isfinite(value):
+                raise ValueError(f"El umbral '{key}' debe ser un número finito")
+
+        low = float(thresholds["low"])
+        medium = float(thresholds["medium"])
+        high = float(thresholds["high"])
+        if not low <= medium <= high:
+            raise ValueError("Los umbrales deben cumplir low <= medium <= high")
+
+        return {"low": low, "medium": medium, "high": high}
+
+    def get_thresholds(self, metric_name: str, profile: str | None = None) -> dict[str, float]:
         """Obtiene los umbrales para una métrica específica.
 
         Args:
@@ -150,15 +190,21 @@ class ThresholdConfig:
             profile: Perfil a usar (None para usar el activo).
 
         Returns:
-            Dict[str, float]: Diccionario con umbrales (bajo, medio, alto).
+            Dict[str, float]: Copia con los umbrales (low, medium, high).
         """
         # 1. Intentar obtener desde ConfigService (PRIORIDAD MÁXIMA - NO aplicar perfiles)
         config_service = self._get_config_service()
         if config_service:
             config_thresholds = config_service.get(f"thresholds.{metric_name}")
-            if config_thresholds and isinstance(config_thresholds, dict):
-                # Los umbrales personalizados NO se ven afectados por perfiles
-                return config_thresholds
+            if config_thresholds:
+                try:
+                    # Los umbrales personalizados NO se ven afectados por perfiles
+                    return self._validate_thresholds(config_thresholds)
+                except ValueError as e:
+                    logger.warning(
+                        f"Umbrales personalizados no válidos para '{metric_name}': {e}. "
+                        f"Usando umbrales por defecto."
+                    )
 
         # 2. Si no hay configuración personalizada, obtener umbrales por defecto de la métrica
         base_thresholds = self.get_default_thresholds(metric_name)
@@ -176,26 +222,23 @@ class ThresholdConfig:
             else:
                 logger.warning(f"Perfil '{profile_to_use}' no válido. Usando perfil normal.")
 
-        return base_thresholds
+        return dict(base_thresholds)
 
     def set_thresholds(self, metric_name: str, thresholds: dict[str, float]) -> None:
         """Establece umbrales personalizados para una métrica en ConfigService.
 
         Args:
             metric_name: Nombre de la métrica.
-            thresholds: Diccionario con umbrales (bajo, medio, alto).
+            thresholds: Diccionario con umbrales (low, medium, high).
 
         Raises:
             ValueError: Si el diccionario de umbrales no es válido.
         """
-        if not all(key in thresholds for key in ["low", "medium", "high"]):
-            raise ValueError(
-                "El diccionario de umbrales debe contener las claves 'low', 'medium' y 'high'"
-            )
+        validated = self._validate_thresholds(thresholds)
 
         config_service = self._get_config_service()
         if config_service:
-            config_service.set(f"thresholds.{metric_name}", thresholds)
+            config_service.set(f"thresholds.{metric_name}", validated)
             logger.debug(f"Umbrales actualizados en ConfigService para la métrica '{metric_name}'")
         else:
             logger.warning(
