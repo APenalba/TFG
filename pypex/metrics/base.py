@@ -177,7 +177,15 @@ class IMetric(ABC):
 
     @abstractmethod
     def interpret(self, value: float) -> str:
-        """Interpreta un valor de la métrica utilizando ThresholdConfig."""
+        """Interpreta un valor de la métrica utilizando ThresholdConfig.
+
+        Args:
+            value: Valor numérico de la métrica a interpretar.
+
+        Returns:
+            str: El ``value`` de ``ComplexityLevel``: ``"Baja"``, ``"Media"``,
+                ``"Alta"`` o ``"Muy Alta"``.
+        """
         return get_threshold_config().interpret_value(self.name, value).value
 
     def get_aggregated_value(self, entity: CodeEntity) -> float:
@@ -383,5 +391,13 @@ class BaseMetric(IMetric):
         return {"low": 5.0, "medium": 10.0, "high": 15.0}
 
     def interpret(self, value: float) -> str:
-        """Interpreta un valor de la métrica utilizando ThresholdConfig."""
+        """Interpreta un valor de la métrica utilizando ThresholdConfig.
+
+        Args:
+            value: Valor numérico de la métrica a interpretar.
+
+        Returns:
+            str: El ``value`` de ``ComplexityLevel``: ``"Baja"``, ``"Media"``,
+                ``"Alta"`` o ``"Muy Alta"``.
+        """
         return get_threshold_config().interpret_value(self.name, value).value
