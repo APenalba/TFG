@@ -345,3 +345,11 @@ class TestPackageOrganizerNodes:
         assert node.name == "tests"
         assert node.icon.startswith("<svg")
         assert "<svg" not in node.name
+
+
+def test_safe_id_is_collision_free():
+    from pypex.reporters.html.html_formatter import HTMLFormatter
+
+    fmt = HTMLFormatter()
+    assert fmt.safe_id("a/b.py") != fmt.safe_id("a_b.py")
+    assert fmt.safe_id("a/b.py") == fmt.safe_id("a/b.py")

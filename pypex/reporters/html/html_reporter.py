@@ -8,6 +8,7 @@ from typing import Any
 
 from pypex.core.results import ProjectAnalysisResult
 from pypex.core.results_processor import ResultsProcessor
+from pypex.reporters._quality import extract_overall_score, resolve_quality_reports
 from pypex.services.config_service import get_config
 from pypex.services.logging_service import get_logger
 
@@ -91,8 +92,7 @@ class HTMLReporter:
             Contenido HTML completo como string
         """
         # Generar reportes usando el processor (que ya usa la configuración)
-        quality_report = self.processor.generate_quality_report(results)
-        advanced_quality_report = self.processor.generate_detailed_quality_report(results)
+        quality_report, advanced_quality_report = resolve_quality_reports(self.processor, results)
         performance_report = self.processor.create_performance_report(results)
 
         # Construir índice de módulos con estructura jerárquica
@@ -166,11 +166,7 @@ class HTMLReporter:
 
     def _get_header_score(self, quality_report, advanced_quality_report):
         """Obtiene el score apropiado para mostrar en el header."""
-        if quality_report:
-            return quality_report["overall_quality_score"]
-        elif advanced_quality_report:
-            return advanced_quality_report["overall_score"]
-        return 0.0
+        return extract_overall_score(quality_report, advanced_quality_report)
 
     def _build_analysis_content(
         self,

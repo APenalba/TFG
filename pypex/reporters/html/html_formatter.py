@@ -1,5 +1,6 @@
 """Utilidades de formateo para el reporte HTML."""
 
+import hashlib
 import html
 from typing import Any
 
@@ -13,8 +14,15 @@ class HTMLFormatter:
         self.metric_registry = get_registry()
 
     def safe_id(self, text: str) -> str:
-        """Convierte texto a un ID HTML seguro."""
-        return "".join(c if c.isalnum() or c in ["-", "_"] else "_" for c in str(text)).strip("_")
+        """Convierte texto a un ID HTML seguro y sin colisiones.
+
+        Se añade un sufijo hash determinista para que entradas distintas que
+        se sanean igual (``a/b.py`` y ``a_b.py``) no compartan ID.
+        """
+        raw = str(text)
+        slug = "".join(c if c.isalnum() or c in ["-", "_"] else "_" for c in raw).strip("_")
+        digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
+        return f"{slug}_{digest}" if slug else digest
 
     def get_quality_class(self, score: float) -> str:
         """Obtiene la clase CSS para el score de calidad."""

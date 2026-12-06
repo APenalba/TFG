@@ -432,11 +432,11 @@ class TestNormalMode:
         section = _section(out, "Files Summary:")
         for item in (
             "⚠️ Files with issues (1):",
-            "• pkg.bad - large file, high complexity, high coupling, low cohesion, 2 complex functions",
+            "• bad.py - large file, high complexity, high coupling, low cohesion, 2 complex functions",
             "✅ Good files (1):",
-            "• pkg.good (40 LOC, 2 entities, avg CC: 3.0, max CC: 4)",
+            "• good.py (40 LOC, 2 entities, avg CC: 3.0, max CC: 4)",
             "❌ Failed files (1):",
-            "• pkg.broken (1 errors)",
+            "• broken.py (1 errors)",
         ):
             assert any(item in line for line in section)
 
@@ -819,7 +819,7 @@ class TestErrorsAndUtilities:
         with pytest.raises(RuntimeError):
             reporter.generate_report(_project(_good()), verbosity="quiet")
         assert (
-            f"{Icons.ERROR} Error al generar reporte de consola: boom" in reporter.output.getvalue()
+            f"{Icons.ERROR} Failed to generate console report: boom" in reporter.output.getvalue()
         )
 
     @pytest.mark.parametrize(
@@ -891,3 +891,39 @@ class TestErrorsAndUtilities:
             ConsoleReporter(output_stream=io.StringIO(), use_colors=False).quick_summary(project)
             == "demo: 2/2 files, 50 LOC, Quality: 100.0/100"
         )
+
+
+class TestColorEnvironment:
+    def test_no_color_wins_over_force_color(self, monkeypatch):
+        monkeypatch.setenv("NO_COLOR", "1")
+        monkeypatch.setenv("FORCE_COLOR", "1")
+        assert ConsoleReporter(output_stream=io.StringIO())._should_use_colors() is False
+
+    def test_force_color_enables_colors(self, monkeypatch):
+        monkeypatch.delenv("NO_COLOR", raising=False)
+        monkeypatch.setenv("FORCE_COLOR", "1")
+        assert ConsoleReporter(output_stream=io.StringIO())._should_use_colors() is True
+
+
+def test_generate_report_computes_quality_once(project, monkeypatch):
+    reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False)
+    calls = {"basic": 0, "advanced": 0}
+    basic, advanced = (
+        reporter.processor.generate_quality_report,
+        reporter.processor.generate_detailed_quality_report,
+    )
+
+    def count_basic(r):
+        calls["basic"] += 1
+        return basic(r)
+
+    def count_adv(r):
+        calls["advanced"] += 1
+        return advanced(r)
+
+    monkeypatch.setattr(reporter.processor, "generate_quality_report", count_basic)
+    monkeypatch.setattr(reporter.processor, "generate_detailed_quality_report", count_adv)
+    for verbosity in ("quiet", "normal", "verbose", "debug"):
+        calls.update(basic=0, advanced=0)
+        reporter.generate_report(project, verbosity=verbosity)
+        assert calls == {"basic": 1, "advanced": 1}, verbosity

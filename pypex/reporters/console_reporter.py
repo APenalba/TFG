@@ -17,10 +17,19 @@ from pypex.core.results import (
     ProjectAnalysisResult,
 )
 from pypex.core.results_processor import ResultsProcessor
+from pypex.reporters._quality import (
+    collect_unique_recommendations,
+    extract_overall_score,
+    get_quality_level,
+    resolve_quality_reports,
+)
 from pypex.services.config_service import get_config
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+
+QualityReports = tuple[dict | None, dict | None]
 
 
 class Colors:
@@ -148,6 +157,12 @@ class ConsoleReporter:
 
     def _should_use_colors(self) -> bool:
         """Detecta si la terminal soporta colores."""
+        # Estándares NO_COLOR / FORCE_COLOR (NO_COLOR tiene precedencia)
+        if os.environ.get("NO_COLOR"):
+            return False
+        if os.environ.get("FORCE_COLOR"):
+            return True
+
         # Desactivar colores si se redirige la salida
         if not self.output.isatty():
             return False
@@ -188,27 +203,30 @@ class ConsoleReporter:
             show_metrics: Si mostrar métricas detalladas
         """
         try:
+            reports = self._resolve_quality_report(analysis_results)
             if verbosity == "quiet":
-                self._generate_quiet_report(analysis_results)
+                self._generate_quiet_report(analysis_results, reports)
             elif verbosity == "verbose":
-                self._generate_verbose_report(analysis_results, show_files, show_entities)
+                self._generate_verbose_report(analysis_results, show_files, show_entities, reports)
             elif verbosity == "debug":
                 self._generate_debug_report(
-                    analysis_results, show_files, show_entities, show_metrics
+                    analysis_results, show_files, show_entities, show_metrics, reports
                 )
             else:  # normal
-                self._generate_normal_report(analysis_results, show_files)
+                self._generate_normal_report(analysis_results, show_files, reports)
 
         except Exception as e:
-            self.print_error(f"Error al generar reporte de consola: {e}")
+            self.print_error(f"Failed to generate console report: {e}")
             raise
 
-    def _generate_quiet_report(self, results: ProjectAnalysisResult) -> None:
+    def _generate_quiet_report(
+        self, results: ProjectAnalysisResult, reports: QualityReports | None = None
+    ) -> None:
         """Genera un reporte mínimo (solo estadísticas esenciales)."""
         stats = results.get_summary_stats()
 
         # Score de calidad si está disponible
-        score = self._get_overall_quality_score(results)
+        score = self._get_overall_quality_score(results, reports)
 
         # Línea única con información esencial
         status_icon = Icons.SUCCESS if stats["success_rate"] >= 90 else Icons.WARNING
@@ -222,30 +240,33 @@ class ConsoleReporter:
         )
 
     def _resolve_quality_report(self, results: ProjectAnalysisResult):
-        return (
-            self.processor.generate_quality_report(results),
-            self.processor.generate_detailed_quality_report(results),
-        )
+        return resolve_quality_reports(self.processor, results)
 
-    def _get_overall_quality_score(self, results: ProjectAnalysisResult) -> float:
-        quality_report = self.processor.generate_quality_report(results)
-        if quality_report is not None:
-            return float(quality_report.get("overall_quality_score", 0.0))
-        advanced_report = self.processor.generate_detailed_quality_report(results)
-        return float(advanced_report.get("overall_score", 0.0)) if advanced_report else 0.0
+    def _get_overall_quality_score(
+        self,
+        results: ProjectAnalysisResult,
+        reports: tuple[dict | None, dict | None] | None = None,
+    ) -> float:
+        quality_report, advanced_report = reports or self._resolve_quality_report(results)
+        return extract_overall_score(quality_report, advanced_report)
 
-    def _generate_normal_report(self, results: ProjectAnalysisResult, show_files: bool) -> None:
+    def _generate_normal_report(
+        self,
+        results: ProjectAnalysisResult,
+        show_files: bool,
+        reports: QualityReports | None = None,
+    ) -> None:
         """Genera un reporte normal con información balanceada."""
         self._print_header(results)
         self._print_summary_stats(results)
-        self._print_quality_assessment(results)
+        self._print_quality_assessment(results, reports=reports)
         self._print_project_overview(results)
         self._print_hot_spots(results, limit=5)
 
         if show_files:
             self._print_files_summary_enhanced(results)
 
-        self._print_recommendations_summary(results)
+        self._print_recommendations_summary(results, reports)
         self._print_performance_info(results)
         self._print_footer(results)
 
@@ -254,11 +275,12 @@ class ConsoleReporter:
         results: ProjectAnalysisResult,
         show_files: bool,
         show_entities: bool,
+        reports: QualityReports | None = None,
     ) -> None:
         """Genera un reporte detallado."""
         self._print_header(results)
         self._print_summary_stats(results)
-        self._print_quality_assessment(results, detailed=True)
+        self._print_quality_assessment(results, detailed=True, reports=reports)
         self._print_project_statistics(results)
         self._print_metrics_overview(results)
         self._print_hot_spots(results, limit=10)
@@ -267,7 +289,7 @@ class ConsoleReporter:
         if show_files:
             self._print_files_detailed_enhanced(results, show_entities)
 
-        self._print_recommendations(results)
+        self._print_recommendations(results, reports)
         self._print_performance_info(results)
         self._print_footer(results)
 
@@ -277,11 +299,12 @@ class ConsoleReporter:
         show_files: bool,
         show_entities: bool,
         show_metrics: bool,
+        reports: QualityReports | None = None,
     ) -> None:
         """Genera un reporte completo con toda la información."""
         self._print_header(results)
         self._print_summary_stats(results)
-        self._print_quality_assessment(results, detailed=True)
+        self._print_quality_assessment(results, detailed=True, reports=reports)
         self._print_project_statistics(results)
         self._print_metrics_overview(results)
 
@@ -294,7 +317,7 @@ class ConsoleReporter:
         if show_files:
             self._print_files_detailed_enhanced(results, show_entities, debug=True)
 
-        self._print_recommendations(results)
+        self._print_recommendations(results, reports)
         self._print_performance_info(results, detailed=True)
         self._print_configuration_info(results)
         self._print_footer(results)
@@ -340,21 +363,20 @@ class ConsoleReporter:
         self.print()
 
     def _print_quality_assessment(
-        self, results: ProjectAnalysisResult, detailed: bool = False
+        self,
+        results: ProjectAnalysisResult,
+        detailed: bool = False,
+        reports: QualityReports | None = None,
     ) -> None:
         """Imprime evaluación de calidad."""
-        quality_report, advanced_quality_report = self._resolve_quality_report(results)
+        quality_report, advanced_quality_report = reports or self._resolve_quality_report(results)
 
         # Usar el reporte disponible
         report = quality_report if quality_report is not None else advanced_quality_report
         if not report:
             return
 
-        score = (
-            quality_report.get("overall_quality_score", 0.0)
-            if quality_report is not None
-            else advanced_quality_report.get("overall_score", 0.0)
-        )
+        score = extract_overall_score(quality_report, advanced_quality_report)
         quality_level = self._get_quality_level(score)
         quality_color = self._get_quality_color(score)
 
@@ -656,12 +678,24 @@ class ConsoleReporter:
         except Exception as e:
             logger.warning(f"Error al generar hot spots: {e}")
 
+    @staticmethod
+    def _display_path(file_result: FileAnalysisResult, root_path: Path | None) -> str:
+        """Ruta relativa a la raíz del proyecto (fallback: ruta o nombre de módulo)."""
+        path = Path(file_result.file_path)
+        if root_path is not None:
+            try:
+                return path.relative_to(root_path).as_posix()
+            except ValueError:
+                pass
+        return path.as_posix() if str(path) not in ("", ".") else file_result.module_name
+
     def _print_files_summary_enhanced(self, results: ProjectAnalysisResult) -> None:
         """Imprime resumen de archivos mejorado con indicadores de problema."""
         if not results.files:
             return
 
         self.print(self.colorize("📁 Files Summary:", Colors.BOLD))
+        root = results.root_path
 
         # Categorizar archivos por estado
         successful_files = [f for f in results.files.values() if f.was_successful]
@@ -684,7 +718,7 @@ class ConsoleReporter:
             for file_result, issues in files_with_issues[:3]:  # Mostrar solo los primeros 3
                 issue_text = ", ".join(issues)
                 self.print(
-                    f"     • {self.colorize(file_result.module_name, Colors.YELLOW)} - {issue_text}"
+                    f"     • {self.colorize(self._display_path(file_result, root), Colors.YELLOW)} - {issue_text}"
                 )
 
             if len(files_with_issues) > 3:
@@ -698,7 +732,7 @@ class ConsoleReporter:
                 complexity_info = self._get_file_complexity_summary(file_result)
 
                 self.print(
-                    f"     • {file_result.module_name} "
+                    f"     • {self._display_path(file_result, root)} "
                     f"({file_result.line_count} LOC, {entities_count} entities{complexity_info})"
                 )
 
@@ -711,7 +745,7 @@ class ConsoleReporter:
             for file_result in failed_files:
                 error_info = f" ({len(file_result.errors)} errors)" if file_result.errors else ""
                 self.print(
-                    f"     • {self.colorize(file_result.module_name + error_info, Colors.RED)}"
+                    f"     • {self.colorize(self._display_path(file_result, root) + error_info, Colors.RED)}"
                 )
 
         self.print()
@@ -836,19 +870,14 @@ class ConsoleReporter:
 
         self.print()
 
-    def _print_recommendations_summary(self, results: ProjectAnalysisResult) -> None:
+    def _print_recommendations_summary(
+        self, results: ProjectAnalysisResult, reports: QualityReports | None = None
+    ) -> None:
         """Imprime un resumen de recomendaciones (para modo normal)."""
-        quality_report = self.processor.generate_quality_report(results)
-        advanced_quality_report = self.processor.generate_detailed_quality_report(results)
-
-        recommendations = []
-        if quality_report and "recommendations" in quality_report:
-            recommendations.extend(quality_report["recommendations"])
-        if advanced_quality_report and "recommendations" in advanced_quality_report:
-            recommendations.extend(advanced_quality_report["recommendations"])
-
-        # Eliminar duplicados
-        unique_recommendations = list(dict.fromkeys(recommendations))
+        quality_report, advanced_quality_report = reports or self._resolve_quality_report(results)
+        unique_recommendations = collect_unique_recommendations(
+            quality_report, advanced_quality_report
+        )
 
         if not unique_recommendations:
             self.print(
@@ -873,19 +902,14 @@ class ConsoleReporter:
 
         self.print()
 
-    def _print_recommendations(self, results: ProjectAnalysisResult) -> None:
+    def _print_recommendations(
+        self, results: ProjectAnalysisResult, reports: QualityReports | None = None
+    ) -> None:
         """Imprime recomendaciones completas."""
-        quality_report = self.processor.generate_quality_report(results)
-        advanced_quality_report = self.processor.generate_detailed_quality_report(results)
-
-        recommendations = []
-        if quality_report and "recommendations" in quality_report:
-            recommendations.extend(quality_report["recommendations"])
-        if advanced_quality_report and "recommendations" in advanced_quality_report:
-            recommendations.extend(advanced_quality_report["recommendations"])
-
-        # Eliminar duplicados
-        unique_recommendations = list(dict.fromkeys(recommendations))
+        quality_report, advanced_quality_report = reports or self._resolve_quality_report(results)
+        unique_recommendations = collect_unique_recommendations(
+            quality_report, advanced_quality_report
+        )
 
         if not unique_recommendations:
             self.print(
@@ -1176,16 +1200,7 @@ class ConsoleReporter:
 
     def _get_quality_level(self, score: float) -> str:
         """Convierte un score numérico a nivel de calidad."""
-        if score >= 80:
-            return "Excellent"
-        elif score >= 60:
-            return "Good"
-        elif score >= 40:
-            return "Fair"
-        elif score >= 20:
-            return "Poor"
-        else:
-            return "Critical"
+        return get_quality_level(score).capitalize()
 
     def _get_quality_color(self, score: float) -> str:
         """Obtiene el color apropiado para un score de calidad."""
