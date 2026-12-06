@@ -20,6 +20,7 @@ class PackageNode:
     children: dict[str, "PackageNode"]
     is_root: bool = False
     node_type: str = "directory"  # "directory", "file", "root"
+    icon: str = ""  # Marcado SVG/emoji de confianza; ``name`` es siempre texto plano
 
     def __post_init__(self):
         if self.children is None:
@@ -63,12 +64,13 @@ class PackageOrganizer:
         root_icon = self.svg_manager.get_python_folder_icon(self.base_dir, is_open=True)
 
         root = PackageNode(
-            name=f"{root_icon} {self.base_dir}",
+            name=self.base_dir,
             full_path="",
             files=[],
             children={},
             is_root=True,
             node_type="root",
+            icon=root_icon,
         )
 
         for file_path, file_result in files.items():
@@ -136,11 +138,12 @@ class PackageOrganizer:
                 icon = self.svg_manager.get_python_folder_icon(part, is_open=False)
 
                 current_node.children[part] = PackageNode(
-                    name=f"{icon} {part}",
+                    name=part,
                     full_path=full_path,
                     files=[],
                     children={},
                     node_type="directory",
+                    icon=icon,
                 )
             current_node = current_node.children[part]
 

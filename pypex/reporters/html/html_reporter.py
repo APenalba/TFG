@@ -1,5 +1,6 @@
 """HTML Reporter modular que usa componentes especializados para generar reportes jerárquicos."""
 
+import html
 import os
 from datetime import datetime
 from pathlib import Path
@@ -26,7 +27,7 @@ class HTMLReporter:
     un reporte HTML completo y bien estructurado.
     """
 
-    def __init__(self, output_path: str = "reporte_pypex.html"):
+    def __init__(self, output_path: str | Path = "reporte_pypex.html"):
         """
         Inicializa el reporter HTML.
 
@@ -45,6 +46,9 @@ class HTMLReporter:
 
         Args:
             analysis_results: Resultados del análisis del proyecto
+
+        Raises:
+            OSError: Si no se pueden crear los directorios padre o escribir el archivo.
         """
         try:
             # Configurar componentes con la raíz del proyecto
@@ -109,6 +113,10 @@ class HTMLReporter:
 
         # Determinar score para el header
         header_score = self._get_header_score(quality_report, advanced_quality_report)
+        quality_class = self.renderer.formatter.get_quality_class(header_score)
+
+        safe_project_name = html.escape(str(results.project_name), quote=True)
+        safe_timestamp = html.escape(str(results.analysis_timestamp), quote=True)
 
         # Ensamblar HTML completo
         return f"""
@@ -117,7 +125,7 @@ class HTMLReporter:
 <head>
     <meta charset='UTF-8'>
     <meta name='viewport' content='width=device-width, initial-scale=1.0'>
-    <title>Reporte PyPex - {results.project_name}</title>
+    <title>Reporte PyPex - {safe_project_name}</title>
     {HTMLStyles.get_styles()}
 </head>
 <body>
@@ -125,7 +133,7 @@ class HTMLReporter:
         <header>
             <h1>📊 Reporte de Análisis Estático PyPex</h1>
             <div class='quality-badge'>
-                <span class='quality-score {self._get_quality_class(header_score)}'>
+                <span class='quality-score {quality_class}'>
                     Score: {header_score:.1f}/100
                 </span>
             </div>
@@ -147,7 +155,7 @@ class HTMLReporter:
 
         <footer>
             <p>Generado por <strong>PyPex</strong> &copy; {datetime.now().year}</p>
-            <p>📅 {results.analysis_timestamp} | ⌨️ Presiona <kbd>?</kbd> para ver atajos</p>
+            <p>📅 {safe_timestamp} | ⌨️ Presiona <kbd>?</kbd> para ver atajos</p>
         </footer>
     </div>
     {HTMLScripts.get_scripts()}
@@ -163,57 +171,6 @@ class HTMLReporter:
             return advanced_quality_report["overall_score"]
         return 0.0
 
-    def _build_body_content(
-        self,
-        results: ProjectAnalysisResult,
-        quality_report: dict[str, Any] | None,
-        advanced_quality_report: dict[str, Any] | None,
-        performance_report: dict[str, Any],
-    ) -> str:
-        """
-        Construye el contenido principal del cuerpo del reporte.
-
-        Args:
-            results: Resultados del análisis
-            quality_report: Reporte de calidad básico (puede ser None)
-            advanced_quality_report: Reporte de calidad avanzado (puede ser None)
-            performance_report: Reporte de rendimiento
-
-        Returns:
-            HTML del contenido del cuerpo
-        """
-        content_sections = []
-
-        # Errores globales si existen
-        if results.global_errors:
-            content_sections.append(self.renderer.render_global_errors(results.global_errors))
-
-        # Resumen del proyecto (usar el reporte disponible)
-        summary_report = quality_report or advanced_quality_report
-        if summary_report:
-            content_sections.append(self.renderer.render_project_summary(results, summary_report))
-
-        # Renderizar análisis según disponibilidad
-        if quality_report:
-            content_sections.append(self.renderer.render_quality_section(quality_report))
-
-        if advanced_quality_report:
-            content_sections.append(
-                self.renderer.render_advanced_quality_section(advanced_quality_report)
-            )
-
-        # Reporte de rendimiento
-        content_sections.append(self.renderer.render_performance_section(performance_report))
-
-        # Métricas de proyecto si están disponibles
-        if results.project_metrics:
-            content_sections.append(self.renderer.render_project_metrics(results.project_metrics))
-
-        # Análisis detallado de módulos con estructura jerárquica
-        content_sections.append(self.renderer.render_hierarchical_modules_section(results))
-
-        return "\n".join(content_sections)
-
     def _build_analysis_content(
         self,
         results: ProjectAnalysisResult,
@@ -222,7 +179,7 @@ class HTMLReporter:
         performance_report: dict[str, Any],
     ) -> str:
         """
-        Construye el contenido de análisis del proyecto (original body_content).
+        Construye el contenido de análisis del proyecto.
 
         Args:
             results: Resultados del análisis
@@ -386,51 +343,32 @@ class HTMLReporter:
         summary_stats = results.get_summary_stats()
 
         return f"""
-        <div style='margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--vscode-border);'>
+        <div style='margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--sidebar-border);'>
             <div class='explorer-title'>Estadísticas Rápidas</div>
-            <div style='font-size: 12px; color: var(--vscode-text-muted); line-height: 1.4;'>
+            <div style='font-size: 12px; color: var(--sidebar-text-muted); line-height: 1.4;'>
                 <div style='margin: 4px 0; display: flex; justify-content: space-between;'>
                     <span>Archivos:</span>
-                    <span style='color: var(--vscode-text);'>{summary_stats["total_files"]}</span>
+                    <span style='color: var(--sidebar-text);'>{summary_stats["total_files"]}</span>
                 </div>
                 <div style='margin: 4px 0; display: flex; justify-content: space-between;'>
                     <span>Exitosos:</span>
-                    <span style='color: var(--success-color);'>{summary_stats["successful_files"]}</span>
+                    <span style='color: var(--color-success);'>{summary_stats["successful_files"]}</span>
                 </div>
                 <div style='margin: 4px 0; display: flex; justify-content: space-between;'>
                     <span>Con errores:</span>
-                    <span style='color: var(--error-color);'>{summary_stats["failed_files"]}</span>
+                    <span style='color: var(--color-error);'>{summary_stats["failed_files"]}</span>
                 </div>
                 <div style='margin: 4px 0; display: flex; justify-content: space-between;'>
                     <span>Líneas:</span>
-                    <span style='color: var(--vscode-text);'>{summary_stats["total_lines_of_code"]:,}</span>
+                    <span style='color: var(--sidebar-text);'>{summary_stats["total_lines_of_code"]:,}</span>
                 </div>
                 <div style='margin: 4px 0; display: flex; justify-content: space-between;'>
                     <span>Tasa éxito:</span>
-                    <span style='color: var(--vscode-text);'>{summary_stats["success_rate"]:.1f}%</span>
+                    <span style='color: var(--sidebar-text);'>{summary_stats["success_rate"]:.1f}%</span>
                 </div>
             </div>
         </div>
         """
-
-    def _get_quality_class(self, score: float) -> str:
-        """
-        Obtiene la clase CSS para el score de calidad.
-
-        Args:
-            score: Score de calidad (0-100)
-
-        Returns:
-            Nombre de la clase CSS correspondiente
-        """
-        if score >= 80:
-            return "quality-excellent"
-        elif score >= 60:
-            return "quality-good"
-        elif score >= 40:
-            return "quality-fair"
-        else:
-            return "quality-poor"
 
     def get_package_statistics(self, results: ProjectAnalysisResult) -> dict[str, Any]:
         """

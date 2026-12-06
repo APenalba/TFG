@@ -2188,3 +2188,15 @@
             padding-left: var(--spacing-lg);
         }
     }
+
+    /* ===== BÚSQUEDA EN EL EXPLORER ===== */
+    .search-hidden {
+        display: none !important;
+    }
+
+    .search-highlight {
+        background: var(--color-secondary);
+        color: white;
+        padding: 1px 2px;
+        border-radius: 2px;
+    }

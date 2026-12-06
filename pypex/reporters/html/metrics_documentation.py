@@ -1,8 +1,27 @@
 """Generador de documentación para métricas implementadas en PyPex."""
 
+import html
+import re
 from typing import Any
 
 from pypex.metrics import get_registry
+from pypex.metrics.thresholds import get_threshold_config
+
+# Prefijos de encabezado de docstring (``## ...?``) que se renderizan en la documentación
+_WHAT_IS_PREFIXES = ("¿Qué es", "¿Qué son")
+_HOW_PREFIXES = ("¿Cómo se ",)
+_WHEN_PREFIXES = ("¿Cuándo se aplica",)
+
+
+def _esc(value: Any) -> str:
+    """Escapa un valor para interpolarlo de forma segura en HTML."""
+    return html.escape(str(value), quote=True)
+
+
+def _format_threshold(value: float) -> str:
+    """Formatea un umbral sin decimales superfluos."""
+    number = float(value)
+    return str(int(number)) if number.is_integer() else f"{number:.2f}".rstrip("0").rstrip(".")
 
 
 class MetricsDocumentationGenerator:
@@ -56,8 +75,11 @@ class MetricsDocumentationGenerator:
         metrics = self.registry.get_all_metrics_instances()
 
         for metric in metrics:
-            # Determinar categoría basada en el nombre de la métrica
-            if any(
+            # Determinar categoría basada en el nombre de la métrica. "design" se
+            # comprueba primero: design_complexity también contiene "complexity".
+            if "design" in metric.name:
+                categories["🏗️ Diseño"].append(metric)
+            elif any(
                 word in metric.name
                 for word in [
                     "complexity",
@@ -81,8 +103,6 @@ class MetricsDocumentationGenerator:
                 categories["🔗 Acoplamiento"].append(metric)
             elif any(word in metric.name for word in ["cohesion", "lcom"]):
                 categories["🎯 Cohesión"].append(metric)
-            elif any(word in metric.name for word in ["design"]):
-                categories["🏗️ Diseño"].append(metric)
 
         # Filtrar categorías vacías
         return {k: v for k, v in categories.items() if v}
@@ -95,9 +115,9 @@ class MetricsDocumentationGenerator:
             category_id = self._sanitize_id(category)
             toc_items.append(f"""
                 <div class='toc-category'>
-                    <h4><a href="#category-{category_id}">{category} ({len(metrics)})</a></h4>
+                    <h4><a href="#category-{category_id}">{_esc(category)} ({len(metrics)})</a></h4>
                     <ul class='toc-metrics'>
-                        {"".join(f'<li><a href="#metric-{metric.name}">{self._get_metric_display_name(metric)}</a></li>' for metric in metrics)}
+                        {"".join(f'<li><a href="#metric-{_esc(metric.name)}">{_esc(self._get_metric_display_name(metric))}</a></li>' for metric in metrics)}
                     </ul>
                 </div>
             """)
@@ -115,7 +135,7 @@ class MetricsDocumentationGenerator:
         return f"""
         <details class='metrics-category' id='category-{category_id}' open>
             <summary class='category-title'>
-                <span class='category-title-content'>{category}</span>
+                <span class='category-title-content'>{_esc(category)}</span>
                 <span class='category-toggle-icon'>▼</span>
             </summary>
             <div class='category-content'>
@@ -132,8 +152,9 @@ class MetricsDocumentationGenerator:
     def _generate_metric_documentation(self, metric) -> str:
         """Genera documentación completa de una métrica."""
         # Extraer información de la métrica
-        display_name = self._get_metric_display_name(metric)
-        description = getattr(metric, "description", "Sin descripción disponible")
+        display_name = _esc(self._get_metric_display_name(metric))
+        description = _esc(getattr(metric, "description", "Sin descripción disponible"))
+        metric_name = _esc(metric.name)
 
         # Obtener docstring del método calculate_function para extraer documentación
         doc_content = self._extract_metric_documentation(metric)
@@ -145,10 +166,10 @@ class MetricsDocumentationGenerator:
         thresholds = self._get_metric_thresholds(metric)
 
         return f"""
-        <details class='metric-card' id='metric-{metric.name}'>
+        <details class='metric-card' id='metric-{metric_name}'>
             <summary class='metric-header'>
                 <span class='metric-title'>{display_name}</span>
-                <span class='metric-id'>({metric.name})</span>
+                <span class='metric-id'>({metric_name})</span>
                 <span class='metric-toggle-icon'>▼</span>
             </summary>
 
@@ -185,29 +206,22 @@ class MetricsDocumentationGenerator:
 
         html_sections = []
 
-        # Renderizar secciones importantes
-        if "¿Qué es" in sections or "¿Qué son" in sections:
-            key = "¿Qué es" if "¿Qué es" in sections else "¿Qué son"
+        # Renderizar secciones importantes. Los encabezados guardan el texto
+        # completo ("¿Qué es la Complejidad Ciclomática?"), así que se buscan por prefijo.
+        rendered = (
+            ("❓", None, _WHAT_IS_PREFIXES),
+            ("🔢", "Cálculo", _HOW_PREFIXES),
+            ("🎯", "Aplicabilidad", _WHEN_PREFIXES),
+        )
+        for icon, label, prefixes in rendered:
+            key = self._find_section(sections, prefixes)
+            if key is None:
+                continue
+            heading = _esc(label if label is not None else key)
             html_sections.append(f"""
                 <div class='doc-section'>
-                    <h5>❓ {key}</h5>
+                    <h5>{icon} {heading}</h5>
                     <div class='doc-content'>{self._format_doc_text(sections[key])}</div>
-                </div>
-            """)
-
-        if "¿Cómo se calcula?" in sections:
-            html_sections.append(f"""
-                <div class='doc-section'>
-                    <h5>🔢 Cálculo</h5>
-                    <div class='doc-content'>{self._format_doc_text(sections["¿Cómo se calcula?"])}</div>
-                </div>
-            """)
-
-        if "¿Cuándo se aplica?" in sections:
-            html_sections.append(f"""
-                <div class='doc-section'>
-                    <h5>🎯 Aplicabilidad</h5>
-                    <div class='doc-content'>{self._format_doc_text(sections["¿Cuándo se aplica?"])}</div>
                 </div>
             """)
 
@@ -216,6 +230,14 @@ class MetricsDocumentationGenerator:
             if html_sections
             else "<p><em>Documentación estructurada no disponible</em></p>"
         )
+
+    @staticmethod
+    def _find_section(sections: dict[str, str], prefixes: tuple[str, ...]) -> str | None:
+        """Devuelve la primera clave de sección que empieza por alguno de los prefijos."""
+        for key in sections:
+            if key.startswith(prefixes):
+                return key
+        return None
 
     def _parse_docstring_sections(self, doc: str) -> dict[str, str]:
         """Parsea un docstring en secciones."""
@@ -259,44 +281,46 @@ class MetricsDocumentationGenerator:
         if not text:
             return ""
 
-        # Reemplazar markdown básico
-        formatted = text
+        # Escapar el texto crudo ANTES de convertir el markdown a etiquetas HTML
+        formatted = html.escape(text, quote=True)
 
-        # Listas con **
-        formatted = formatted.replace("**", "<strong>").replace("**", "</strong>")
+        # Negrita con **texto**
+        formatted = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", formatted)
 
         # Código inline con `
-        import re
-
         formatted = re.sub(r"`([^`]+)`", r"<code>\1</code>", formatted)
 
-        # Convertir líneas a párrafos
-        paragraphs = []
+        # Convertir líneas a párrafos y agrupar ítems de lista consecutivos en un único <ul>
+        blocks: list[str] = []
         current_para: list[str] = []
+        current_list: list[str] = []
+
+        def flush_para() -> None:
+            if current_para:
+                blocks.append("<p>" + " ".join(current_para) + "</p>")
+                current_para.clear()
+
+        def flush_list() -> None:
+            if current_list:
+                blocks.append("<ul>" + "".join(current_list) + "</ul>")
+                current_list.clear()
 
         for line in formatted.split("\n"):
             stripped = line.strip()
             if not stripped:
-                if current_para:
-                    paragraphs.append("<p>" + " ".join(current_para) + "</p>")
-                    current_para = []
-            elif stripped.startswith("-") or stripped.startswith("*"):
-                # Lista
-                if current_para:
-                    paragraphs.append("<p>" + " ".join(current_para) + "</p>")
-                    current_para = []
-                paragraphs.append("<li>" + stripped[1:].strip() + "</li>")
+                flush_para()
+                flush_list()
+            elif stripped.startswith(("- ", "* ")) or stripped in ("-", "*"):
+                flush_para()
+                current_list.append("<li>" + stripped[1:].strip() + "</li>")
             else:
+                flush_list()
                 current_para.append(stripped)
 
-        if current_para:
-            paragraphs.append("<p>" + " ".join(current_para) + "</p>")
+        flush_para()
+        flush_list()
 
-        # Envolver listas
-        html = "".join(paragraphs)
-        html = re.sub(r"(<li>.*?</li>)", r"<ul>\1</ul>", html, flags=re.DOTALL)
-
-        return html
+        return "".join(blocks)
 
     def _generate_metric_examples(self, metric) -> str:
         """Genera ejemplos específicos para cada métrica."""
@@ -403,11 +427,11 @@ class MetricsDocumentationGenerator:
         for example_type, example_data in metric_examples.items():
             html_examples.append(f"""
                 <div class='example-item'>
-                    <h6>📝 Ejemplo {example_type.title()}</h6>
-                    <pre><code class='python'>{example_data["code"]}</code></pre>
+                    <h6>📝 Ejemplo {_esc(example_type.title())}</h6>
+                    <pre><code class='python'>{_esc(example_data["code"])}</code></pre>
                     <div class='example-result'>
-                        <strong>Resultado:</strong> {example_data["score"]}<br>
-                        <strong>Explicación:</strong> {example_data["explanation"]}
+                        <strong>Resultado:</strong> {_esc(example_data["score"])}<br>
+                        <strong>Explicación:</strong> {_esc(example_data["explanation"])}
                     </div>
                 </div>
             """)
@@ -415,44 +439,39 @@ class MetricsDocumentationGenerator:
         return "".join(html_examples)
 
     def _get_metric_thresholds(self, metric) -> str:
-        """Obtiene y formatea los umbrales de una métrica."""
+        """Obtiene y formatea los umbrales activos de una métrica.
+
+        Usa ``ThresholdConfig`` para reflejar el perfil activo y los umbrales
+        personalizados; si no están disponibles recurre a los umbrales por defecto
+        de la métrica. Los rangos siguen la semántica de
+        ``ThresholdConfig.interpret_value``: ``< low``, ``[low, medium)``,
+        ``[medium, high)`` y ``≥ high``.
+        """
         try:
-            thresholds = metric.get_default_thresholds()
+            try:
+                thresholds = get_threshold_config().get_thresholds(metric.name)
+            except Exception:
+                thresholds = metric.get_default_thresholds()
 
-            threshold_items = []
+            low = _esc(_format_threshold(thresholds["low"]))
+            medium = _esc(_format_threshold(thresholds["medium"]))
+            high = _esc(_format_threshold(thresholds["high"]))
 
-            # Determinar rangos basados en umbrales
-            low = thresholds.get("low", 0)
-            medium = thresholds.get("medium", 0)
-            high = thresholds.get("high", 0)
-
-            threshold_items.append(f"""
-                <div class='threshold-item excellent'>
-                    <span class='threshold-range'>≤ {low}</span>
-                    <span class='threshold-label'>Excelente</span>
+            ranges = (
+                ("excellent", f"&lt; {low}", "Excelente"),
+                ("good", f"{low} - {medium}", "Bueno"),
+                ("warning", f"{medium} - {high}", "Precaución"),
+                ("critical", f"≥ {high}", "Crítico"),
+            )
+            threshold_items = [
+                f"""
+                <div class='threshold-item {css_class}'>
+                    <span class='threshold-range'>{value_range}</span>
+                    <span class='threshold-label'>{label}</span>
                 </div>
-            """)
-
-            threshold_items.append(f"""
-                <div class='threshold-item good'>
-                    <span class='threshold-range'>{low + 0.1:.1f} - {medium}</span>
-                    <span class='threshold-label'>Bueno</span>
-                </div>
-            """)
-
-            threshold_items.append(f"""
-                <div class='threshold-item warning'>
-                    <span class='threshold-range'>{medium + 0.1:.1f} - {high}</span>
-                    <span class='threshold-label'>Precaución</span>
-                </div>
-            """)
-
-            threshold_items.append(f"""
-                <div class='threshold-item critical'>
-                    <span class='threshold-range'>&gt; {high}</span>
-                    <span class='threshold-label'>Crítico</span>
-                </div>
-            """)
+            """
+                for css_class, value_range, label in ranges
+            ]
 
             return f"<div class='thresholds-grid'>{''.join(threshold_items)}</div>"
 
@@ -469,7 +488,7 @@ class MetricsDocumentationGenerator:
             "🏗️ Diseño": "Las métricas de diseño analizan la calidad arquitectónica y los patrones de diseño orientado a objetos utilizados en el código.",
         }
 
-        return f"<p>{descriptions.get(category, 'Descripción no disponible')}</p>"
+        return f"<p>{_esc(descriptions.get(category, 'Descripción no disponible'))}</p>"
 
     def _get_metric_display_name(self, metric: Any) -> str:
         """Convierte el nombre técnico a un nombre legible."""
@@ -497,8 +516,6 @@ class MetricsDocumentationGenerator:
 
     def _sanitize_id(self, text: str) -> str:
         """Convierte texto a ID válido para HTML."""
-        import re
-
         # Remover emojis y caracteres especiales
         sanitized = re.sub(r"[^\w\s-]", "", text)
         # Reemplazar espacios con guiones

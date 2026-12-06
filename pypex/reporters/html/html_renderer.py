@@ -1,5 +1,12 @@
-"""Renderizador de secciones HTML para el reporte PyPex."""
+"""Renderizador de secciones HTML para el reporte PyPex.
 
+Todo dato procedente del análisis (nombres, rutas, errores, recomendaciones,
+valores de métricas...) se considera no confiable y se escapa con
+:func:`html.escape` antes de interpolarlo en el HTML.
+"""
+
+import html
+import math
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +22,39 @@ from pypex.metrics import MetricNotFoundError, get_registry
 from .html_formatter import HTMLFormatter
 from .metrics_documentation import MetricsDocumentationGenerator
 from .package_organizer import PackageNode, PackageOrganizer
+
+# Perfiles de umbrales que acepta ``showAnalysisHelp`` en el JavaScript del reporte
+_VALID_THRESHOLD_PROFILES = frozenset({"strict", "normal", "permissive"})
+
+# Fragmentos que delatan métricas internas que no deben mostrarse en el reporte
+_EXCLUDED_PROJECT_METRIC_KEYWORDS = ("debug", "raw", "temp")
+
+
+def _esc(value: Any) -> str:
+    """Escapa cualquier valor para interpolarlo de forma segura en HTML (texto o atributo)."""
+    return html.escape(str(value), quote=True)
+
+
+def _format_metric_value(value: Any) -> str:
+    """Formatea un valor de métrica de forma legible (sin escapar)."""
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return str(value)
+        if value.is_integer():
+            return str(int(value))
+        return f"{value:.3f}" if abs(value) < 1 else f"{value:.2f}"
+    return str(value)
+
+
+def _is_empty_metric_value(value: Any) -> bool:
+    """Indica si un valor de métrica está vacío y no merece mostrarse."""
+    if value is None:
+        return True
+    if isinstance(value, (dict, list, tuple, set, str)):
+        return len(value) == 0
+    return False
 
 
 class HTMLRenderer:
@@ -57,7 +97,7 @@ class HTMLRenderer:
                 f"""
             <details class='package-group'>
                 <summary class='package-header' style='{indent_style}'>
-                    <span class='folder-content'>{child_node.name}</span>
+                    <span class='folder-content'>{child_node.icon} {_esc(child_node.name)}</span>
                 </summary>
                 <div class="package-contents">
             """
@@ -87,7 +127,7 @@ class HTMLRenderer:
             )
 
             for rel_path, file_result in sorted_files:
-                module_name = file_result.module_name
+                module_name = _esc(file_result.module_name)
                 file_id = self.formatter.safe_id(rel_path)
                 file_icon = self.organizer._get_file_icon(file_result) if self.organizer else "🐍"
 
@@ -95,7 +135,7 @@ class HTMLRenderer:
                 file_indent_style = f"padding-left: {(depth + 1) * 16 + 32}px" if depth > 0 else ""
 
                 html_parts.append(
-                    f'<li><a href="#file_{file_id}" title="{rel_path}" style="{file_indent_style}">{file_icon} {module_name}</a></li>'
+                    f'<li><a href="#file_{file_id}" title="{_esc(rel_path)}" style="{file_indent_style}">{file_icon} {module_name}</a></li>'
                 )
 
             if not is_root and node.children:
@@ -112,8 +152,8 @@ class HTMLRenderer:
         """Renderiza errores globales del proyecto."""
         error_items = []
         for error in errors:
-            severity_class = f"error-{error.severity.value}"
-            error_items.append(f'<li class="{severity_class}">{error}</li>')
+            severity_class = _esc(f"error-{error.severity.value}")
+            error_items.append(f'<li class="{severity_class}">{_esc(error)}</li>')
 
         return f"""
         <div class='card error-card'>
@@ -150,7 +190,7 @@ class HTMLRenderer:
             <div class='stats-grid'>
                 <div class='stat-item'>
                     <span class='stat-label'>Nombre</span>
-                    <span class='stat-value'>{results.project_name}</span>
+                    <span class='stat-value'>{_esc(results.project_name)}</span>
                 </div>
                 <div class='stat-item'>
                     <span class='stat-label'>Archivos Totales</span>
@@ -188,7 +228,7 @@ class HTMLRenderer:
         """Renderiza la sección de calidad."""
         recommendations_html = ""
         if quality_report["recommendations"]:
-            rec_items = [f"<li>{rec}</li>" for rec in quality_report["recommendations"]]
+            rec_items = [f"<li>{_esc(rec)}</li>" for rec in quality_report["recommendations"]]
             recommendations_html = f"<ul class='recommendations-list'>{''.join(rec_items)}</ul>"
         else:
             recommendations_html = (
@@ -198,18 +238,19 @@ class HTMLRenderer:
         quality_class = self.formatter.get_quality_class(quality_report["overall_quality_score"])
 
         # Obtener información del threshold profile
+        # Restringir el perfil a valores conocidos: se interpola en un argumento JS
         threshold_profile = quality_report.get("threshold_profile", "normal")
-        threshold_level = quality_report.get("threshold_level", "medium")
+        if threshold_profile not in _VALID_THRESHOLD_PROFILES:
+            threshold_profile = "normal"
+        threshold_level = _esc(str(quality_report.get("threshold_level", "medium")).upper())
 
         # Determinar título y descripción según el profile
         if threshold_profile == "permissive":
             title = "🎯 Análisis de Calidad - Detección Inclusiva"
-            profile_description = (
-                f"Thresholds {threshold_level.upper()} (detección inclusiva de problemas)"
-            )
+            profile_description = f"Thresholds {threshold_level} (detección inclusiva de problemas)"
         else:  # normal
             title = "🎯 Análisis de Calidad - Detección Balanceada"
-            profile_description = f"Thresholds {threshold_level.upper()} (detección balanceada)"
+            profile_description = f"Thresholds {threshold_level} (detección balanceada)"
 
         return f"""
         <div class='card quality-card' id='quality'>
@@ -231,15 +272,15 @@ class HTMLRenderer:
                     </div>
                     <div class='quality-item'>
                         <span class='label'>Entidades Analizadas:</span>
-                        <span class='value'>{quality_report["total_entities"]}</span>
+                        <span class='value'>{_esc(quality_report["total_entities"])}</span>
                     </div>
                     <div class='quality-item'>
                         <span class='label'>Archivos con Problemas:</span>
-                        <span class='value'>{quality_report["files_with_issues"]}</span>
+                        <span class='value'>{_esc(quality_report["files_with_issues"])}</span>
                     </div>
                     <div class='quality-item'>
                         <span class='label'>Errores Críticos:</span>
-                        <span class='value error'>{quality_report["critical_errors"]}</span>
+                        <span class='value error'>{_esc(quality_report["critical_errors"])}</span>
                     </div>
                 </div>
             </div>
@@ -291,7 +332,7 @@ class HTMLRenderer:
         if not project_metrics.metrics:
             return ""
 
-        # Filtrar métricas para mostrar solo valores generales del proyecto
+        # Filtrar métricas internas o vacías
         clean_metrics = self._filter_project_metrics(project_metrics.metrics)
 
         if not clean_metrics:
@@ -299,10 +340,10 @@ class HTMLRenderer:
 
         metrics_rows = []
         for metric_name, metric_value in clean_metrics.items():
+            # get_metric_tooltip ya devuelve texto escapado
             tooltip = self.formatter.get_metric_tooltip(metric_name)
-
-            # Agregar información adicional al tooltip si es una métrica del proyecto
             enhanced_tooltip = f"{tooltip} | Métrica de proyecto"
+            readable_metric = metric_name.replace("_", " ").title()
 
             if isinstance(metric_value, dict):
                 components_html = "<ul class='metric-components'>"
@@ -310,16 +351,26 @@ class HTMLRenderer:
                     comp_class = self.formatter.get_metric_color_class(
                         f"{metric_name}.{comp_name}", comp_value
                     )
-                    # Tooltip para componentes de métricas de proyecto
-                    comp_tooltip = f"Proyecto - {metric_name.replace('_', ' ').title()}: {comp_name.replace('_', ' ').title()} = {comp_value}"
-                    components_html += f"<li class='{comp_class}' title='{comp_tooltip}'>{comp_name}: {comp_value}</li>"
+                    formatted_value = _format_metric_value(comp_value)
+                    comp_tooltip = _esc(
+                        f"Proyecto - {readable_metric}: "
+                        f"{str(comp_name).replace('_', ' ').title()} = {formatted_value}"
+                    )
+                    components_html += (
+                        f"<li class='{comp_class}' title='{comp_tooltip}'>"
+                        f"{_esc(comp_name)}: {_esc(formatted_value)}</li>"
+                    )
                 components_html += "</ul>"
                 value_cell = components_html
             else:
                 color_class = self.formatter.get_metric_color_class(metric_name, metric_value)
-                value_cell = f"<span class='{color_class}'>{metric_value}</span>"
+                value_cell = (
+                    f"<span class='{color_class}'>{_esc(_format_metric_value(metric_value))}</span>"
+                )
 
-            display_name = metric_name.replace("_summary", " (Resumen)").replace("_", " ").title()
+            display_name = _esc(
+                metric_name.replace("_summary", " (Resumen)").replace("_", " ").title()
+            )
             metrics_rows.append(
                 f"""
             <tr>
@@ -347,24 +398,31 @@ class HTMLRenderer:
         """
 
     def _filter_project_metrics(self, metrics: dict[str, Any]) -> dict[str, Any]:
-        """Filtra métricas de proyecto para mostrar solo las relevantes."""
-        filtered = {}
+        """Filtra las métricas de proyecto descartando las internas y las vacías.
 
-        # Incluir métricas que contengan estas palabras clave
-        include_keywords = [
-            "project",
-            "total",
-            "summary",
-            "overall",
-            "average",
-        ]
+        Las claves reales de ``ProjectAnalysisResult.project_metrics.metrics`` son los
+        nombres de las métricas (``halstead``, ``fan_in_out``, ``advanced_coupling``,
+        ``lines_of_code``...), por lo que se conservan todas salvo las de depuración
+        (``debug``/``raw``/``temp`` en el nombre) y las que no tienen valores.
+        """
+        filtered: dict[str, Any] = {}
 
         for metric_name, metric_value in metrics.items():
-            metric_lower = metric_name.lower()
-            if any(keyword in metric_lower for keyword in include_keywords):
-                # Excluir métricas muy específicas o de debugging
-                if not any(exclude in metric_lower for exclude in ["debug", "raw", "temp"]):
-                    filtered[metric_name] = metric_value
+            metric_lower = str(metric_name).lower()
+            if any(exclude in metric_lower for exclude in _EXCLUDED_PROJECT_METRIC_KEYWORDS):
+                continue
+
+            if isinstance(metric_value, dict):
+                metric_value = {
+                    comp: value
+                    for comp, value in metric_value.items()
+                    if not _is_empty_metric_value(value)
+                }
+
+            if _is_empty_metric_value(metric_value):
+                continue
+
+            filtered[metric_name] = metric_value
 
         return filtered
 
@@ -404,7 +462,7 @@ class HTMLRenderer:
             html_parts.append(
                 f"""
             <div class='package-section' style='margin-left: {depth * 20}px'>
-                <h3 class='package-title'>{child_node.name}</h3>
+                <h3 class='package-title'>{child_node.icon} {_esc(child_node.name)}</h3>
                 <div class='package-modules'>
             """
             )
@@ -433,12 +491,12 @@ class HTMLRenderer:
                 <div class="file-header-content">
                     <div class="file-info">
                         <span class="expand-arrow"></span>
-                        <span class="file-icon-name">{file_icon} {file_result.module_name} {error_indicator}</span>
-                        <span class='file-path' title="{file_result.file_path}">{file_path}</span>
+                        <span class="file-icon-name">{file_icon} {_esc(file_result.module_name)} {error_indicator}</span>
+                        <span class='file-path' title="{_esc(file_result.file_path)}">{_esc(file_path)}</span>
                     </div>
                     <div class='file-stats'>
-                        <span class='stat'>{file_result.line_count} líneas</span>
-                        <span class='stat'>{file_result.file_size} bytes</span>
+                        <span class='stat'>{_esc(file_result.line_count)} líneas</span>
+                        <span class='stat'>{_esc(file_result.file_size)} bytes</span>
                         {'<span class="stat error-stat">Con Errores</span>' if not file_result.was_successful else ""}
                     </div>
                 </div>
@@ -448,7 +506,7 @@ class HTMLRenderer:
 
         # Errores si existen
         if file_result.errors:
-            error_items = [f"<li>{error}</li>" for error in file_result.errors]
+            error_items = [f"<li>{_esc(error)}</li>" for error in file_result.errors]
             content += f"""
             <div class='file-errors'>
                 <h5>❌ Errores</h5>
@@ -489,7 +547,7 @@ class HTMLRenderer:
                 f"""
             <details class='entity-container {metric_class}'>
                 <summary>
-                    <span class="entity-header">{entity.entity_type.title()}: {entity.name}</span>
+                    <span class="entity-header">{_esc(entity.entity_type.title())}: {_esc(entity.name)}</span>
                 </summary>
                 <div class='entity-content'>
                     {self.render_entity_metrics(entity.entity_type, entity.metrics)}
@@ -540,7 +598,7 @@ class HTMLRenderer:
             children_html.append(
                 f"""
             <div class='child-entity'>
-                <h6>{child.entity_type.title()}: {child.name}</h6>
+                <h6>{_esc(child.entity_type.title())}: {_esc(child.name)}</h6>
                 {self.render_entity_metrics(child.entity_type, child.metrics, is_child=True)}
             </div>
             """
@@ -562,6 +620,7 @@ class HTMLRenderer:
 
         metrics_rows = []
         for metric_name, metric_value in metrics.metrics.items():
+            # get_metric_tooltip ya devuelve texto escapado: no volver a escaparlo
             tooltip = self.formatter.get_metric_tooltip(metric_name)
             color_class = self.formatter.get_metric_color_class(metric_name, metric_value)
 
@@ -570,7 +629,7 @@ class HTMLRenderer:
 
             # Mejorar tooltip con información adicional si está disponible
             if interpretation:
-                enhanced_tooltip = f"{tooltip} | Nivel actual: {interpretation}"
+                enhanced_tooltip = f"{tooltip} | Nivel actual: {_esc(interpretation)}"
             else:
                 enhanced_tooltip = tooltip
 
@@ -584,27 +643,31 @@ class HTMLRenderer:
                         f"{metric_name}.{comp_name}", comp_value
                     )
                     comp_badge = (
-                        f"<span class='metric-badge {comp_class}'>{comp_interpretation}</span>"
+                        f"<span class='metric-badge {comp_class}'>{_esc(comp_interpretation)}</span>"
                         if comp_interpretation
                         else ""
                     )
                     # Tooltip para componentes individuales
-                    comp_tooltip = f"{metric_name.replace('_', ' ').title()} - {comp_name.replace('_', ' ').title()}: {comp_value}"
-                    components_html += f"<li class='{comp_class}' title='{comp_tooltip}'>{comp_name}: {comp_value} {comp_badge}</li>"
+                    comp_tooltip = _esc(
+                        f"{metric_name.replace('_', ' ').title()} - "
+                        f"{str(comp_name).replace('_', ' ').title()}: {comp_value}"
+                    )
+                    components_html += (
+                        f"<li class='{comp_class}' title='{comp_tooltip}'>"
+                        f"{_esc(comp_name)}: {_esc(comp_value)} {comp_badge}</li>"
+                    )
                 components_html += "</ul>"
                 value_cell = components_html
             else:
                 interpretation_badge = (
-                    f"<span class='metric-badge {color_class}'>{interpretation}</span>"
+                    f"<span class='metric-badge {color_class}'>{_esc(interpretation)}</span>"
                     if interpretation
                     else ""
                 )
-                value_cell = (
-                    f"<span class='{color_class}'>{metric_value}</span> {interpretation_badge}"
-                )
+                value_cell = f"<span class='{color_class}'>{_esc(metric_value)}</span> {interpretation_badge}"
 
             # Formatear nombre de métrica de forma más legible
-            display_name = metric_name.replace("_", " ").title()
+            display_name = _esc(metric_name.replace("_", " ").title())
 
             metrics_rows.append(
                 f"""
@@ -647,8 +710,8 @@ class HTMLRenderer:
             data_rows.append(
                 f"""
             <tr>
-                <td>{key}</td>
-                <td>{value}</td>
+                <td>{_esc(key)}</td>
+                <td>{_esc(value)}</td>
             </tr>
             """
             )
@@ -717,7 +780,7 @@ class HTMLRenderer:
 
         recommendations_html = ""
         if advanced_report.get("recommendations"):
-            rec_items = [f"<li>{rec}</li>" for rec in advanced_report["recommendations"]]
+            rec_items = [f"<li>{_esc(rec)}</li>" for rec in advanced_report["recommendations"]]
             recommendations_html = f"""
             <div class='advanced-recommendations-list'>
                 <h4>💡 Recomendaciones Críticas</h4>
@@ -754,7 +817,7 @@ class HTMLRenderer:
                     </div>
                     <div class='quality-item quality-item-light'>
                         <span class='label'>Entidades Analizadas:</span>
-                        <span class='value'>{advanced_report.get("total_entities_analyzed", 0)}</span>
+                        <span class='value'>{_esc(advanced_report.get("total_entities_analyzed", 0))}</span>
                     </div>
                     <div class='quality-item quality-item-light'>
                         <span class='label'>Métricas Evaluadas:</span>
@@ -762,7 +825,7 @@ class HTMLRenderer:
                     </div>
                     <div class='quality-item quality-item-light'>
                         <span class='label'>Problemas Críticos:</span>
-                        <span class='value error'>{advanced_report.get("total_problems", 0)}</span>
+                        <span class='value error'>{_esc(advanced_report.get("total_problems", 0))}</span>
                     </div>
                 </div>
             </div>
@@ -776,7 +839,7 @@ class HTMLRenderer:
 
     def _render_metric_analysis(self, metric_name: str, analysis: dict[str, Any]) -> str:
         """Renderiza el análisis de una métrica específica."""
-        metric_display_name = metric_name.replace("_", " ").title()
+        metric_display_name = _esc(metric_name.replace("_", " ").title())
 
         top_problematic_html = ""
         if analysis.get("top_problematic"):
@@ -786,19 +849,19 @@ class HTMLRenderer:
                 file_path = item.get("file", "")
                 if file_path and file_path != "N/A":
                     # Si es una ruta completa, obtener solo el nombre del archivo
-                    file_name = Path(file_path).name
+                    file_name = Path(str(file_path)).name
                     # Mostrar tanto el nombre como un tooltip con la ruta completa
-                    file_display = f'<span title="{file_path}">{file_name}</span>'
+                    file_display = f'<span title="{_esc(file_path)}">{_esc(file_name)}</span>'
                 else:
                     file_display = "N/A"
 
                 rows.append(
                     f"""
                 <tr>
-                    <td><code>{item.get("entity", "N/A")}</code></td>
-                    <td>{item.get("type", "N/A")}</td>
+                    <td><code>{_esc(item.get("entity", "N/A"))}</code></td>
+                    <td>{_esc(item.get("type", "N/A"))}</td>
                     <td>{file_display}</td>
-                    <td class='metric-value'>{item.get("value", "N/A")}</td>
+                    <td class='metric-value'>{_esc(item.get("value", "N/A"))}</td>
                 </tr>
                 """
                 )
@@ -826,11 +889,11 @@ class HTMLRenderer:
             <div class='metric-stats'>
                 <div class='stat-item'>
                     <span class='stat-label'>Alta Complejidad:</span>
-                    <span class='stat-value error'>{analysis.get("high_complexity_entities", 0)}</span>
+                    <span class='stat-value error'>{_esc(analysis.get("high_complexity_entities", 0))}</span>
                 </div>
                 <div class='stat-item'>
                     <span class='stat-label'>Complejidad Media:</span>
-                    <span class='stat-value warning'>{analysis.get("medium_complexity_entities", 0)}</span>
+                    <span class='stat-value warning'>{_esc(analysis.get("medium_complexity_entities", 0))}</span>
                 </div>
             </div>
 

@@ -200,12 +200,13 @@ function initializeSearch() {
     const searchInput = document.getElementById('module-search');
     if (!searchInput) return;
 
-    const explorerContent = document.querySelector('.explorer-content');
+    const explorerContent = document.querySelector('.explorer-panel .explorer-content') ||
+                            document.querySelector('.explorer-content');
     if (!explorerContent) return;
 
-    // Store the original content to restore when search is cleared
-    const originalContent = explorerContent.innerHTML;
-
+    // El filtrado es in-place (clases CSS), así que los listeners del árbol se conservan.
+    // Se guarda el estado .open de los <details> al iniciar la búsqueda para restaurarlo.
+    const searchState = { savedOpenStates: null };
     let searchTimeout;
 
     searchInput.addEventListener('input', function() {
@@ -214,172 +215,172 @@ function initializeSearch() {
 
         // Debounce search
         searchTimeout = setTimeout(() => {
-            performHierarchicalSearch(query, explorerContent, originalContent);
+            performHierarchicalSearch(query, explorerContent, searchState);
         }, 150);
     });
 
     // Clear search on escape
     searchInput.addEventListener('keydown', function(e) {
         if (e.key === 'Escape') {
+            clearTimeout(searchTimeout);
             this.value = '';
-            explorerContent.innerHTML = originalContent;
+            performHierarchicalSearch('', explorerContent, searchState);
             this.blur();
         }
     });
 }
 
-function performHierarchicalSearch(query, explorerContent, originalContent) {
+function performHierarchicalSearch(query, explorerContent, searchState) {
+    clearSearchHighlights(explorerContent);
+
     if (query.length < 2) {
-        // Restore original content when search is empty
-        explorerContent.innerHTML = originalContent;
+        clearSearchFilter(explorerContent, searchState);
         return;
     }
 
-    // Clone the original content to work with
-    const tempContainer = document.createElement('div');
-    tempContainer.innerHTML = originalContent;
-
-    // Find all matching elements (modules and folders)
-    const allLinks = tempContainer.querySelectorAll('a[href], .package-header .folder-content');
-    const matchingElements = new Set();
-    const ancestorElements = new Set();
-
-    // Find direct matches
-    allLinks.forEach(element => {
-        const text = element.textContent.toLowerCase();
-        const title = (element.getAttribute('title') || '').toLowerCase();
-
-        if (text.includes(query) || title.includes(query)) {
-            matchingElements.add(element);
-            // Add all ancestors of matching elements
-            addAncestorsToSet(element, ancestorElements);
-        }
-    });
-
-    // Filter the hierarchy: remove elements that don't match and don't contain matches
-    filterHierarchy(tempContainer, matchingElements, ancestorElements);
-
-    // Highlight search terms in the filtered content
-    highlightSearchTermsInHierarchy(tempContainer, query);
-
-    // Update the explorer content
-    explorerContent.innerHTML = tempContainer.innerHTML;
-
-    // Auto-expand filtered results
-    tempContainer.querySelectorAll('details').forEach(details => {
-        details.open = true;
-    });
-
-    // Copy the open state to the actual DOM
-    explorerContent.querySelectorAll('details').forEach(details => {
-        details.open = true;
-    });
-}
-
-function addAncestorsToSet(element, ancestorSet) {
-    let current = element.parentElement;
-    while (current) {
-        if (current.classList.contains('package-group') ||
-            current.classList.contains('package-tree') ||
-            current.classList.contains('explorer-content')) {
-            ancestorSet.add(current);
-        }
-        current = current.parentElement;
+    // Guardar el estado .open previo solo al comenzar una búsqueda
+    if (!searchState.savedOpenStates) {
+        searchState.savedOpenStates = new Map();
+        explorerContent.querySelectorAll('details').forEach(details => {
+            searchState.savedOpenStates.set(details, details.open);
+        });
     }
-}
 
-function filterHierarchy(container, matchingElements, ancestorElements) {
-    // Remove non-matching package groups and files
-    const packageGroups = container.querySelectorAll('.package-group');
-    packageGroups.forEach(group => {
-        const hasMatchingDescendants = hasMatchingContent(group, matchingElements, ancestorElements);
-        if (!hasMatchingDescendants) {
-            group.remove();
-        }
+    explorerContent.querySelectorAll('.search-hidden').forEach(element => {
+        element.classList.remove('search-hidden');
     });
 
-    // Remove non-matching files from module lists
-    const moduleListItems = container.querySelectorAll('.module-list li');
-    moduleListItems.forEach(item => {
+    // Archivos: visibles solo si coinciden
+    explorerContent.querySelectorAll('.module-list li').forEach(item => {
         const link = item.querySelector('a');
-        if (link && !matchingElements.has(link)) {
-            item.remove();
+        const matches = link ? elementMatchesQuery(link, query) : false;
+        item.classList.toggle('search-hidden', !matches);
+    });
+
+    // Carpetas cuyo nombre coincide: se muestran con todo su contenido
+    const groups = Array.from(explorerContent.querySelectorAll('.package-group'));
+    const matchedGroups = groups.filter(group => {
+        const header = group.querySelector(':scope > summary .folder-content');
+        return header ? elementMatchesQuery(header, query) : false;
+    });
+
+    matchedGroups.forEach(group => {
+        group.querySelectorAll('.module-list li').forEach(item => {
+            item.classList.remove('search-hidden');
+        });
+    });
+
+    groups.forEach(group => {
+        const visible = matchedGroups.some(matched => matched.contains(group) || group.contains(matched)) ||
+                        group.querySelector('.module-list li:not(.search-hidden)') !== null;
+        group.classList.toggle('search-hidden', !visible);
+        if (visible) {
+            group.open = true;
         }
     });
 
-    // Remove empty package groups
-    container.querySelectorAll('.package-group').forEach(group => {
-        const hasContent = group.querySelector('.module-list li') ||
-                          group.querySelector('.package-group');
-        if (!hasContent) {
-            group.remove();
-        }
-    });
+    highlightSearchTermsInHierarchy(explorerContent, query);
 }
 
-function hasMatchingContent(element, matchingElements, ancestorElements) {
-    // Check if this element or any descendant is a match or ancestor
-    if (ancestorElements.has(element)) {
-        return true;
-    }
+function clearSearchFilter(explorerContent, searchState) {
+    explorerContent.querySelectorAll('.search-hidden').forEach(element => {
+        element.classList.remove('search-hidden');
+    });
 
-    // Check for matching links within this element
-    const links = element.querySelectorAll('a');
-    for (const link of links) {
-        if (matchingElements.has(link)) {
-            return true;
+    if (searchState.savedOpenStates) {
+        searchState.savedOpenStates.forEach((wasOpen, details) => {
+            details.open = wasOpen;
+        });
+        searchState.savedOpenStates = null;
+    }
+}
+
+function clearSearchHighlights(container) {
+    const parents = new Set();
+    container.querySelectorAll('mark.search-highlight').forEach(mark => {
+        const parent = mark.parentNode;
+        if (!parent) return;
+        parent.replaceChild(document.createTextNode(mark.textContent), mark);
+        parents.add(parent);
+    });
+    parents.forEach(parent => parent.normalize());
+}
+
+function isInsideSvg(node) {
+    const parent = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    return Boolean(parent && parent.closest('svg'));
+}
+
+function getSearchableText(element) {
+    // Ignora el texto de los iconos SVG (<title>) para no generar falsos positivos
+    let text = '';
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, null);
+    let node;
+    while ((node = walker.nextNode())) {
+        if (!isInsideSvg(node)) {
+            text += node.nodeValue;
         }
     }
+    return text.toLowerCase();
+}
 
-    // Check for matching folder headers
-    const folderHeaders = element.querySelectorAll('.folder-content');
-    for (const header of folderHeaders) {
-        if (matchingElements.has(header)) {
-            return true;
-        }
-    }
-
-    return false;
+function elementMatchesQuery(element, query) {
+    // initializeTooltips() mueve 'title' a 'data-tooltip': comprobar ambos
+    const title = (element.getAttribute('title') || '').toLowerCase();
+    const tooltip = (element.getAttribute('data-tooltip') || '').toLowerCase();
+    return getSearchableText(element).includes(query) || title.includes(query) || tooltip.includes(query);
 }
 
 function highlightSearchTermsInHierarchy(container, query) {
     if (!query || query.length < 2) return;
 
-    const regex = new RegExp(`(${escapeRegExp(query)})`, 'gi');
+    const lowerQuery = query.toLowerCase();
 
-    // Highlight in links and headers
     container.querySelectorAll('a, .folder-content').forEach(element => {
-        if (element.children.length === 0) { // Only text nodes
-            const originalText = element.textContent;
-            if (originalText.toLowerCase().includes(query)) {
-                element.innerHTML = originalText.replace(regex, '<mark style="background: var(--color-secondary); color: white; padding: 1px 2px; border-radius: 2px;">$1</mark>');
-            }
-        } else {
-            // Handle elements with children (like icons)
-            const walker = document.createTreeWalker(
-                element,
-                NodeFilter.SHOW_TEXT,
-                null,
-                false
-            );
+        if (element.closest('.search-hidden')) return;
 
-            const textNodes = [];
-            let node;
-            while (node = walker.nextNode()) {
-                if (node.nodeValue.trim()) {
-                    textNodes.push(node);
-                }
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, null);
+        const textNodes = [];
+        let node;
+        while ((node = walker.nextNode())) {
+            // Saltar nodos de texto dentro de <svg> para no romper el <title> de los iconos
+            if (isInsideSvg(node)) continue;
+            if (node.nodeValue.toLowerCase().includes(lowerQuery)) {
+                textNodes.push(node);
             }
-
-            textNodes.forEach(textNode => {
-                if (textNode.nodeValue.toLowerCase().includes(query)) {
-                    const span = document.createElement('span');
-                    span.innerHTML = textNode.nodeValue.replace(regex, '<mark style="background: var(--color-secondary); color: white; padding: 1px 2px; border-radius: 2px;">$1</mark>');
-                    textNode.parentNode.replaceChild(span, textNode);
-                }
-            });
         }
+
+        textNodes.forEach(textNode => highlightTextNode(textNode, query));
     });
+}
+
+function highlightTextNode(textNode, query) {
+    // Construcción segura con nodos DOM: el texto nunca se interpreta como HTML
+    const text = textNode.nodeValue;
+    const regex = new RegExp(escapeRegExp(query), 'gi');
+    const fragment = document.createDocumentFragment();
+    let lastIndex = 0;
+    let match;
+
+    while ((match = regex.exec(text)) !== null) {
+        if (match[0].length === 0) break;
+        if (match.index > lastIndex) {
+            fragment.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+        }
+        const mark = document.createElement('mark');
+        mark.className = 'search-highlight';
+        mark.textContent = match[0];
+        fragment.appendChild(mark);
+        lastIndex = match.index + match[0].length;
+    }
+
+    if (lastIndex === 0) return;
+
+    if (lastIndex < text.length) {
+        fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
+    }
+
+    textNode.parentNode.replaceChild(fragment, textNode);
 }
 
 function initializeResponsive() {
@@ -468,67 +469,26 @@ function autoExpandBehavior() {
     }
 }
 
+function isEditableTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' ||
+           tagName === 'TEXTAREA' ||
+           tagName === 'SELECT' ||
+           target.isContentEditable === true;
+}
+
+function closeOpenModals() {
+    const modals = document.querySelectorAll('.analysis-help-modal, .keyboard-help-modal');
+    modals.forEach(modal => modal.remove());
+    return modals.length > 0;
+}
+
 function initializeKeyboardShortcuts() {
     document.addEventListener('keydown', function(e) {
-        // Ctrl/Cmd + F para enfocar búsqueda
-        if ((e.ctrlKey || e.metaKey) && e.key === 'f' && !e.shiftKey) {
-            const searchInput = document.getElementById('module-search');
-            if (searchInput) {
-                e.preventDefault();
-
-                // Switch to explorer tab (no need to search for specific tab since search is integrated)
-                const explorerTab = document.querySelector('.sidebar-tab[data-panel="explorer"]');
-                if (explorerTab) explorerTab.click();
-
-                searchInput.focus();
-                searchInput.select();
-            }
-        }
-
-        // Ctrl/Cmd + B para toggle sidebar
-        if ((e.ctrlKey || e.metaKey) && e.key === 'b') {
-            e.preventDefault();
-            if (window.innerWidth <= 768) {
-                toggleMobileSidebar();
-            } else {
-                toggleSidebar();
-            }
-        }
-
-        // ? para mostrar ayuda de atajos
-        if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-            e.preventDefault();
-            showKeyboardHelp();
-        }
-
-        // Numbers 1-3 para cambiar tabs del sidebar
-        if (['1', '2', '3'].includes(e.key) && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            const tabIndex = parseInt(e.key) - 1;
-            const tab = document.querySelectorAll('.sidebar-tab')[tabIndex];
-            if (tab) tab.click();
-        }
-
-        // Shortcuts específicos para cambiar contenido
-        if ((e.ctrlKey || e.metaKey) && e.key === 'a' && !e.shiftKey) {
-            e.preventDefault();
-            // Switch to analysis (Explorer tab)
-            const explorerTab = document.querySelector('.sidebar-tab[data-content="analysis"]');
-            if (explorerTab) explorerTab.click();
-        }
-
-        if ((e.ctrlKey || e.metaKey) && e.key === 'm') {
-            e.preventDefault();
-            // Switch to metrics documentation
-            const metricsTab = document.querySelector('.sidebar-tab[data-content="metrics-docs"]');
-            if (metricsTab) metricsTab.click();
-        }
-
-        // Escape para cerrar modales y limpiar búsqueda
+        // Escape para cerrar modales (ayuda de análisis y de atajos) y el sidebar móvil
         if (e.key === 'Escape') {
-            const modal = document.querySelector('.keyboard-help-modal');
-            if (modal) {
-                modal.remove();
+            if (closeOpenModals()) {
                 return;
             }
 
@@ -538,6 +498,72 @@ function initializeKeyboardShortcuts() {
                     toggleMobileSidebar();
                 }
             }
+            return;
+        }
+
+        // Con el foco en un campo editable solo se atiende Escape
+        if (isEditableTarget(e.target)) {
+            return;
+        }
+
+        const hasModifier = e.ctrlKey || e.metaKey;
+        const key = (e.key || '').toLowerCase();
+
+        // Ctrl/Cmd + F para enfocar búsqueda
+        if (hasModifier && key === 'f' && !e.shiftKey && !e.altKey) {
+            const searchInput = document.getElementById('module-search');
+            if (searchInput) {
+                e.preventDefault();
+
+                const explorerTab = document.querySelector('.sidebar-tab[data-panel="explorer"]');
+                if (explorerTab) explorerTab.click();
+
+                searchInput.focus();
+                searchInput.select();
+            }
+            return;
+        }
+
+        // Ctrl/Cmd + B para toggle sidebar
+        if (hasModifier && key === 'b' && !e.shiftKey && !e.altKey) {
+            e.preventDefault();
+            if (window.innerWidth <= 768) {
+                toggleMobileSidebar();
+            } else {
+                toggleSidebar();
+            }
+            return;
+        }
+
+        // ? para mostrar ayuda de atajos
+        if (e.key === '?' && !hasModifier && !e.altKey) {
+            e.preventDefault();
+            showKeyboardHelp();
+            return;
+        }
+
+        // Ctrl/Cmd + 1-3 para cambiar tabs del sidebar
+        if (hasModifier && !e.shiftKey && !e.altKey && ['1', '2', '3'].includes(e.key)) {
+            e.preventDefault();
+            const tabIndex = parseInt(e.key, 10) - 1;
+            const tab = document.querySelectorAll('.sidebar-tab')[tabIndex];
+            if (tab) tab.click();
+            return;
+        }
+
+        // Alt + A para ver el análisis (no secuestra Ctrl+A / Seleccionar todo)
+        if (e.altKey && !hasModifier && !e.shiftKey && (e.code === 'KeyA' || key === 'a')) {
+            e.preventDefault();
+            const explorerTab = document.querySelector('.sidebar-tab[data-content="analysis"]');
+            if (explorerTab) explorerTab.click();
+            return;
+        }
+
+        // Ctrl/Cmd + M para ver la documentación de métricas
+        if (hasModifier && key === 'm' && !e.shiftKey && !e.altKey) {
+            e.preventDefault();
+            const metricsTab = document.querySelector('.sidebar-tab[data-content="metrics-docs"]');
+            if (metricsTab) metricsTab.click();
         }
     });
 }
@@ -572,7 +598,7 @@ function showKeyboardHelp() {
                         </div>
                         <div class="shortcut-item" style="display: flex; justify-content: space-between; padding: 0.5rem 0; border-bottom: 1px solid var(--color-border);">
                             <span>Ver análisis del proyecto</span>
-                            <kbd style="background: var(--color-background); padding: 0.25rem 0.5rem; border-radius: var(--border-radius-sm); font-family: var(--font-family-mono); border: 1px solid var(--color-border);">Ctrl+A</kbd>
+                            <kbd style="background: var(--color-background); padding: 0.25rem 0.5rem; border-radius: var(--border-radius-sm); font-family: var(--font-family-mono); border: 1px solid var(--color-border);">Alt+A</kbd>
                         </div>
                         <div class="shortcut-item" style="display: flex; justify-content: space-between; padding: 0.5rem 0; border-bottom: 1px solid var(--color-border);">
                             <span>Ver documentación métricas</span>
@@ -587,11 +613,14 @@ function showKeyboardHelp() {
                             <kbd style="background: var(--color-background); padding: 0.25rem 0.5rem; border-radius: var(--border-radius-sm); font-family: var(--font-family-mono); border: 1px solid var(--color-border);">?</kbd>
                         </div>
                         <div class="shortcut-item" style="display: flex; justify-content: space-between; padding: 0.5rem 0;">
-                            <span>Cerrar modal/menú</span>
+                            <span>Cerrar modal/menú o limpiar búsqueda</span>
                             <kbd style="background: var(--color-background); padding: 0.25rem 0.5rem; border-radius: var(--border-radius-sm); font-family: var(--font-family-mono); border: 1px solid var(--color-border);">Esc</kbd>
                         </div>
                     </div>
                 </div>
+                <p style="margin-top: 1rem; font-size: 0.85rem; color: var(--color-text-secondary);">
+                    Mientras escribes en un campo de texto solo está activo <kbd>Esc</kbd>.
+                </p>
                 <div style="margin-top: 1.5rem; text-align: center;">
                     <button onclick="this.closest('.keyboard-help-modal').remove()"
                             style="padding: 0.75rem 1.5rem; background: var(--color-secondary); color: white; border: none; border-radius: var(--border-radius-md); cursor: pointer; font-size: 0.9rem; transition: background-color var(--transition-fast);">
