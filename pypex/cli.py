@@ -95,6 +95,59 @@ def load_config_file(config_path: str) -> dict:
     return config
 
 
+_STR_CONFIG_KEYS = (
+    "output_path",
+    "output",
+    "output_format",
+    "format",
+    "thresholds_profile",
+    "verbosity",
+)
+_STR_LIST_CONFIG_KEYS = ("ignore_patterns", "metrics", "exclude_metrics")
+
+
+def validate_config_types(config: dict[str, Any], config_path: str) -> None:
+    """Valida los tipos de los campos de un archivo de configuración.
+
+    Los valores nulos se consideran "no definidos" y se aceptan.
+
+    Args:
+        config: Configuración cargada del archivo.
+        config_path: Ruta del archivo (solo para los mensajes de error).
+
+    Raises:
+        click.ClickException: Si algún campo tiene un tipo inválido.
+    """
+
+    def _fail(key: str, expected: str, value: Any) -> click.ClickException:
+        return click.ClickException(
+            f"Configuración inválida en {config_path}: '{key}' debe ser {expected} "
+            f"(recibido {type(value).__name__}: {value!r})"
+        )
+
+    max_size = config.get("max_file_size")
+    if max_size is not None and (
+        not isinstance(max_size, int) or isinstance(max_size, bool) or max_size <= 0
+    ):
+        raise _fail("max_file_size", "un entero positivo", max_size)
+
+    for key in _STR_LIST_CONFIG_KEYS:
+        value = config.get(key)
+        if value is not None and (
+            not isinstance(value, list) or not all(isinstance(item, str) for item in value)
+        ):
+            raise _fail(key, "una lista de cadenas", value)
+
+    for key in _STR_CONFIG_KEYS:
+        value = config.get(key)
+        if value is not None and not isinstance(value, str):
+            raise _fail(key, "una cadena de texto", value)
+
+    thresholds_cfg = config.get("thresholds")
+    if thresholds_cfg is not None and not isinstance(thresholds_cfg, dict):
+        raise _fail("thresholds", "un diccionario", thresholds_cfg)
+
+
 def validate_metrics_list(metrics: list[str], exclude_metrics: list[str]) -> list[str]:
     """Valida y procesa la lista de métricas a usar.
 
@@ -363,6 +416,7 @@ def analyze(
         if config:
             logger.info(f"Cargando configuración desde: {config}")
             file_config = load_config_file(config)
+            validate_config_types(file_config, config)
             logger.debug(f"Configuración cargada: {file_config}")
 
         # Actualizar configuración global con los parámetros del CLI y archivo
@@ -504,7 +558,7 @@ def analyze(
         if not results.files:
             critical = [
                 e.message for e in results.global_errors if e.severity == ErrorSeverity.CRITICAL
-            ]
+            ] or [e.message for e in results.global_errors]
             detail = f" Detalle: {critical[0]}" if critical else ""
             raise click.ClickException(
                 f"No se encontraron archivos Python que analizar en '{path}'. Revisa la ruta y "

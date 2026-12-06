@@ -1366,3 +1366,84 @@ class TestAnalyzeProjectName:
         assert result.project_name == temp_project_dir.name
         assert result.root_path == temp_project_dir.resolve()
         assert result.project_metrics is not None
+
+
+class TestRealParsingOutcomes:
+    """Regresión: errores de sintaxis cuentan como fallo; fallback AST exitoso no."""
+
+    @staticmethod
+    def _analyzer():
+        return Analyzer(ASTParser(), FileProcessor())
+
+    def test_syntax_error_counts_as_failed_file(self, tmp_path):
+        (tmp_path / "good.py").write_text("def ok():\n    return 1\n")
+        (tmp_path / "bad.py").write_text("def broken(:\n    pass\n")
+
+        result = self._analyzer().analyze_project(tmp_path)
+
+        bad = next(r for p, r in result.files.items() if p.endswith("bad.py"))
+        assert bad.was_successful is False
+        assert any(e.severity >= ErrorSeverity.ERROR for e in bad.errors)
+        assert result.failed_files == 1
+        assert result.successful_files == 1
+
+    def test_single_file_syntax_error_counts_as_failed(self, tmp_path):
+        bad = tmp_path / "bad.py"
+        bad.write_text("x = (\n")
+
+        result = self._analyzer().analyze(bad)
+
+        assert result.failed_files == 1
+        assert result.successful_files == 0
+
+    def test_astroid_failure_with_ast_fallback_is_successful(
+        self, mock_file_processor, temp_python_file
+    ):
+        parser = Mock(spec=IASTParser)
+        parser.parse_with_astroid.side_effect = RuntimeError("astroid down")
+        parser.parse_file.return_value = __import__("ast").parse("x = 1\n")
+
+        result = Analyzer(parser, mock_file_processor).analyze_file(temp_python_file)
+
+        assert result.errors
+        assert all(e.severity == ErrorSeverity.WARNING for e in result.errors)
+        assert result.was_successful is True
+
+
+class TestSingleFileRespectsFileProcessor:
+    """analyze() sobre un archivo .py respeta --ignore y --max-file-size."""
+
+    def test_ignored_single_file_is_not_analyzed(self, tmp_path):
+        target = tmp_path / "test_a.py"
+        target.write_text("x = 1\n")
+        analyzer = Analyzer(ASTParser(), FileProcessor(ignore_patterns=["test_*.py"]))
+
+        result = analyzer.analyze(target)
+
+        assert result.files == {}
+        assert result.total_files == 0
+        assert result.successful_files == 0
+        assert result.failed_files == 0
+        assert result.global_errors
+        assert "patrón de exclusión" in result.global_errors[0].message
+
+    def test_oversized_single_file_is_not_analyzed(self, tmp_path):
+        target = tmp_path / "big.py"
+        target.write_text("x = 1\n" * 100)
+        analyzer = Analyzer(ASTParser(), FileProcessor(max_file_size=10))
+
+        result = analyzer.analyze(target)
+
+        assert result.files == {}
+        assert result.total_files == 0
+        assert "tamaño" in result.global_errors[0].message
+
+    def test_regular_single_file_is_still_analyzed(self, tmp_path):
+        target = tmp_path / "ok.py"
+        target.write_text("x = 1\n")
+
+        result = Analyzer(ASTParser(), FileProcessor()).analyze(target)
+
+        assert result.total_files == 1
+        assert len(result.files) == 1
+        assert result.global_errors == []

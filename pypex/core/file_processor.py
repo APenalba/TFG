@@ -37,6 +37,123 @@ DEFAULT_IGNORE_PATTERNS = [
 ]
 
 
+def _translate_bracket(pattern: str, start: int) -> tuple[str, int] | None:
+    """Traduce una clase de caracteres glob (``[abc]``, ``[!abc]``) a regex.
+
+    Args:
+        pattern: Patrón glob completo.
+        start: Índice del ``[`` de apertura.
+
+    Returns:
+        Tupla (regex, índice siguiente al ``]`` de cierre) o None si la clase no
+        está cerrada (en cuyo caso el ``[`` se trata como literal).
+    """
+    n = len(pattern)
+    i = start + 1
+    negated = False
+    if i < n and pattern[i] in "!^":
+        negated = True
+        i += 1
+    content_start = i
+    # Un ``]`` justo al abrir la clase es un literal.
+    if i < n and pattern[i] == "]":
+        i += 1
+    while i < n and pattern[i] != "]":
+        i += 1
+    if i >= n:
+        return None
+    raw = pattern[content_start:i]
+    if not raw:
+        return None
+    escaped = raw.replace("\\", "\\\\").replace("[", "\\[").replace("^", "\\^")
+    prefix = "[^/" if negated else "["
+    return f"{prefix}{escaped}]", i + 1
+
+
+def _translate_wildcard(pattern: str, i: int) -> tuple[str, int]:
+    """Traduce el comodín (``*``, ``?``, ``[...]``) o literal en ``pattern[i]``.
+
+    Returns:
+        Tupla (regex, índice siguiente).
+    """
+    ch = pattern[i]
+    if ch == "*":
+        n = len(pattern)
+        while i < n and pattern[i] == "*":
+            i += 1
+        return "[^/]*", i
+    if ch == "?":
+        return "[^/]", i + 1
+    if ch == "[":
+        bracket = _translate_bracket(pattern, i)
+        if bracket is not None:
+            return bracket
+    return re.escape(ch), i + 1
+
+
+def glob_to_regex(pattern: str) -> str | None:
+    """Convierte un patrón glob de exclusión en una expresión regular.
+
+    El patrón se evalúa contra rutas relativas en formato POSIX (``a/b/c.py``) con
+    ``re.search``; las fronteras de segmento (``/``) se respetan siempre:
+
+    * Sin ``/`` (``"test_*.py"``, ``"__pycache__"``): coincide con cualquier segmento
+      completo de la ruta, a cualquier profundidad.
+    * Con ``/`` (``"**/venv/**"``, ``"foo/**/bar.py"``, ``"tests/*"``): se ancla a la
+      ruta completa. ``**/`` inicial -> cero o más directorios, ``/**/`` intermedio ->
+      cero o más directorios, ``/**`` final -> el propio directorio y todo su
+      contenido, ``**`` suelto -> cualquier ruta.
+    * Una ``/`` final (``"build/"``) indica solo directorios: se excluye el directorio
+      y todo su contenido.
+
+    Args:
+        pattern: Patrón glob.
+
+    Returns:
+        str | None: Fuente de la regex, o None si el patrón está vacío.
+    """
+    normalized = pattern.strip().replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    dir_only = normalized.endswith("/")
+    normalized = normalized.rstrip("/")
+    anchored = normalized.startswith("/")
+    normalized = normalized.lstrip("/")
+    if not normalized:
+        return None
+
+    if "/" not in normalized and not anchored:
+        segment: list[str] = []
+        i = 0
+        while i < len(normalized):
+            piece, i = _translate_wildcard(normalized, i)
+            segment.append(piece)
+        return f"(?:^|/){''.join(segment)}(?:/|$)"
+
+    if normalized == "**":
+        return "^.*$"
+
+    out: list[str] = []
+    i = 0
+    n = len(normalized)
+    while i < n:
+        if i == 0 and normalized.startswith("**/"):
+            out.append("(?:.+/)?")
+            i += 3
+        elif normalized.startswith("/**/", i):
+            out.append("(?:/.+/|/)")
+            i += 4
+        elif normalized.startswith("/**", i) and i + 3 == n:
+            out.append("(?:/.*)?")
+            i += 3
+        else:
+            piece, i = _translate_wildcard(normalized, i)
+            out.append(piece)
+
+    body = "".join(out)
+    return f"^{body}(?:/.*)?$" if dir_only else f"^{body}$"
+
+
 class FileProcessor(IFileProcessor):
     """Procesador robusto de archivos y directorios de código Python.
 
@@ -83,68 +200,26 @@ class FileProcessor(IFileProcessor):
         )
         logger.debug(f"Tamaño máximo de archivo: {max_file_size / (1024 * 1024):.1f}MB")
 
-        (
-            self._compiled_absolute_patterns,
-            self._compiled_relative_patterns,
-        ) = self._compile_patterns()
+        self._compiled_patterns: list[Pattern] = self._compile_patterns()
 
-        logger.debug(
-            f"Compilados {len(self._compiled_absolute_patterns)} patrones absolutos y {len(self._compiled_relative_patterns)} patrones relativos"
-        )
+        logger.debug(f"Compilados {len(self._compiled_patterns)} patrones de exclusión")
 
-    def _compile_patterns(self) -> tuple[list[Pattern], list[Pattern]]:
+    def _compile_patterns(self) -> list[Pattern]:
         """Compila los patrones glob a expresiones regulares.
 
+        Todos los patrones se evalúan con ``search`` sobre la ruta relativa a la raíz
+        del escaneo en formato POSIX (ver :func:`glob_to_regex`).
+
         Returns:
-            Tuple[List[Pattern], List[Pattern]]: Un par de listas:
-                - Patrones "absolutos" (contienen '**' o similar): sin ancla, se buscan
-                  con ``search`` en cualquier posición de la ruta relativa a la raíz.
-                - Patrones "relativos" (anclados ^...$): se usan con ``fullmatch`` sobre
-                  la ruta relativa a la raíz.
+            list[Pattern]: Patrones compilados (los patrones vacíos se descartan).
         """
-        compiled_absolute_patterns: list[Pattern] = []
-        compiled_relative_patterns: list[Pattern] = []
         re_flags = re.IGNORECASE if os.name == "nt" else 0
-
+        compiled: list[Pattern] = []
         for pattern_glob in self.ignore_patterns:
-            temp_re_core = ""
-            is_absolute_pattern_logic = False
-
-            if pattern_glob.startswith("**/") and pattern_glob.endswith("/**"):
-                # e.g., "**/__pycache__/**" -> ".*__pycache__.*"
-                dir_name = re.escape(pattern_glob[3:-3])
-                temp_re_core = f".*{dir_name}.*"
-                is_absolute_pattern_logic = True
-            elif pattern_glob.endswith("/**"):
-                # e.g., ".git/**" or "foo/**"
-                # Matches if base_name is a directory, anywhere in the path.
-                base_name = re.escape(pattern_glob[:-3])
-                # Matches base_name itself or base_name/anything
-                temp_re_core = f".*{base_name}($|[\\/](.*|$))"
-                is_absolute_pattern_logic = True
-            elif pattern_glob.startswith("**/"):
-                # e.g., "**/*.md", "**/foo.py", "**/temp*"
-                # Matches if path ends with item_pattern_glob, anywhere in the path.
-                item_pattern_glob = pattern_glob[3:]
-                item_regex_part = item_pattern_glob.replace(".", r"\.").replace("*", r"[^/\\]*")
-                temp_re_core = f".*{item_regex_part}$"
-                is_absolute_pattern_logic = True
-            else:
-                # "Normal" pattern, e.g., "tests/*", "foo.py", "build/"
-                # These are relative patterns. Convert to regex and anchor with ^$.
-                core_re_for_relative = (
-                    pattern_glob.replace(".", r"\.")
-                    .replace("**", r".*")  # For patterns like "foo/**/bar"
-                    .replace("*", r"[^/\\]*")
-                )
-                temp_re_core = f"^{core_re_for_relative}$"
-                is_absolute_pattern_logic = False
-
-            if is_absolute_pattern_logic:
-                compiled_absolute_patterns.append(re.compile(temp_re_core, re_flags))
-            else:
-                compiled_relative_patterns.append(re.compile(temp_re_core, re_flags))
-        return compiled_absolute_patterns, compiled_relative_patterns
+            regex_source = glob_to_regex(pattern_glob)
+            if regex_source is not None:
+                compiled.append(re.compile(regex_source, re_flags))
+        return compiled
 
     @staticmethod
     def _relative_to_scan_root(path: Path, scan_root: Path) -> str | None:
@@ -181,14 +256,8 @@ class FileProcessor(IFileProcessor):
         relative_path_str = self._relative_to_scan_root(path_obj, Path(scan_root_abs))
 
         if relative_path_str is not None:
-            # Patrones sin ancla ("**/x/**", "x/**", "**/x"): se buscan en cualquier
-            # posición de la ruta RELATIVA a la raíz del escaneo.
-            for regex_pattern in self._compiled_absolute_patterns:
+            for regex_pattern in self._compiled_patterns:
                 if regex_pattern.search(relative_path_str):
-                    return True
-            # Patrones anclados: deben coincidir con la ruta relativa completa.
-            for regex_pattern in self._compiled_relative_patterns:
-                if regex_pattern.fullmatch(relative_path_str):
                     return True
 
         # Límite de tamaño (solo archivos)

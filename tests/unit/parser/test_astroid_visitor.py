@@ -649,3 +649,51 @@ class TestHelpers:
     def test_extract_parameters_none(self):
         visitor = AstroidNodeVisitor(astroid.parse("x = 1\n"), "")
         assert visitor._extract_parameters(None) == []
+
+
+class TestControlFlowAndScopeRegressions:
+    def test_try_star_counts_as_try_block(self, analyze):
+        src = """
+def f():
+    try:
+        pass
+    except* ValueError:
+        pass
+    except* TypeError:
+        pass
+    finally:
+        pass
+"""
+        func = _func(analyze(src), "f")
+        assert func.try_blocks_count == 1
+        assert func.finally_blocks_count == 1
+        assert func.exception_handlers_count == 2
+
+    def test_global_assignment_is_not_local(self, analyze):
+        src = "counter = 0\n\ndef bump():\n    global counter\n    counter += 1\n    tmp = 1\n"
+        func = _func(analyze(src), "bump")
+        assert func.local_variables == {"tmp"}
+        assert func.global_variables_modified == {"counter"}
+
+    @pytest.mark.parametrize(
+        "condition",
+        ['__name__ == "__main__"', '"__main__" == __name__'],
+    )
+    def test_main_block_either_operand_order(self, analyze, condition):
+        assert analyze(f"if {condition}:\n    pass\n").has_main_block is True
+
+    def test_main_block_inside_module_level_try_counts(self, analyze):
+        src = 'try:\n    import x\nexcept ImportError:\n    if __name__ == "__main__":\n        pass\n'
+        assert analyze(src).has_main_block is True
+
+    @pytest.mark.parametrize(
+        "src",
+        [
+            'def f():\n    if __name__ == "__main__":\n        pass\n',
+            'class C:\n    if __name__ == "__main__":\n        pass\n',
+            'async def f():\n    if "__main__" == __name__:\n        pass\n',
+            'f = lambda: (1 if __name__ == "__main__" else 2)\n',
+        ],
+    )
+    def test_nested_main_guard_is_not_a_module_main_block(self, analyze, src):
+        assert analyze(src).has_main_block is False

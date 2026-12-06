@@ -215,12 +215,18 @@ class Project(IProject):
             return self.path.stem
 
         # Verificar que el archivo esté dentro del proyecto
+        # self.path ya está resuelto: resolver también file_path para que rutas relativas
+        # (o con enlaces simbólicos) se comparen con la misma base. Si un enlace simbólico
+        # apunta fuera del proyecto, se recurre a la ruta léxica absoluta.
         try:
-            rel_path = file_path.relative_to(self.path)
-        except ValueError as e:
-            raise ValueError(
-                f"El archivo {file_path} no está dentro del proyecto {self.path}"
-            ) from e
+            rel_path = file_path.resolve().relative_to(self.path)
+        except ValueError:
+            try:
+                rel_path = Path(os.path.abspath(file_path)).relative_to(self.path)
+            except ValueError as e:
+                raise ValueError(
+                    f"El archivo {file_path} no está dentro del proyecto {self.path}"
+                ) from e
 
         # Convertir path a notación de punto, excluyendo la extensión .py
         parts = list(rel_path.parts)
@@ -378,6 +384,13 @@ class Project(IProject):
         )
         self.errors.append(error)
 
+    def _relative_posix(self, file_path: Path) -> str:
+        """Ruta de ``file_path`` relativa al proyecto en formato POSIX (o la propia ruta)."""
+        try:
+            return file_path.resolve().relative_to(self.path).as_posix()
+        except ValueError:
+            return file_path.as_posix()
+
     def parse_all_files(self) -> None:
         """Parsea todos los archivos Python del proyecto.
 
@@ -394,7 +407,14 @@ class Project(IProject):
             try:
                 module = self.parse_file(file_path)
                 if module:
-                    self.modules[module.name] = module
+                    module_key = module.name
+                    if module_key in self.modules:
+                        module_key = f"{module.name}#{self._relative_posix(file_path)}"
+                        logger.warning(
+                            f"Nombre de módulo duplicado '{module.name}' en {file_path}: "
+                            f"se almacena como '{module_key}' para no sobrescribir el anterior"
+                        )
+                    self.modules[module_key] = module
                     successful_count += 1
                     logger.debug(f"Módulo {module.name} parseado correctamente")
                 else:
