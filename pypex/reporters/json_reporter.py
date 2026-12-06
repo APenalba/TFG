@@ -570,8 +570,13 @@ class JSONReporter:
         """Analiza las dependencias de un archivo."""
         metrics = file_result.module_metrics.metrics if file_result.module_metrics else {}
         advanced = metrics.get("advanced_coupling", {})
+        import_count = (
+            advanced["imports_count"]
+            if isinstance(advanced, dict) and "imports_count" in advanced
+            else (file_result.basic_ast_data or {}).get("import_count", 0)
+        )
         analysis = {
-            "import_count": (file_result.basic_ast_data or {}).get("import_count", 0),
+            "import_count": import_count,
         }
         for key in ("imports_count", "ce", "ca", "instability", "abstractness"):
             if isinstance(advanced, dict) and key in advanced:

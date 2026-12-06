@@ -19,8 +19,11 @@ class ReporterRegistry:
         cls._registry[name] = reporter_cls
 
     @classmethod
-    def get_reporter(cls, name: str):
-        return cls._registry.get(name)
+    def get_reporter(cls, name: str) -> type:
+        if name not in cls._registry:
+            available = ", ".join(cls.get_available_reporters())
+            raise ValueError(f"Reporter '{name}' no registrado. Disponibles: {available}")
+        return cls._registry[name]
 
     @classmethod
     def get_available_reporters(cls):
@@ -49,9 +52,4 @@ def get_reporter(name: str, **kwargs):
     Raises:
         ValueError: Si el nombre del reporter no es válido
     """
-    reporter_cls = ReporterRegistry.get_reporter(name)
-    if reporter_cls is None:
-        available = ", ".join(ReporterRegistry.get_available_reporters())
-        raise ValueError(f"Reporter '{name}' no encontrado. Disponibles: {available}")
-
-    return reporter_cls(**kwargs)
+    return ReporterRegistry.get_reporter(name)(**kwargs)

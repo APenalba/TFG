@@ -1,4 +1,4 @@
-"""Tests para the JSONReporter behavior."""
+"""Tests para el JSONReporter."""
 
 import json
 from pathlib import Path
@@ -169,6 +169,9 @@ class TestJSONReporterBehavior:
         assert summary["coupling_totals"]["fan_out"] == 6
         assert summary["most_coupled_modules"][0]["fan_out"] == 6
 
+        file_result.basic_ast_data = None
+        assert reporter._analyze_file_dependencies(file_result)["import_count"] == 4
+
     def test_full_report_can_include_ast_data(self):
         reporter = JSONReporter()
         results = _project_with_entities()
@@ -193,6 +196,8 @@ class TestJSONReporterBehavior:
             assert ReporterRegistry.get_reporter("test-json") is JSONReporter
         finally:
             ReporterRegistry._registry.pop("test-json", None)
+        with pytest.raises(ValueError, match="Disponibles"):
+            ReporterRegistry.get_reporter("missing")
         with pytest.raises(ValueError, match="Disponibles"):
             get_reporter("missing")
 

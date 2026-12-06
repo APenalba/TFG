@@ -222,15 +222,16 @@ class ConsoleReporter:
         )
 
     def _resolve_quality_report(self, results: ProjectAnalysisResult):
-        report = self.processor.generate_quality_report(results)
-        if report is None:
-            return None, self.processor.generate_detailed_quality_report(results)
-        return report, self.processor.generate_detailed_quality_report(results)
+        return (
+            self.processor.generate_quality_report(results),
+            self.processor.generate_detailed_quality_report(results),
+        )
 
     def _get_overall_quality_score(self, results: ProjectAnalysisResult) -> float:
-        quality_report, advanced_report = self._resolve_quality_report(results)
+        quality_report = self.processor.generate_quality_report(results)
         if quality_report is not None:
             return float(quality_report.get("overall_quality_score", 0.0))
+        advanced_report = self.processor.generate_detailed_quality_report(results)
         return float(advanced_report.get("overall_score", 0.0)) if advanced_report else 0.0
 
     def _generate_normal_report(self, results: ProjectAnalysisResult, show_files: bool) -> None:
@@ -365,11 +366,11 @@ class ConsoleReporter:
         )
 
         if detailed:
-            self.print("   Breakdown:")
+            breakdown_lines: list[str] = []
             if quality_report is not None and advanced_quality_report is not None:
                 critical_score = advanced_quality_report.get("overall_score")
                 if critical_score is not None:
-                    self.print(f"   ├─ Critical score: {critical_score:.1f}/100")
+                    breakdown_lines.append(f"   ├─ Critical score: {critical_score:.1f}/100")
             if advanced_quality_report is not None:
                 metrics = advanced_quality_report.get("metrics_analysis", {})
                 for metric, values in metrics.items():
@@ -378,7 +379,7 @@ class ConsoleReporter:
                     high = values.get("high_complexity_entities", 0)
                     medium = values.get("medium_complexity_entities", 0)
                     if high or medium:
-                        self.print(
+                        breakdown_lines.append(
                             f"   ├─ {metric}: {high} high, {medium} medium complexity entities"
                         )
             if quality_report is not None:
@@ -388,7 +389,11 @@ class ConsoleReporter:
                         if isinstance(count, dict):
                             count = count.get("count", 0)
                         if isinstance(count, (int, float)) and count > 0:
-                            self.print(f"   ├─ {metric}: {count} problematic entities")
+                            breakdown_lines.append(f"   ├─ {metric}: {count} problematic entities")
+            if breakdown_lines:
+                self.print("   Breakdown:")
+                for line in breakdown_lines:
+                    self.print(line)
 
         self.print()
 
