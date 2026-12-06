@@ -1,6 +1,9 @@
 """Módulo para calcular métricas de acoplamiento avanzadas."""
 
+import builtins
+
 from pypex.metrics.base import BaseMetric
+from pypex.metrics.thresholds import ComplexityLevel, get_threshold_config
 from pypex.parser.code_entities import (
     Class,
     CodeEntity,
@@ -206,7 +209,8 @@ class AdvancedCouplingMetric(BaseMetric):
     def get_default_thresholds(self) -> dict[str, float]:
         """Obtiene los umbrales por defecto para advanced_coupling.
 
-        Basado en CBO (Coupling Between Objects).
+        Basado en CBO (Coupling Between Objects). Es la escala de las clases; la
+        distancia a la secuencia principal (rango 0-1) usa ``get_distance_thresholds``.
 
         Returns:
             Dict[str, float]: Umbrales por defecto {low, medium, high}.
@@ -216,6 +220,74 @@ class AdvancedCouplingMetric(BaseMetric):
             "medium": 10.0,
             "high": 20.0,
         }
+
+    def get_distance_thresholds(self) -> dict[str, float]:
+        """Obtiene los umbrales para la distancia a la secuencia principal (D ∈ [0, 1]).
+
+        Returns:
+            Dict[str, float]: Umbrales {low, medium, high} en la escala de D.
+        """
+        return {"low": 0.2, "medium": 0.4, "high": 0.7}
+
+    def interpret_distance(self, distance: float) -> str:
+        """Interpreta la distancia a la secuencia principal con su propia escala.
+
+        Aplica el multiplicador del perfil activo (strict/permissive) si no es normal.
+
+        Args:
+            distance: Valor de D (0.0-1.0).
+
+        Returns:
+            str: Nivel de complejidad (``ComplexityLevel.*.value``).
+        """
+        multiplier = get_threshold_config().get_profile_multiplier()
+        thresholds = {k: v * multiplier for k, v in self.get_distance_thresholds().items()}
+        if distance < thresholds["low"]:
+            return ComplexityLevel.LOW.value
+        if distance < thresholds["medium"]:
+            return ComplexityLevel.MEDIUM.value
+        if distance < thresholds["high"]:
+            return ComplexityLevel.HIGH.value
+        return ComplexityLevel.VERY_HIGH.value
+
+    def interpret(self, value: float, component: str | None = None) -> str:
+        """Interpreta un valor; la distancia a la secuencia principal usa su propia escala.
+
+        Args:
+            value: Valor a interpretar.
+            component: Sub-métrica (``distance_main_sequence``, ``avg_distance_main_sequence``
+                o ``max_distance`` usan la escala de distancia).
+
+        Returns:
+            str: Nivel de complejidad.
+        """
+        if component in ("distance_main_sequence", "avg_distance_main_sequence", "max_distance"):
+            return self.interpret_distance(value)
+        return super().interpret(value)
+
+    @staticmethod
+    def _is_builtin_call(call: str) -> bool:
+        """Indica si la llamada es a un builtin (``builtins.*`` o nombre simple de builtin)."""
+        return (
+            call == "builtins"
+            or call.startswith("builtins.")
+            or ("." not in call and call in dir(builtins))
+        )
+
+    @staticmethod
+    def _is_own_class_call(call: str, own_method_names: set[str], own_prefixes: set[str]) -> bool:
+        """Indica si la llamada se dirige a la propia clase (no cuenta como acoplamiento).
+
+        Son propias ``self.<m>``, ``cls.<m>``, ``<Clase>.<m>`` (nombre simple o qname) y
+        los nombres de método sin receptor. Con saltos adicionales (``self.data.get``)
+        la llamada ya no es de la propia clase.
+        """
+        if call in own_method_names or call in own_prefixes:
+            return True
+        for prefix in ("self", "cls", *own_prefixes):
+            if call.startswith(f"{prefix}.") and "." not in call[len(prefix) + 1 :]:
+                return True
+        return False
 
     def calculate_function(self, function: Function) -> float | None:
         """Las métricas de acoplamiento avanzadas no se aplican a funciones individuales.
@@ -240,52 +312,51 @@ class AdvancedCouplingMetric(BaseMetric):
         """
         logger.debug(f"Calculando acoplamiento avanzado para clase: {cls.name}")
 
-        # CBO: Coupling Between Objects
-        # Incluye herencia y referencias a otras clases
-        cbo = len(cls.base_classes)  # Herencia directa
+        own_method_names = {m.name for m in cls.methods}
+        own_prefixes = {cls.name}
+        if cls.mro_qnames:
+            own_prefixes.add(cls.mro_qnames[0])
+        own_prefixes |= {m.parent_class for m in cls.methods if m.parent_class}
 
-        # Contar referencias a otras clases en métodos
-        external_classes = set()
-        for method in cls.methods:
-            # Análizar llamadas para encontrar referencias a clases externas
-            for call in method.calls:
-                # Simplificación: asumir que calls con '.' son llamadas a métodos de otras clases
-                if "." in call and not call.startswith("self."):
-                    class_name = call.split(".")[0]
-                    external_classes.add(class_name)
+        # `object` es la base implícita de toda clase: no es acoplamiento real
+        base_classes_set = {b for b in cls.base_classes if b not in ("object", "builtins.object")}
 
-        cbo += len(external_classes)
-
-        # RFC: Response for Class
-        # Métodos propios + métodos externos llamados
-        own_methods = len(cls.methods)
-        external_methods = set()
-
-        for method in cls.methods:
-            for call in method.calls:
-                # Métodos externos (no de la misma clase)
-                if "." in call and not call.startswith("self."):
-                    external_methods.add(call)
-                elif call not in [m.name for m in cls.methods]:
-                    # Funciones globales o métodos no propios
-                    external_methods.add(call)
-
-        rfc = own_methods + len(external_methods)
-
-        # MPC: Message Passing Coupling
-        # Llamadas a métodos de otras clases/objetos
+        # CBO: clases base + clases externas referenciadas desde los métodos
+        external_classes: set[str] = set()
+        # RFC: métodos propios + métodos externos llamados (conjunto de respuesta)
+        external_methods: set[str] = set()
+        # MPC: llamadas con receptor a métodos de otros objetos
         mpc = 0
+
         for method in cls.methods:
             for call in method.calls:
-                # Contar solo llamadas a métodos externos
-                if "." in call and not call.startswith("self."):
-                    mpc += 1
+                if self._is_own_class_call(call, own_method_names, own_prefixes):
+                    continue
+
+                external_methods.add(call)
+
+                if "." not in call:
+                    continue
+                mpc += 1
+
+                if self._is_builtin_call(call):
+                    continue
+
+                target = call.rsplit(".", 1)[0]
+                # Receptor local (variable, parámetro, self/cls): no es una clase externa
+                if target.split(".", 1)[0] in method.local_variables:
+                    continue
+                if target not in base_classes_set and target not in own_prefixes:
+                    external_classes.add(target)
+
+        cbo = len(base_classes_set | external_classes)
+        rfc = len(cls.methods) + len(external_methods)
 
         return {
             "cbo": float(cbo),
             "rfc": float(rfc),
             "mpc": float(mpc),
-            "inheritance_coupling": float(len(cls.base_classes)),
+            "inheritance_coupling": float(len(base_classes_set)),
             "external_classes_used": float(len(external_classes)),
             "external_methods_called": float(len(external_methods)),
         }
@@ -305,7 +376,7 @@ class AdvancedCouplingMetric(BaseMetric):
         logger.debug(f"Calculando acoplamiento avanzado para módulo: {module.name}")
 
         # Ce: Efferent Coupling - módulos que este módulo importa
-        ce = len(module.imports)
+        ce = len({d for d in module.dependencies if d})
 
         # Ca: Afferent Coupling - no se puede calcular sin contexto del proyecto
         # Se deja en 0 y se calculará en calculate_project
@@ -322,8 +393,6 @@ class AdvancedCouplingMetric(BaseMetric):
         instability = 0.0
         if ca + ce > 0:
             instability = ce / (ca + ce)
-        elif ce > 0:
-            instability = 1.0  # Solo dependencias salientes
 
         # Distance from Main Sequence: |A + I - 1|
         distance = abs(abstractness + instability - 1.0)
@@ -363,11 +432,10 @@ class AdvancedCouplingMetric(BaseMetric):
 
         # Contar dependencias entre módulos del proyecto
         for module in project.modules:
-            for import_stmt in module.imports:
-                imported_module = import_stmt.module
-                # Si el módulo importado está en el proyecto
-                if imported_module in module_names:
-                    ca_counts[imported_module] += 1
+            # dependencies es un conjunto: cada módulo importador cuenta una sola vez
+            for dep in module.dependencies:
+                if dep in module_names and dep != module.name:
+                    ca_counts[dep] += 1
 
         # Recopilar métricas de todos los módulos
         all_ca = []
@@ -389,8 +457,6 @@ class AdvancedCouplingMetric(BaseMetric):
                 instability = 0.0
                 if ca + ce > 0:
                     instability = ce / (ca + ce)
-                elif ce > 0:
-                    instability = 1.0
 
                 # Recalcular distance con instability correcto
                 abstractness = module_metrics["abstractness"]

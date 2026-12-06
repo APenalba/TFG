@@ -176,11 +176,14 @@ class IMetric(ABC):
         """
 
     @abstractmethod
-    def interpret(self, value: float) -> str:
+    def interpret(self, value: float, component: str | None = None) -> str:
         """Interpreta un valor de la métrica utilizando ThresholdConfig.
 
         Args:
             value: Valor numérico de la métrica a interpretar.
+            component: Sub-métrica a la que pertenece el valor (p. ej.
+                ``distance_main_sequence``). La implementación base la ignora; las
+                métricas con varias escalas pueden usarla.
 
         Returns:
             str: El ``value`` de ``ComplexityLevel``: ``"Baja"``, ``"Media"``,
@@ -390,11 +393,14 @@ class BaseMetric(IMetric):
         )
         return {"low": 5.0, "medium": 10.0, "high": 15.0}
 
-    def interpret(self, value: float) -> str:
+    def interpret(self, value: float, component: str | None = None) -> str:
         """Interpreta un valor de la métrica utilizando ThresholdConfig.
 
         Args:
             value: Valor numérico de la métrica a interpretar.
+            component: Sub-métrica a la que pertenece el valor (p. ej.
+                ``distance_main_sequence``). La implementación base la ignora; las
+                métricas con varias escalas pueden usarla.
 
         Returns:
             str: El ``value`` de ``ComplexityLevel``: ``"Baja"``, ``"Media"``,

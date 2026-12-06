@@ -33,9 +33,9 @@ class HTMLFormatter:
             if not isinstance(value, (int, float)):
                 return "metric-na"
 
-            base_metric = metric_name.split(".")[0]
+            base_metric, _, component = metric_name.partition(".")
             metric = self.metric_registry.get_metric(base_metric)
-            level = metric.interpret(float(value))
+            level = metric.interpret(float(value), component or None)
 
             level_map = {
                 "Muy Alta": "metric-very-high",

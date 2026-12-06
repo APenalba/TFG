@@ -631,9 +631,9 @@ class HTMLRenderer:
             if not isinstance(value, (int, float)):
                 return ""
 
-            base_metric = metric_name.split(".")[0]
+            base_metric, _, component = metric_name.partition(".")
             metric = self.metric_registry.get_metric(base_metric)
-            return metric.interpret(float(value))
+            return metric.interpret(float(value), component or None)
         except (MetricNotFoundError, Exception):
             return ""
 
