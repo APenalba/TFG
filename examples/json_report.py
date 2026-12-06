@@ -5,6 +5,7 @@ de detalle y configuraciones.
 """
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +49,6 @@ def analyze_and_generate_json_reports(project_path: str) -> None:
     full_reporter.generate_report(
         results,
         detail_level="full",
-        include_source_code=False,
         include_ast_data=True,
     )
 
@@ -93,7 +93,6 @@ def generate_custom_json_report(project_path: str, output_config: dict[str, Any]
     reporter.generate_report(
         results,
         detail_level=output_config.get("detail_level", "detailed"),
-        include_source_code=output_config.get("include_source", False),
         include_ast_data=output_config.get("include_ast", False),
         pretty_print=output_config.get("pretty_print", True),
     )
@@ -109,7 +108,8 @@ def analyze_single_file_to_json(file_path: str) -> dict[str, Any]:
         file_path: Ruta al archivo a analizar
 
     Returns:
-        Dict con los datos del reporte de resumen
+        Dict con los datos del reporte de resumen (sin puntuación de calidad
+        de proyecto: un archivo suelto no genera métricas de proyecto)
     """
     # Configurar analyzer
     file_processor = FileProcessor()
@@ -134,9 +134,16 @@ def main():
     """Función principal para demostrar el uso del JSONReporter."""
 
     # Ejemplo 1: Análisis completo de proyecto
-    project_path = input(
-        "Ingresa la ruta del proyecto a analizar (o presiona Enter para ejemplo): "
-    ).strip()
+    # La ruta se toma de sys.argv[1]; si falta, se pregunta solo en una terminal
+    # interactiva. Sin ruta, se analiza el propio paquete pypex.
+    if len(sys.argv) > 1:
+        project_path = sys.argv[1]
+    elif sys.stdin.isatty():
+        project_path = input(
+            "Ingresa la ruta del proyecto a analizar (o presiona Enter para ejemplo): "
+        ).strip()
+    else:
+        project_path = ""
 
     if not project_path:
         # Usar el propio proyecto PyPex como ejemplo
@@ -151,7 +158,6 @@ def main():
         custom_config = {
             "output_path": "pypex_custom.json",
             "detail_level": "detailed",
-            "include_source": False,
             "include_ast": False,
             "pretty_print": True,
         }
@@ -162,7 +168,11 @@ def main():
         if example_file.exists():
             print("\n📄 Analizando archivo individual...")
             file_summary = analyze_single_file_to_json(str(example_file))
-            print(f"   - Score de calidad: {file_summary['quality_assessment']['overall_score']}")
+            hot_spots = file_summary["hot_spots"]
+            print(f"   - Puntos críticos detectados: {len(hot_spots)}")
+            if hot_spots:
+                top = hot_spots[0]
+                print(f"   - Mayor: {top['entity_name']} ({top['metric']} = {top['value']})")
 
         print("\n🎉 ¡Todos los reportes JSON generados exitosamente!")
         print("Archivos generados:")
