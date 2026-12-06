@@ -1,5 +1,6 @@
 """Behavioral tests for the Astroid based parser visitor."""
 
+import builtins
 import textwrap
 from types import SimpleNamespace
 
@@ -132,9 +133,6 @@ class TestModuleEntity:
         assert set(mod.variables) == {"CONST", "NAME", "ANN_ONLY", "a", "b"}
         assert mod.module_level_constants == {"CONST": 42, "NAME": "x"}
 
-    @pytest.mark.xfail(
-        strict=True, reason="BUG astroid_visitor.py:740-763: AssignName sobrescribe anotaciones"
-    )
     def test_module_annotated_variable_keeps_annotation(self, analyze):
         mod = analyze("NAME: str = 'x'\nANN_ONLY: int\n")
         assert mod.variables["NAME"] == "str"
@@ -183,10 +181,6 @@ class TestModuleEntity:
         assert mod.source_lines_of_code == 0
         assert mod.line_end == 2
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG astroid_visitor.py:914-921: analyze solo captura OSError al leer el archivo",
-    )
     def test_non_utf8_single_line_file(self, tmp_path):
         path = tmp_path / "latin.py"
         path.write_bytes(b"y = '\xe9'\n")
@@ -198,6 +192,23 @@ class TestModuleEntity:
         mod = AstroidNodeVisitor(astroid.parse("def f():\n    pass\n"), "").analyze()
         assert mod.path is None and mod.source_file is None
         assert _func(mod, "f").source_lines_of_code == 0
+
+    def test_source_file_read_at_most_once(self, tmp_path, monkeypatch):
+        path = tmp_path / "sample.py"
+        path.write_text("#!/usr/bin/env python3\nx = 1\n", encoding="utf-8")
+        tree = astroid.parse(path.read_text(encoding="utf-8"), module_name="sample", path=str(path))
+        real_open = builtins.open
+        opened: list[str] = []
+
+        def spy_open(file, *args, **kwargs):
+            if str(file) == str(path):
+                opened.append(str(file))
+            return real_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", spy_open)
+        mod = AstroidNodeVisitor(tree, str(path)).analyze()
+        assert len(opened) <= 1
+        assert (mod.shebang, mod.line_end) == ("#!/usr/bin/env python3", 2)
 
 
 class TestImports:
@@ -258,12 +269,15 @@ def f():
         item = next(i for i in analyze(self.SRC).imports if i.module == "re")
         assert item.is_conditional is False
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG astroid_visitor.py:792-810: import con varios módulos pierde dependencias",
-    )
     def test_multi_name_import_keeps_every_module(self, analyze):
         assert analyze("import os, sys\n").dependencies >= {"os", "sys"}
+
+    def test_relative_import_without_modname(self, analyze):
+        tree = astroid.parse("from . import x\n", module_name="sample")
+        imp_node = next(tree.nodes_of_class(astroid.nodes.ImportFrom))
+        imp_node.modname = None
+        item = AstroidNodeVisitor(tree, "").analyze().imports[0]
+        assert (item.module, item.names, item.level) == ("", ["x"], 1)
 
 
 class TestFunctions:
@@ -333,13 +347,26 @@ class TestFunctions:
         assert f.parameters[-1].annotation == "dict" and f.returns == "int"
         assert f.local_variables >= {"a", "b", "c", "args", "d", "e", "kw"}
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG astroid_visitor.py:146,167,197: las anotaciones de argumentos viven en Arguments",
-    )
     def test_parameter_annotations(self, analyze):
         f = _func(analyze("def f(a: int, /, b: str, *, c: float = 1.0):\n    ...\n"), "f")
         assert [p.annotation for p in f.parameters] == ["int", "str", "float"]
+
+    @pytest.mark.parametrize(
+        ("src", "expected"),
+        [
+            (
+                "def f(a=1, b=2, /, c=3):\n    ...\n",
+                [("a", "1", True), ("b", "2", True), ("c", "3", False)],
+            ),
+            (
+                "def f(a, b=2, /, c=3):\n    ...\n",
+                [("a", None, True), ("b", "2", True), ("c", "3", False)],
+            ),
+        ],
+    )
+    def test_positional_only_defaults(self, analyze, src, expected):
+        f = _func(analyze(src), "f")
+        assert [(p.name, p.default_value, p.is_positional_only) for p in f.parameters] == expected
 
     def test_async_function(self, analyze):
         f = _func(
@@ -405,10 +432,6 @@ class TestFunctions:
         f = _func(analyze("def read():\n    global counter\n    return counter\n"), "read")
         assert f.global_variables_accessed == {"counter"} and f.global_variables_modified == set()
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG astroid_visitor.py:426-485: nodos de funciones anidadas se atribuyen al contenedor",
-    )
     def test_nested_function_not_attributed_to_outer(self, analyze):
         mod = analyze(
             "def outer():\n    v = 0\n    def inner():\n        nonlocal v\n        v = 1\n        yield v\n        return 2\n    return inner\n"
@@ -462,10 +485,6 @@ def by_subscript():
         ]
         assert _func(mod, "by_subscript").decorators[0].name == "reg['k']"
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG astroid_visitor.py:353-354: se indexa infer() como generador y se traga la excepción",
-    )
     def test_decorator_qualified_name(self, analyze):
         f = _func(
             analyze("import functools\n@functools.lru_cache\ndef decorated():\n    pass\n"),
@@ -474,10 +493,6 @@ def by_subscript():
         assert f.decorators[0].qualified_name is not None
         assert "lru_cache" in f.decorators[0].qualified_name
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG astroid_visitor.py:122: llamadas de decoradores se cuentan como llamadas de función",
-    )
     def test_decorator_calls_not_counted_as_function_calls(self, analyze):
         src = "import functools\n@functools.lru_cache(maxsize=None)\n@functools.partial(print, 'x', 1)\ndef decorated():\n    pass\n"
         assert _func(analyze(src), "decorated").calls == set()
@@ -520,15 +535,30 @@ class TestClasses:
         assert set(child.attributes) == {"x", "y"}
         assert child.attributes["y"] == "str"
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG astroid_visitor.py:609-610: inferencia de valor de atributo falla y usa Any",
-    )
     def test_class_attribute_type_inferred_from_value(self, analyze):
         assert _cls(analyze(CLASSES_SRC), "Child").attributes["x"] in {"int", "builtins.int"}
 
     def test_instance_attributes(self, analyze):
         assert _cls(analyze(CLASSES_SRC), "Child").defined_instance_attributes == {"v", "t", "pos"}
+
+    def test_static_and_class_methods_do_not_define_instance_attributes(self, analyze):
+        src = """class K:
+    @staticmethod
+    def s(obj):
+        obj.a = 1
+
+    @classmethod
+    def c(cls):
+        cls.b = 2
+
+    def m(self):
+        self.c = 3
+"""
+        assert _cls(analyze(src), "K").defined_instance_attributes == {"c"}
+
+    def test_positional_only_self_defines_instance_attributes(self, analyze):
+        src = "class K:\n    def m(self, /, other):\n        self.a = 1\n        other.b = 2\n"
+        assert _cls(analyze(src), "K").defined_instance_attributes == {"a"}
 
     def test_abstract_class_detection(self, analyze):
         mod = analyze(CLASSES_SRC)
@@ -568,19 +598,11 @@ class TestClasses:
         c = _cls(mod, "C")
         assert c.mro_qnames == [] and c.inheritance_depth == 0
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG astroid_visitor.py:640-642: solo reconoce bases directas terminadas en Exception",
-    )
     def test_exception_subclass_detection(self, analyze):
         assert (
             _cls(analyze("class VErr(ValueError):\n    pass\n"), "VErr").is_exception_class is True
         )
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BUG astroid_visitor.py:353-354: qname de decorador calificado no se resuelve",
-    )
     @pytest.mark.parametrize(
         ("src", "name"),
         [
