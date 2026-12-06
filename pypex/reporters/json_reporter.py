@@ -153,9 +153,7 @@ class JSONReporter:
             },
             "hot_spots": hot_spots,
             "errors_summary": {
-                "critical_errors": len(
-                    [e for e in results.global_errors if e.severity == ErrorSeverity.CRITICAL]
-                ),
+                "critical_errors": len(results.get_all_errors(ErrorSeverity.CRITICAL)),
                 "total_errors": len(results.get_all_errors()),
                 "files_with_errors": len([f for f in results.files.values() if f.errors]),
             },
@@ -353,6 +351,37 @@ class JSONReporter:
             "line_number": error.line_number,
         }
 
+    _METRIC_SCALAR_KEYS: dict[str, tuple[str, ...]] = {
+        "lines_of_code": ("total_sloc", "total", "sum", "total_loc"),
+        "fan_in_out": (
+            "total",
+            "sum",
+            "avg_coupling",
+            "max_fan_out",
+            "fan_out",
+            "avg_fan_out",
+            "avg_calls",
+        ),
+        "parameter_count": ("avg_parameters", "total", "sum", "max_parameters"),
+        "cyclomatic_complexity": ("total", "sum", "max", "average"),
+        "cognitive_complexity": ("total", "sum", "max", "average"),
+        "nesting_depth": ("total", "sum", "max", "average"),
+    }
+    _DEFAULT_SCALAR_KEYS: tuple[str, ...] = ("total", "sum")
+
+    @classmethod
+    def _extract_scalar_from_metric(cls, metric_name: str, value: Any) -> int | float | None:
+        """Extrae un escalar representativo cuando una métrica es escalar o dict."""
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+        if isinstance(value, dict):
+            candidate_keys = cls._METRIC_SCALAR_KEYS.get(metric_name, cls._DEFAULT_SCALAR_KEYS)
+            for key in candidate_keys:
+                comp = value.get(key)
+                if isinstance(comp, (int, float)) and not isinstance(comp, bool):
+                    return comp
+        return None
+
     def _extract_key_metrics(self, project_metrics: MetricsResult) -> dict[str, Any]:
         """Extrae métricas clave del proyecto para el resumen."""
         key_metrics: dict[str, Any] = {}
@@ -362,6 +391,7 @@ class JSONReporter:
             "cyclomatic_complexity",
             "cognitive_complexity",
             "lines_of_code",
+            "parameter_count",
             "fan_in_out",
             "lcom4",
             "nesting_depth",
@@ -371,13 +401,11 @@ class JSONReporter:
             if metric_name in project_metrics.metrics:
                 value = project_metrics.metrics[metric_name]
                 if isinstance(value, dict):
-                    # Para métricas complejas, extraer valor total o agregado
-                    if "total" in value:
-                        key_metrics[metric_name] = value["total"]
-                    elif "sum" in value:
-                        key_metrics[metric_name] = value["sum"]
+                    scalar = self._extract_scalar_from_metric(metric_name, value)
+                    if scalar is not None:
+                        key_metrics[metric_name] = scalar
                     else:
-                        # Incluir el diccionario completo para métricas complejas
+                        # Incluir el diccionario completo para métricas complejas sin escalar directo
                         key_metrics[metric_name] = value
                 else:
                     key_metrics[metric_name] = value
@@ -388,6 +416,8 @@ class JSONReporter:
         self, results: ProjectAnalysisResult, limit: int = 5
     ) -> list[dict[str, Any]]:
         """Obtiene los hot spots principales del proyecto."""
+        from pypex.metrics.thresholds import get_threshold_config
+
         hot_spots = []
 
         # Métricas importantes para hot spots
@@ -396,6 +426,16 @@ class JSONReporter:
             "cognitive_complexity",
             "lines_of_code",
         ]
+
+        threshold_config = get_threshold_config()
+        high_thresholds: dict[str, float] = {}
+        for metric_name in important_metrics:
+            try:
+                high_thresholds[metric_name] = float(
+                    threshold_config.get_thresholds(metric_name).get("high", 20.0)
+                )
+            except Exception:
+                high_thresholds[metric_name] = 20.0
 
         for metric_name in important_metrics:
             try:
@@ -420,9 +460,15 @@ class JSONReporter:
             except Exception as e:
                 logger.warning(f"No se pudieron obtener hot spots para {metric_name}: {e}")
 
-        # Ordenar por valor descendente y limitar
-        hot_spots.sort(key=lambda x: x["value"], reverse=True)
-        return hot_spots[: limit * len(important_metrics)]
+        # Ordenar por severidad normalizada respecto al umbral 'high' (valor bruto como desempate)
+        hot_spots.sort(
+            key=lambda x: (
+                x["value"] / max(high_thresholds.get(x["metric"], 20.0), 1.0),
+                x["value"],
+            ),
+            reverse=True,
+        )
+        return hot_spots[:limit]
 
     def _get_entities_by_metric(
         self, results: ProjectAnalysisResult, metric_name: str, limit: int
@@ -610,11 +656,11 @@ class JSONReporter:
         from pypex.metrics.thresholds import get_threshold_config
 
         thresholds = get_threshold_config().get_thresholds("cyclomatic_complexity")
-        if value <= thresholds["low"]:
+        if value < thresholds["low"]:
             return "low"
-        elif value <= thresholds["medium"]:
+        elif value < thresholds["medium"]:
             return "medium"
-        elif value <= thresholds["high"]:
+        elif value < thresholds["high"]:
             return "high"
         return "very_high"
 
@@ -679,7 +725,9 @@ class JSONReporter:
         cbo_high = thresholds.get_thresholds("advanced_coupling")["high"]
 
         def append_long_method(entity: EntityAnalysisResult, name: str, file_path: str) -> None:
-            loc = entity.metrics.get_metric_value("lines_of_code")
+            loc = self._extract_scalar_from_metric(
+                "lines_of_code", entity.metrics.metrics.get("lines_of_code")
+            )
             if loc is not None and loc > long_threshold:
                 patterns["long_methods"].append(
                     {"name": name, "file": file_path, "lines_of_code": loc}
@@ -702,9 +750,19 @@ class JSONReporter:
                             }
                         )
                     metrics = entity.metrics.metrics
-                    lcom = entity.metrics.get_metric_value("lcom4")
-                    complexity = entity.metrics.get_metric_value("cyclomatic_complexity") or 0
-                    loc = entity.metrics.get_metric_value("lines_of_code") or 0
+                    lcom = self._extract_scalar_from_metric("lcom4", metrics.get("lcom4"))
+                    complexity = (
+                        self._extract_scalar_from_metric(
+                            "cyclomatic_complexity", metrics.get("cyclomatic_complexity")
+                        )
+                        or 0
+                    )
+                    loc = (
+                        self._extract_scalar_from_metric(
+                            "lines_of_code", metrics.get("lines_of_code")
+                        )
+                        or 0
+                    )
                     coupling = metrics.get("advanced_coupling", {})
                     cbo = coupling.get("cbo", 0) if isinstance(coupling, dict) else 0
                     if (
@@ -810,6 +868,19 @@ class JSONReporter:
             self._write_json(summary, output_path)
         return summary
 
+    def _serialize_entity_metrics_only(self, entity: EntityAnalysisResult) -> dict[str, Any]:
+        """Serializa solo las métricas de una entidad y recursivamente sus hijos."""
+        data: dict[str, Any] = {
+            "name": entity.name,
+            "type": entity.entity_type,
+            "metrics": self._serialize_metrics_result(entity.metrics),
+        }
+        if entity.children:
+            data["children"] = [
+                self._serialize_entity_metrics_only(child) for child in entity.children
+            ]
+        return data
+
     def generate_metrics_only(self, analysis_results: ProjectAnalysisResult) -> dict[str, Any]:
         """Genera un reporte que contiene solo las métricas."""
         metrics_report: dict[str, Any] = {
@@ -834,11 +905,7 @@ class JSONReporter:
                 metrics_report["file_metrics"][file_path] = {
                     "module_metrics": self._serialize_metrics_result(file_result.module_metrics),
                     "entities": [
-                        {
-                            "name": entity.name,
-                            "type": entity.entity_type,
-                            "metrics": self._serialize_metrics_result(entity.metrics),
-                        }
+                        self._serialize_entity_metrics_only(entity)
                         for entity in file_result.entities
                     ],
                 }

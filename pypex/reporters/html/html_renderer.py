@@ -589,7 +589,7 @@ class HTMLRenderer:
         return "metric-unknown"
 
     def render_children(self, children: list[EntityAnalysisResult]) -> str:
-        """Renderiza entidades hijas (métodos de clase)."""
+        """Renderiza entidades hijas (métodos de clase y clases anidadas)."""
         if not children:
             return ""
 
@@ -600,6 +600,7 @@ class HTMLRenderer:
             <div class='child-entity'>
                 <h6>{_esc(child.entity_type.title())}: {_esc(child.name)}</h6>
                 {self.render_entity_metrics(child.entity_type, child.metrics, is_child=True)}
+                {self.render_children(child.children)}
             </div>
             """
             )

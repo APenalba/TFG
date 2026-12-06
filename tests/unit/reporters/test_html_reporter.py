@@ -76,6 +76,17 @@ class TestFullRender:
             float(match.group(2))
         )
 
+    def test_header_contains_accessible_mobile_menu_toggle_and_sidebar_id(self, tmp_path):
+        output = tmp_path / "reporte.html"
+        HTMLReporter(output).generate_report(_project_with_entities())
+
+        html = output.read_text(encoding="utf-8")
+        assert "id='mobile-menu-toggle'" in html
+        assert "class='mobile-menu-toggle'" in html
+        assert "aria-expanded='false'" in html
+        assert "aria-controls='sidebar'" in html
+        assert "<nav class='sidebar' id='sidebar'>" in html
+
 
 class TestFileWriting:
     """Creación de directorios padre y propagación de errores de E/S."""

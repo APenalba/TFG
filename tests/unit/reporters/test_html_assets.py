@@ -149,6 +149,64 @@ class TestScriptsSecurity:
         assert re.search(r"\.search-hidden\s*\{\s*display:\s*none\s*!important;", css)
         assert ".search-highlight" in css
 
+    def test_local_storage_wrapped_in_safe_helpers(self):
+        source = load_static_asset("scripts.js")
+        safe_get = _js_function("safeStorageGet")
+        safe_set = _js_function("safeStorageSet")
+
+        assert "try {" in safe_get and "catch (e)" in safe_get
+        assert "window.localStorage.getItem(key)" in safe_get
+        assert "return null;" in safe_get
+        assert "try {" in safe_set and "catch (e)" in safe_set
+        assert "window.localStorage.setItem(key," in safe_set
+
+        # Ninguna llamada directa a localStorage fuera de los helpers seguros
+        stripped = source.replace(safe_get, "").replace(safe_set, "")
+        assert "localStorage" not in stripped
+        assert "safeStorageGet(" in _js_function("initializeSidebar")
+        assert "safeStorageSet(" in _js_function("initializeSidebar")
+        assert "safeStorageSet(" in _js_function("switchMainContent")
+        assert "safeStorageSet(" in _js_function("toggleSidebar")
+
+    def test_mobile_menu_toggle_and_drawer_behavior(self):
+        responsive = _js_function("initializeResponsive")
+        toggle = _js_function("toggleMobileSidebar")
+        cleanup = _js_function("cleanupMobileSidebar")
+        navigation = _js_function("initializeNavigation")
+
+        assert "getElementById('mobile-menu-toggle')" in responsive
+        assert "toggleMobileSidebar()" in responsive
+        assert ".nav-list a, .module-list a" in responsive
+        assert "window.innerWidth <= 768" in responsive
+
+        # Defensivo ante overlay inexistente y sincronización de aria-expanded
+        assert "setupMobileSidebar()" in toggle
+        assert "if (overlay)" in toggle
+        assert "setAttribute('aria-expanded', nextOpen ? 'true' : 'false')" in toggle
+        assert "setAttribute('aria-expanded', 'false')" in cleanup
+
+        # Navegación desde el sidebar en móvil cierra el drawer antes de hacer scroll
+        assert "window.innerWidth <= 768" in navigation
+        assert "toggleMobileSidebar()" in navigation
+
+    def test_mobile_menu_toggle_css_rules(self):
+        css = load_static_asset("styles.css")
+
+        # Oculto en escritorio con área táctil mínima de 44x44px
+        desktop_match = re.search(r"\.mobile-menu-toggle\s*\{([^}]+)\}", css)
+        assert desktop_match
+        desktop_body = desktop_match.group(1)
+        assert "display: none;" in desktop_body
+        assert "min-width: 44px;" in desktop_body
+        assert "min-height: 44px;" in desktop_body
+
+        # Visible dentro de @media (max-width: 768px)
+        media_pos = css.index("@media (max-width: 768px)")
+        assert re.search(
+            r"\.mobile-menu-toggle\s*\{\s*display:\s*inline-flex;",
+            css[media_pos:],
+        )
+
 
 ASSETS_DIR = Path(svg_icons.__file__).parent.parent.parent / "assets"
 
