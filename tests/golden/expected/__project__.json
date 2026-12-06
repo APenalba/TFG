@@ -44,7 +44,7 @@
       "total_entities": 44.0
     },
     "lines_of_code": {
-      "avg_entity_sloc": 6.666667,
+      "avg_entity_sloc": 5.484848,
       "avg_module_sloc": 46.75,
       "comment_ratio": 0.0,
       "documentation_ratio": 0.02139,

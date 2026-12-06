@@ -211,7 +211,7 @@ PyPex implementa **16 métricas** organizadas en **5 categorías**:
 | Métrica (`nombre`) | Qué mide | Niveles |
 |--------------------|----------|---------|
 | Líneas de Código (`lines_of_code`) | SLOC: líneas que no están en blanco, no son solo comentario y no son docstring | Función, clase, módulo, proyecto |
-| Conteo de Parámetros (`parameter_count`) | Nº de parámetros (incluye `self`, `*args`, `**kwargs`) | Función (media sin `self` en clase) |
+| Conteo de Parámetros (`parameter_count`) | Nº de parámetros (incluye `*args`, `**kwargs`; excluye `self`/`cls` en métodos, salvo `@staticmethod`) | Función y método; media por método en clase; no aplica a módulo ni proyecto |
 
 ### 🔗 **Acoplamiento y Cohesión**
 
@@ -340,9 +340,12 @@ es la última sentencia del cuerpo o está dentro de ella (por ejemplo, en el `i
 
 - `lines_of_code`: SLOC = líneas que no están en blanco, no son solo un comentario y no forman parte del
   docstring. En clases, módulos y proyecto el resultado incluye además líneas de documentación, comentarios,
-  ratios de documentación y comentarios, y nº de imports.
-- `parameter_count`: todos los parámetros de la firma (posicionales, solo-posicionales, solo-keyword,
-  `*args`, `**kwargs`, incluido `self`). En una clase se informa la media por método sin contar `self`.
+  ratios de documentación y comentarios, y nº de imports. El SLOC de una clase ya incluye el de sus métodos
+  (`class_sloc` es la parte propia de la clase), de modo que no se cuenta dos veces al agregar.
+- `parameter_count`: parámetros de la firma (posicionales, solo-posicionales, solo-keyword, `*args`,
+  `**kwargs`). En métodos no se cuenta el primer parámetro `self` o `cls`; en funciones libres y
+  `@staticmethod` se cuentan todos. En una clase se informa la media por método con el mismo criterio.
+  No se calcula para módulos ni para el proyecto (el resultado es `None` y no aparece en el informe).
 
 ### Acoplamiento, cohesión y diseño
 

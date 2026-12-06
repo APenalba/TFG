@@ -51,12 +51,13 @@ class LinesOfCodeMetric(BaseMetric):
     - **Blank Lines**: blank_lines_count (extraído por el parser)
 
     ### Para Clases:
-    - **Agregación** de métricas de todos los métodos
-    - **Plus**: líneas de definición de clase y atributos
+    - **SLOC total**: source_lines_of_code de la clase (ya incluye sus métodos)
+    - **Métodos**: suma del SLOC de sus métodos
+    - **SLOC propio**: SLOC total menos el de los métodos (definición y atributos)
     - **Densidad de métodos**: SLOC promedio por método
 
     ### Para Módulos:
-    - **Agregación** de todas las funciones y clases
+    - **Agregación** de todas las funciones y clases (el SLOC de una clase ya incluye sus métodos)
     - **Plus**: imports, variables globales, código a nivel módulo
     - **Densidad**: SLOC por entidad definida
 
@@ -220,22 +221,18 @@ class LinesOfCodeMetric(BaseMetric):
 
         # Métricas básicas de la clase
         total_loc = cls.length
-        class_sloc = cls.source_lines_of_code
+        total_sloc = cls.source_lines_of_code
         class_dloc = cls.docstring_sloc
         class_cloc = cls.comment_sloc
         class_blank = cls.blank_lines_count
 
-        # Agregación de métricas de métodos
-        total_methods_sloc = 0
-        method_slocs = []
-
-        for method in cls.methods:
-            method_sloc = method.source_lines_of_code
-            total_methods_sloc += method_sloc
-            method_slocs.append(method_sloc)
+        # Agregación de métricas de métodos. El SLOC de la clase ya incluye el de
+        # sus métodos, así que el SLOC propio se obtiene por diferencia.
+        method_slocs = [method.source_lines_of_code for method in cls.methods]
+        total_methods_sloc = sum(method_slocs)
+        class_sloc = max(0, total_sloc - total_methods_sloc)
 
         # Cálculos agregados
-        total_sloc = class_sloc + total_methods_sloc
         avg_method_sloc = total_methods_sloc / len(cls.methods) if cls.methods else 0.0
         max_method_sloc = max(method_slocs) if method_slocs else 0.0
 
@@ -284,11 +281,8 @@ class LinesOfCodeMetric(BaseMetric):
         functions_sloc = sum(func.source_lines_of_code for func in module.functions)
 
         # Agregación de clases y sus métodos
-        classes_sloc = 0
-        for cls in module.classes:
-            classes_sloc += cls.source_lines_of_code
-            for method in cls.methods:
-                classes_sloc += method.source_lines_of_code
+        # (el SLOC de la clase ya incluye el de sus métodos)
+        classes_sloc = sum(cls.source_lines_of_code for cls in module.classes)
 
         # Métricas derivadas
         total_entities = len(module.functions) + len(module.classes)
@@ -367,10 +361,8 @@ class LinesOfCodeMetric(BaseMetric):
 
             # Clases del módulo
             for cls in module.classes:
-                class_total_sloc = cls.source_lines_of_code
-                for method in cls.methods:
-                    class_total_sloc += method.source_lines_of_code
-                all_class_slocs.append(class_total_sloc)
+                # El SLOC de la clase ya incluye el de sus métodos
+                all_class_slocs.append(cls.source_lines_of_code)
 
         # Estadísticas agregadas
         total_entities = len(all_function_slocs) + len(all_class_slocs)

@@ -165,7 +165,7 @@ class TestLinesOfCodeClasses:
         # Configurar métricas de la clase
         cls.line_start = 1
         cls.line_end = 50  # length será 50
-        cls.source_lines_of_code = 10
+        cls.source_lines_of_code = 36  # 10 propias + 26 de métodos (ya incluidos)
         cls.docstring_sloc = 3
         cls.comment_sloc = 2
         cls.blank_lines_count = 5
@@ -178,7 +178,7 @@ class TestLinesOfCodeClasses:
         result = self.metric.calculate_class(cls)
 
         assert result["total_loc"] == 50.0
-        assert result["total_sloc"] == 36.0  # 10 (clase) + 26 (métodos)
+        assert result["total_sloc"] == 36.0  # incluye los métodos
         assert result["class_sloc"] == 10.0
         assert result["methods_sloc"] == 26.0  # 8 + 12 + 6
         assert result["avg_method_sloc"] == 26.0 / 3  # Promedio
@@ -197,7 +197,7 @@ class TestLinesOfCodeClasses:
 
         cls.line_start = 1
         cls.line_end = 20  # length será 20
-        cls.source_lines_of_code = 5
+        cls.source_lines_of_code = 15  # 5 propias + 10 del método
         cls.docstring_sloc = 2
         cls.comment_sloc = 1
         cls.blank_lines_count = 3
@@ -206,7 +206,8 @@ class TestLinesOfCodeClasses:
 
         result = self.metric.calculate_class(cls)
 
-        assert result["total_sloc"] == 15.0  # 5 + 10
+        assert result["total_sloc"] == 15.0
+        assert result["class_sloc"] == 5.0
         assert result["methods_sloc"] == 10.0
         assert result["avg_method_sloc"] == 10.0
         assert result["max_method_sloc"] == 10.0
@@ -236,8 +237,8 @@ class TestLinesOfCodeClasses:
         )
 
         cls.line_start = 1
-        cls.line_end = 200  # length será 200
-        cls.source_lines_of_code = 20
+        cls.line_end = 300  # length será 300
+        cls.source_lines_of_code = 207  # 20 propias + 187 de métodos
         cls.docstring_sloc = 5
         cls.comment_sloc = 3
         cls.blank_lines_count = 10
@@ -254,6 +255,74 @@ class TestLinesOfCodeClasses:
         assert result["avg_method_sloc"] == total_methods_sloc / 5
         assert result["max_method_sloc"] == 100.0
         assert result["total_sloc"] == 20.0 + total_methods_sloc
+        assert result["class_sloc"] == 20.0
+
+    def test_class_sloc_never_negative(self):
+        """Si los métodos suman más que la clase, el SLOC propio se acota a 0."""
+        cls = self.factory.create_class_with_methods(
+            class_name="Inconsistent", method_names=["a", "b"]
+        )
+        cls.line_start = 1
+        cls.line_end = 20
+        cls.source_lines_of_code = 5
+        cls.methods[0].source_lines_of_code = 4
+        cls.methods[1].source_lines_of_code = 4
+
+        result = self.metric.calculate_class(cls)
+
+        assert result["class_sloc"] == 0.0
+        assert result["total_sloc"] == 5.0
+
+
+class TestLinesOfCodeRealParser:
+    """Tests con entidades extraídas por el parser real (AstroidNodeVisitor)."""
+
+    SOURCE = (
+        "class Shape:\n"
+        '    """Forma."""\n'
+        "\n"
+        "    sides = 0\n"
+        "\n"
+        "    def area(self):\n"
+        "        # comentario\n"
+        "        return 0\n"
+        "\n"
+        "    def name(self):\n"
+        "        return 'shape'\n"
+        "\n"
+        "\n"
+        "def helper():\n"
+        "    return 1\n"
+    )
+
+    def _parse_module(self):
+        import astroid
+
+        from pypex.parser.astroid_visitor import AstroidNodeVisitor
+
+        tree = astroid.parse(self.SOURCE, module_name="shapes")
+        return AstroidNodeVisitor(tree, "shapes.py").analyze()
+
+    def test_class_total_sloc_within_total_loc(self):
+        module = self._parse_module()
+        metric = LinesOfCodeMetric()
+        cls = module.classes[0]
+
+        result = metric.calculate_class(cls)
+
+        assert result["total_sloc"] <= result["total_loc"]
+        assert result["total_sloc"] == float(cls.source_lines_of_code)
+        assert result["class_sloc"] + result["methods_sloc"] == result["total_sloc"]
+        assert result["methods_sloc"] == float(sum(m.source_lines_of_code for m in cls.methods))
+
+    def test_module_classes_sloc_not_double_counted(self):
+        module = self._parse_module()
+        metric = LinesOfCodeMetric()
+
+        result = metric.calculate_module(module)
+
+        assert result["classes_sloc"] == float(sum(c.source_lines_of_code for c in module.classes))
+        assert result["total_code_sloc"] <= result["total_loc"]
 
 
 class TestLinesOfCodeModules:
@@ -353,12 +422,12 @@ class TestLinesOfCodeModules:
 
         # Configurar clases con métodos
         cls1 = module.classes[0]
-        cls1.source_lines_of_code = 20
+        cls1.source_lines_of_code = 35  # 20 propias + 15 del método
         cls1.methods = [self.factory.create_simple_function("method1")]
         cls1.methods[0].source_lines_of_code = 15
 
         cls2 = module.classes[1]
-        cls2.source_lines_of_code = 25
+        cls2.source_lines_of_code = 47  # 25 propias + 22 de métodos
         cls2.methods = [
             self.factory.create_simple_function("method2"),
             self.factory.create_simple_function("method3"),
@@ -394,9 +463,10 @@ class TestLinesOfCodeModules:
 
         # Configurar clases
         for i, cls in enumerate(module.classes):
-            cls.source_lines_of_code = 15 + i * 5  # 15, 20
+            method_sloc = 10 + i * 3  # 10, 13
             cls.methods = [self.factory.create_simple_function(f"method_{i}")]
-            cls.methods[0].source_lines_of_code = 10 + i * 3  # 10, 13
+            cls.methods[0].source_lines_of_code = method_sloc
+            cls.source_lines_of_code = 15 + i * 5 + method_sloc  # 25, 33 (incluye métodos)
 
         result = self.metric.calculate_module(module)
 
@@ -495,7 +565,7 @@ class TestLinesOfCodeProjects:
 
         # Agregar clase al módulo
         cls = self.factory.create_class_with_methods("TestClass", ["method1"])
-        cls.source_lines_of_code = 15
+        cls.source_lines_of_code = 25  # 15 propias + 10 del método
         cls.methods[0].source_lines_of_code = 10
         module.classes = [cls]
 
@@ -509,7 +579,7 @@ class TestLinesOfCodeProjects:
         assert result["max_module_sloc"] == 80.0
 
         # Verificar agregación de entidades
-        total_entity_sloc = 20 + 30 + (15 + 10)  # func1 + func2 + (clase + método)
+        total_entity_sloc = 20 + 30 + 25  # func1 + func2 + clase (ya incluye el método)
         assert result["avg_entity_sloc"] == total_entity_sloc / 3
 
     def test_project_multiple_modules(self):
@@ -549,7 +619,7 @@ class TestLinesOfCodeProjects:
             # Agregar clases
             if i > 0:  # Solo módulos 1 y 2 tienen clases
                 cls = self.factory.create_class_with_methods(f"Class_{i}", [f"method_{i}"])
-                cls.source_lines_of_code = 20
+                cls.source_lines_of_code = 35  # 20 propias + 15 del método
                 cls.methods[0].source_lines_of_code = 15
                 module.classes = [cls]
                 total_classes += 1
@@ -602,11 +672,11 @@ class TestLinesOfCodeEdgeCases:
 
         # Clase
         cls = self.factory.create_class_with_methods()
-        cls.source_lines_of_code = 10
+        cls.source_lines_of_code = 25  # 10 propias + 3*5 (incluidas)
         for method in cls.methods:
             method.source_lines_of_code = 5
         result = self.metric.calculate(cls)
-        assert result == 25.0  # 10 + 3*5
+        assert result == 25.0
 
         # Módulo
         module = self.factory.create_module_with_entities("test_module")
@@ -629,11 +699,11 @@ class TestLinesOfCodeEdgeCases:
 
         # Clase
         cls = self.factory.create_class_with_methods()
-        cls.source_lines_of_code = 15
+        cls.source_lines_of_code = 39  # 15 propias + 3*8 (incluidas)
         for method in cls.methods:
             method.source_lines_of_code = 8
         aggregated = self.metric.get_aggregated_value(cls)
-        assert aggregated == 39.0  # 15 + 3*8
+        assert aggregated == 39.0
 
     def test_unsupported_entity_type(self):
         """Test con tipo de entidad no soportado."""
@@ -657,13 +727,14 @@ class TestLinesOfCodeEdgeCases:
         cls = self.factory.create_class_with_methods(
             method_names=[f"method_{i}" for i in range(100)]
         )
-        cls.source_lines_of_code = 50
+        cls.source_lines_of_code = 1050  # 50 propias + 100 * 10 (incluidas)
         for method in cls.methods:
             method.source_lines_of_code = 10
 
         result = self.metric.calculate_class(cls)
         assert result["methods_sloc"] == 1000.0  # 100 * 10
-        assert result["total_sloc"] == 1050.0  # 50 + 1000
+        assert result["class_sloc"] == 50.0
+        assert result["total_sloc"] == 1050.0
         assert result["avg_method_sloc"] == 10.0
         assert result["max_method_sloc"] == 10.0
 
@@ -725,7 +796,7 @@ class TestLinesOfCodeIntegration:
                 cls = self.factory.create_class_with_methods(
                     f"Service_{i}", [f"method_{k}" for k in range(3)]
                 )
-                cls.source_lines_of_code = 20
+                cls.source_lines_of_code = 56  # 20 propias + 3 * 12
                 for method in cls.methods:
                     method.source_lines_of_code = 12
                 module.classes = [cls]
@@ -795,7 +866,7 @@ def test_class_sloc_aggregation_parametrized(class_sloc, method_slocs, expected_
 
     cls.line_start = 1
     cls.line_end = expected_total + 10  # Agregar overhead
-    cls.source_lines_of_code = class_sloc
+    cls.source_lines_of_code = class_sloc + sum(method_slocs)  # SLOC de la clase incluye métodos
     cls.docstring_sloc = 0
     cls.comment_sloc = 0
     cls.blank_lines_count = 0

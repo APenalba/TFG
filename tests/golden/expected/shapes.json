@@ -25,8 +25,7 @@
       "min_volume": 0.0,
       "volume_distribution": 13.715813
     },
-    "lines_of_code": 54.0,
-    "parameter_count": 0.0
+    "lines_of_code": 54.0
   },
   "module_metric_errors": [],
   "entities": [
@@ -143,7 +142,7 @@
           "total": 2.0,
           "total_methods": 3
         },
-        "lines_of_code": 17.0,
+        "lines_of_code": 10.0,
         "logical_complexity": {
           "average": 1.0,
           "complex_logic_methods": 0,
@@ -199,7 +198,7 @@
             "logical_complexity": 1.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 2.0
+            "parameter_count": 1.0
           },
           "metric_errors": []
         },
@@ -234,7 +233,7 @@
             "logical_complexity": 1.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 1.0
+            "parameter_count": 0.0
           },
           "metric_errors": []
         },
@@ -269,7 +268,7 @@
             "logical_complexity": 1.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 1.0
+            "parameter_count": 0.0
           },
           "metric_errors": []
         }
@@ -353,7 +352,7 @@
           "total": 2.0,
           "total_methods": 3
         },
-        "lines_of_code": 16.0,
+        "lines_of_code": 9.0,
         "logical_complexity": {
           "average": 1.0,
           "complex_logic_methods": 0,
@@ -409,7 +408,7 @@
             "logical_complexity": 1.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 2.0
+            "parameter_count": 1.0
           },
           "metric_errors": []
         },
@@ -444,7 +443,7 @@
             "logical_complexity": 1.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 1.0
+            "parameter_count": 0.0
           },
           "metric_errors": []
         },
@@ -479,7 +478,7 @@
             "logical_complexity": 1.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 1.0
+            "parameter_count": 0.0
           },
           "metric_errors": []
         }
@@ -563,7 +562,7 @@
           "total": 4.0,
           "total_methods": 5
         },
-        "lines_of_code": 31.0,
+        "lines_of_code": 17.0,
         "logical_complexity": {
           "average": 1.2,
           "complex_logic_methods": 0,
@@ -584,7 +583,7 @@
           "method_count": 5.0,
           "min_depth": 0.0
         },
-        "parameter_count": 1.0
+        "parameter_count": 0.8
       },
       "metric_errors": [],
       "children": [
@@ -619,7 +618,7 @@
             "logical_complexity": 1.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 3.0
+            "parameter_count": 2.0
           },
           "metric_errors": []
         },
@@ -654,7 +653,7 @@
             "logical_complexity": 1.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 1.0
+            "parameter_count": 0.0
           },
           "metric_errors": []
         },
@@ -689,7 +688,7 @@
             "logical_complexity": 2.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 1.0
+            "parameter_count": 0.0
           },
           "metric_errors": []
         },
@@ -724,7 +723,7 @@
             "logical_complexity": 1.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 2.0
+            "parameter_count": 1.0
           },
           "metric_errors": []
         },
@@ -843,7 +842,7 @@
           "total": 1.0,
           "total_methods": 1
         },
-        "lines_of_code": 5.0,
+        "lines_of_code": 3.0,
         "logical_complexity": {
           "average": 1.0,
           "complex_logic_methods": 0,
@@ -899,7 +898,7 @@
             "logical_complexity": 1.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 2.0
+            "parameter_count": 1.0
           },
           "metric_errors": []
         }
@@ -983,7 +982,7 @@
           "total": 3.0,
           "total_methods": 4
         },
-        "lines_of_code": 19.0,
+        "lines_of_code": 10.0,
         "logical_complexity": {
           "average": 1.0,
           "complex_logic_methods": 0,
@@ -1039,7 +1038,7 @@
             "logical_complexity": 1.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 1.0
+            "parameter_count": 0.0
           },
           "metric_errors": []
         },
@@ -1074,7 +1073,7 @@
             "logical_complexity": 1.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 2.0
+            "parameter_count": 1.0
           },
           "metric_errors": []
         },
@@ -1109,7 +1108,7 @@
             "logical_complexity": 1.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 1.0
+            "parameter_count": 0.0
           },
           "metric_errors": []
         },
@@ -1144,7 +1143,7 @@
             "logical_complexity": 1.0,
             "nested_comprehension_depth": 0.0,
             "nesting_depth": 0.0,
-            "parameter_count": 2.0
+            "parameter_count": 1.0
           },
           "metric_errors": []
         }
