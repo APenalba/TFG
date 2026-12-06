@@ -1,10 +1,20 @@
 """Módulo para calcular la métrica de complejidad de comprensión."""
 
+from astroid import nodes as astroid_nodes
+
 from pypex.metrics.base import BaseMetric
+from pypex.metrics.complexity._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+_COMPREHENSION_NODES = (
+    astroid_nodes.ListComp,
+    astroid_nodes.DictComp,
+    astroid_nodes.SetComp,
+    astroid_nodes.GeneratorExp,
+)
 
 
 class ComprehensionComplexityMetric(BaseMetric):
@@ -31,10 +41,12 @@ class ComprehensionComplexityMetric(BaseMetric):
     ## ¿Cómo se calcula?
 
     ### Fórmula:
-    Comprehension Complexity = sum(condition_count for each comprehension)
+    Comprehension Complexity = sum(condition_count + extra_for_count for each comprehension)
 
     ### Elementos que contribuyen:
     - **condition_count**: Número de cláusulas if en cada comprensión
+    - **extra_for_count**: Cláusulas for además de la primera
+      (`[x for row in m for x in row]` suma 1; un único for sin if suma 0)
     - **Comprensiones anidadas**: Se suman todas las condiciones
     - **Múltiples comprensiones**: Se agregan todas en la función
 
@@ -125,44 +137,23 @@ class ComprehensionComplexityMetric(BaseMetric):
         Returns:
             int: Complejidad total de comprensiones.
         """
-        try:
-            from astroid import nodes as astroid_nodes
-        except ImportError:
-            logger.warning("Astroid no disponible para análisis de comprensiones")
-            return 0
-
         total_complexity = 0
 
         def count_comprehension_conditions(node):
             nonlocal total_complexity
+            if isinstance(node, _NESTED_DEF_NODES):
+                return
 
-            # Nodos de comprensión
-            comprehension_nodes = (
-                astroid_nodes.ListComp,
-                astroid_nodes.DictComp,
-                astroid_nodes.SetComp,
-                astroid_nodes.GeneratorExp,
-            )
+            if isinstance(node, _COMPREHENSION_NODES):
+                # Cada filtro if y cada for adicional al primero
+                conditions = sum(len(generator.ifs) for generator in node.generators)
+                total_complexity += conditions + max(0, len(node.generators) - 1)
 
-            if isinstance(node, comprehension_nodes):
-                # Contar condiciones if en la comprensión
-                condition_count = 0
-                for generator in node.generators:
-                    # Cada generador puede tener múltiples ifs
-                    condition_count += len(generator.ifs)
-
-                total_complexity += condition_count
-
-            # Recursión sobre hijos
             for child in node.get_children():
                 count_comprehension_conditions(child)
 
-        # Analizar el cuerpo de la función
-        if hasattr(func_node, "body"):
-            for stmt in func_node.body:
-                count_comprehension_conditions(stmt)
-        elif isinstance(func_node, astroid_nodes.Lambda):
-            count_comprehension_conditions(func_node.body)
+        for stmt in iter_function_body(func_node):
+            count_comprehension_conditions(stmt)
 
         return total_complexity
 
