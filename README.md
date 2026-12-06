@@ -348,7 +348,7 @@ es la última sentencia del cuerpo o está dentro de ella (por ejemplo, en el `i
 
 - **Llamadas de una función**: destinos distintos que astroid consigue inferir (por ejemplo `builtins.len`).
   Si la inferencia falla con error se usa el texto de la llamada; las llamadas no inferibles se descartan.
-  Incluye las llamadas hechas en funciones anidadas.
+  No incluye las llamadas hechas en decoradores ni en funciones anidadas.
 - `design_complexity` y `fan_in_out` (en función) = nº de llamadas distintas (fan-out). El fan-in todavía
   no se calcula. En clase, módulo y proyecto `fan_in_out` da la media de llamadas y añade acoplamiento por
   herencia e imports.
