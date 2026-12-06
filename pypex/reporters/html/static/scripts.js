@@ -67,8 +67,9 @@ function initializeSidebar() {
     const savedTab = safeStorageGet('active-sidebar-tab');
     let activeTabIndex = 0; // Default to explorer tab
 
-    if (savedTab !== null && parseInt(savedTab) < sidebarTabs.length) {
-        activeTabIndex = parseInt(savedTab);
+    const parsed = parseInt(savedTab, 10);
+    if (!Number.isNaN(parsed) && parsed >= 0 && parsed < sidebarTabs.length) {
+        activeTabIndex = parsed;
     }
 
     // Ensure only the correct tab and panel are active
@@ -118,23 +119,6 @@ function switchMainContent(contentType) {
 
     // Save active content type
     safeStorageSet('active-main-content', contentType);
-}
-
-// Global function to switch main tabs (called from navigation) - now controls sidebar
-function switchMainTab(tabName) {
-    // Map content names to sidebar tab indices
-    const contentMap = {
-        'analysis': 0,      // Explorer tab
-        'metrics-docs': 2   // Metrics tab
-    };
-
-    const tabIndex = contentMap[tabName];
-    if (tabIndex !== undefined) {
-        const targetTab = document.querySelectorAll('.sidebar-tab')[tabIndex];
-        if (targetTab) {
-            targetTab.click();
-        }
-    }
 }
 
 function toggleSidebar() {
@@ -194,8 +178,15 @@ function updateActiveNavItem(href) {
 }
 
 function highlightActiveSection() {
-    const sections = document.querySelectorAll('[id]');
     const navLinks = document.querySelectorAll('.nav-list a[href^="#"]');
+    const sections = [];
+    navLinks.forEach(link => {
+        const targetId = link.getAttribute('href').slice(1);
+        const target = targetId ? document.getElementById(targetId) : null;
+        if (target && !sections.includes(target)) {
+            sections.push(target);
+        }
+    });
 
     const observer = new IntersectionObserver(entries => {
         entries.forEach(entry => {
@@ -828,18 +819,6 @@ function showAnalysisHelp(analysisType, thresholdProfile = 'normal') {
 }
 
 // Utility functions
-function debounce(func, wait) {
-    let timeout;
-    return function executedFunction(...args) {
-        const later = () => {
-            clearTimeout(timeout);
-            func(...args);
-        };
-        clearTimeout(timeout);
-        timeout = setTimeout(later, wait);
-    };
-}
-
 function escapeRegExp(string) {
     return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -911,9 +890,8 @@ function initializeTooltips() {
 
         element.addEventListener('mousemove', function(e) {
             // Seguir el cursor para tooltips largos
-            const tooltipText = e.target.getAttribute('data-tooltip');
+            const tooltipText = e.currentTarget.getAttribute('data-tooltip');
             if (tooltipText && tooltipText.length > 100) {
-                const rect = e.target.getBoundingClientRect();
                 const tooltipRect = tooltip.getBoundingClientRect();
 
                 let left = e.clientX - (tooltipRect.width / 2);

@@ -19,6 +19,12 @@ from pypex.core.results import (
     ProjectAnalysisResult,
 )
 from pypex.core.results_processor import ResultsProcessor
+from pypex.reporters._quality import (
+    collect_unique_recommendations,
+    extract_overall_score,
+    get_quality_level,
+    resolve_quality_reports,
+)
 from pypex.services.config_service import get_config
 from pypex.services.logging_service import get_logger
 
@@ -92,23 +98,16 @@ class JSONReporter:
             Dict con información de resumen
         """
         # Generar estadísticas agregadas
-        quality_report = self.processor.generate_quality_report(results)
-        advanced_quality_report = None
-        if quality_report is None:
-            advanced_quality_report = self.processor.generate_detailed_quality_report(results)
+        quality_report, advanced_quality_report = resolve_quality_reports(
+            self.processor, results, advanced_if_basic_missing_only=True
+        )
         performance_report = self.processor.create_performance_report(results)
         perf = performance_report.get("analysis_performance", {})
         file_stats = performance_report.get("file_statistics", {})
         analysis_time_seconds = perf.get("total_analysis_time_ms", results.analysis_time_ms) / 1000
         total_files = perf.get("total_files_processed", results.total_files)
         files_per_second = total_files / analysis_time_seconds if analysis_time_seconds > 0 else 0.0
-        score = (
-            quality_report.get("overall_quality_score", 0.0)
-            if quality_report is not None
-            else advanced_quality_report.get("overall_score", 0.0)
-            if advanced_quality_report is not None
-            else 0.0
-        )
+        score = extract_overall_score(quality_report, advanced_quality_report)
         recommendations = (
             quality_report.get("recommendations", [])
             if quality_report is not None
@@ -170,8 +169,7 @@ class JSONReporter:
             Dict con información detallada
         """
         # Obtener reportes de calidad
-        quality_report = self.processor.generate_quality_report(results)
-        advanced_quality_report = self.processor.generate_detailed_quality_report(results)
+        quality_report, advanced_quality_report = resolve_quality_reports(self.processor, results)
         performance_report = self.processor.create_performance_report(results)
 
         # Procesar archivos
@@ -560,23 +558,7 @@ class JSONReporter:
         advanced_quality_report: dict | None,
     ) -> list[str]:
         """Genera recomendaciones basadas en los reportes de calidad."""
-        recommendations = []
-
-        if quality_report and "recommendations" in quality_report:
-            recommendations.extend(quality_report["recommendations"])
-
-        if advanced_quality_report and "recommendations" in advanced_quality_report:
-            recommendations.extend(advanced_quality_report["recommendations"])
-
-        # Eliminar duplicados manteniendo el orden
-        seen = set()
-        unique_recommendations = []
-        for rec in recommendations:
-            if rec not in seen:
-                seen.add(rec)
-                unique_recommendations.append(rec)
-
-        return unique_recommendations
+        return collect_unique_recommendations(quality_report, advanced_quality_report)
 
     def _get_extended_file_metrics(self, file_result: FileAnalysisResult) -> dict[str, Any]:
         """Obtiene métricas extendidas de un archivo."""
@@ -819,16 +801,7 @@ class JSONReporter:
 
     def _get_quality_level(self, score: float) -> str:
         """Convierte un score numérico a nivel de calidad."""
-        if score >= 80:
-            return "excellent"
-        elif score >= 60:
-            return "good"
-        elif score >= 40:
-            return "fair"
-        elif score >= 20:
-            return "poor"
-        else:
-            return "critical"
+        return get_quality_level(score)
 
     def _json_serializer(self, obj):
         """Serializador personalizado para objetos no serializables por defecto."""

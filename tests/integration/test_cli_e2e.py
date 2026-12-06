@@ -141,7 +141,8 @@ def test_console_verbosity_levels_use_real_analysis(project: Path) -> None:
         assert re.search(r"[\d.]+/100", click.unstyle(result.output))
 
     normal = invoke(str(project), "--verbosity", "normal")
-    assert "7 archivos Python" in normal.output
+    assert "Files analyzed: 7" in click.unstyle(normal.output)
+    assert "archivos Python" not in normal.output  # logs INFO no se intercalan
     assert "Hot" in normal.output or "hot" in normal.output
     assert "Speed:" in normal.output and "files/sec" in normal.output
 

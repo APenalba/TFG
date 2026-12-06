@@ -121,7 +121,7 @@ class HTMLRenderer:
                 node.files,
                 key=lambda x: (
                     0 if x[0].endswith("__init__.py") else 1,  # __init__.py primero
-                    1 if x[0].startswith("test_") else 0,  # tests al final
+                    1 if Path(x[0]).name.startswith("test_") else 0,  # tests al final
                     x[0].lower(),  # alfabético
                 ),
             )
@@ -245,7 +245,10 @@ class HTMLRenderer:
         threshold_level = _esc(str(quality_report.get("threshold_level", "medium")).upper())
 
         # Determinar título y descripción según el profile
-        if threshold_profile == "permissive":
+        if threshold_profile == "strict":
+            title = "🎯 Análisis de Calidad - Detección Estricta"
+            profile_description = f"Thresholds {threshold_level} (detección estricta de problemas)"
+        elif threshold_profile == "permissive":
             title = "🎯 Análisis de Calidad - Detección Inclusiva"
             profile_description = f"Thresholds {threshold_level} (detección inclusiva de problemas)"
         else:  # normal
@@ -651,11 +654,11 @@ class HTMLRenderer:
                     # Tooltip para componentes individuales
                     comp_tooltip = _esc(
                         f"{metric_name.replace('_', ' ').title()} - "
-                        f"{str(comp_name).replace('_', ' ').title()}: {comp_value}"
+                        f"{str(comp_name).replace('_', ' ').title()}: {_format_metric_value(comp_value)}"
                     )
                     components_html += (
                         f"<li class='{comp_class}' title='{comp_tooltip}'>"
-                        f"{_esc(comp_name)}: {_esc(comp_value)} {comp_badge}</li>"
+                        f"{_esc(comp_name)}: {_esc(_format_metric_value(comp_value))} {comp_badge}</li>"
                     )
                 components_html += "</ul>"
                 value_cell = components_html
@@ -665,7 +668,7 @@ class HTMLRenderer:
                     if interpretation
                     else ""
                 )
-                value_cell = f"<span class='{color_class}'>{_esc(metric_value)}</span> {interpretation_badge}"
+                value_cell = f"<span class='{color_class}'>{_esc(_format_metric_value(metric_value))}</span> {interpretation_badge}"
 
             # Formatear nombre de métrica de forma más legible
             display_name = _esc(metric_name.replace("_", " ").title())
@@ -798,10 +801,17 @@ class HTMLRenderer:
             ]
         )
 
+        if advanced_report.get("threshold_profile") == "strict":
+            adv_title = "🔍 Análisis de Calidad (perfil estricto) - Detección Crítica"
+            adv_description = "Thresholds HIGH del perfil estricto (ponderación 3x)"
+        else:
+            adv_title = "🔍 Análisis Avanzado de Calidad - Detección Crítica"
+            adv_description = "Thresholds HIGH (ponderación 3x)"
+
         return f"""
         <div class='card advanced-quality-card' id='advanced-quality'>
             <h2>
-                🔍 Análisis Avanzado de Calidad - Detección Crítica
+                {adv_title}
                 <button class='help-button help-button-light' onclick='showAnalysisHelp("advanced")' title='¿Qué es este análisis?'>
                     <span class='help-icon'>?</span>
                 </button>
@@ -814,7 +824,7 @@ class HTMLRenderer:
                 <div class='advanced-quality-details'>
                     <div class='quality-item quality-item-light'>
                         <span class='label'>Algoritmo:</span>
-                        <span class='value'>Thresholds HIGH (ponderación 3x)</span>
+                        <span class='value'>{adv_description}</span>
                     </div>
                     <div class='quality-item quality-item-light'>
                         <span class='label'>Entidades Analizadas:</span>

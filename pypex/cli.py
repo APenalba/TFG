@@ -475,6 +475,12 @@ def analyze(
                 "Opciones: quiet, normal, verbose, debug"
             )
 
+        # Evitar logs INFO intercalados en el reporte de consola (salvo --verbose)
+        if effective_format == "console" and not config_obj.get("verbose", False):
+            configure_logging(
+                console_level=logging.WARNING, log_file=config_obj.get("log_file", None)
+            )
+
         config_obj.set("output_format", effective_format)
         config_obj.set("max_file_size", effective_max_file_size)
         config_obj.set("thresholds_profile", effective_thresholds_profile)
