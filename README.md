@@ -52,7 +52,7 @@ Casos de uso:
 
 - **16 métricas** agrupadas en complejidad estructural, específicas de Python, tamaño, acoplamiento y cohesión, y diseño. Cada una documenta qué cuenta y en qué difiere de otras herramientas (ver [Metodología](#metodología-de-las-métricas)).
 - **Cuatro niveles de análisis**: función/método, clase, módulo y proyecto. No todas las métricas se calculan en todos los niveles; la tabla de [métricas](#métricas-disponibles) lo indica.
-- **Tres formatos de salida**: consola (Rich, cuatro niveles de verbosidad), JSON e informe HTML autocontenido.
+- **Tres formatos de salida**: consola (con colores ANSI y cuatro niveles de verbosidad), JSON e informe HTML autocontenido.
 - **Umbrales configurables** por métrica (`low`/`medium`/`high`) y tres perfiles (`strict`, `normal`, `permissive`).
 - **Configuración por archivo** YAML o JSON y por opciones de línea de comandos (estas últimas tienen precedencia).
 - **Filtros**: patrones glob de exclusión, selección y exclusión de métricas, y límite de tamaño de archivo.
@@ -475,7 +475,7 @@ Con la opción `--metrics`/`--exclude-metrics` en la CLI se sustituye lo definid
 
 ### Consola (`console`, por defecto)
 
-Salida con tablas y colores (Rich) y cuatro niveles de verbosidad (ver [`pypex analyze`](#pypex-analyze)). Con `--verbosity quiet`:
+Salida en texto con colores ANSI e iconos, y cuatro niveles de verbosidad (ver [`pypex analyze`](#pypex-analyze)). No usa tablas de Rich; las tablas y paneles de Rich solo aparecen en `pypex thresholds`. Con `--verbosity quiet`:
 
 ```text
 ✅ pypex: 58/58 files, 18225 LOC, Quality: 65.7/100

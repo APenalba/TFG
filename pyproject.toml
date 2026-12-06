@@ -24,7 +24,9 @@ dependencies = [
 ]
 
 [project.urls]
+Homepage = "https://github.com/APenalba/TFG"
 Repository = "https://github.com/APenalba/TFG"
+Issues = "https://github.com/APenalba/TFG/issues"
 
 [project.scripts]
 pypex = "pypex.cli:main"

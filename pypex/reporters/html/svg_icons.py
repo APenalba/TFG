@@ -19,33 +19,47 @@ Iconos de carpetas (cada uno con su variante ``_opened``):
 
 import re
 import uuid
-from pathlib import Path
+from importlib.resources import files
+
+ASSETS_PACKAGE = "pypex.assets"
 
 
 class SVGIconManager:
-    """Maneja la carga y provisión de iconos SVG desde la carpeta assets."""
+    """Maneja la carga y provisión de iconos SVG desde el paquete ``pypex.assets``.
+
+    Los iconos se leen con ``importlib.resources`` para que funcionen igual desde el
+    árbol de fuentes y desde un wheel instalado (donde no existen rutas relativas
+    a ``__file__`` fiables).
+    """
 
     def __init__(self):
         """Inicializa el manager de iconos SVG."""
-        self.assets_path = Path(__file__).parent.parent.parent / "assets"
         self._svg_cache: dict[str, str] = {}
         self._load_svg_icons()
 
     def _load_svg_icons(self) -> None:
         """Carga todos los iconos SVG disponibles en el cache."""
-        if not self.assets_path.exists():
+        try:
+            assets = files(ASSETS_PACKAGE)
+        except (ModuleNotFoundError, TypeError):
+            # Paquete de assets no disponible: el reporte usa los emojis de respaldo
             return
 
-        for svg_file in self.assets_path.glob("*.svg"):
-            try:
-                with open(svg_file, encoding="utf-8") as f:
-                    svg_content = f.read()
-                    # Limpiar el SVG removiendo atributos innecesarios
-                    svg_content = self._clean_svg(svg_content)
-                    self._svg_cache[svg_file.stem] = svg_content
-            except Exception:
-                # Ignorar archivos que no se pueden leer
+        try:
+            resources = sorted(assets.iterdir(), key=lambda resource: resource.name)
+        except OSError:
+            return
+
+        for resource in resources:
+            if not resource.name.endswith(".svg"):
                 continue
+            try:
+                svg_content = resource.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                # Ignorar recursos que no se pueden leer
+                continue
+            # Limpiar el SVG removiendo atributos innecesarios
+            self._svg_cache[resource.name[: -len(".svg")]] = self._clean_svg(svg_content)
 
     def _clean_svg(self, svg_content: str) -> str:
         """Limpia el contenido SVG para uso inline en HTML."""

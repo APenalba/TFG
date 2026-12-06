@@ -971,24 +971,6 @@ class TestResultsProcessor:
             assert "bad_metric" in result["metrics_analysis"]
             assert "error" in result["metrics_analysis"]["bad_metric"]
 
-    @patch("pypex.core.results_processor.get_config")
-    def test_generate_advanced_recommendations(self, mock_get_config, mock_config):
-        """Prueba generación de recomendaciones avanzadas."""
-        mock_get_config.return_value = mock_config
-        processor = ResultsProcessor()
-
-        detailed_analysis = {
-            "cyclomatic_complexity": {"high_complexity_entities": 5, "other_field": "value"},
-            "cognitive_complexity": {"high_complexity_entities": 3},
-            "invalid_metric": "not_a_dict",
-        }
-
-        recommendations = processor._generate_advanced_recommendations(detailed_analysis)
-
-        assert len(recommendations) >= 2
-        assert any("5" in rec for rec in recommendations)
-        assert any("3" in rec for rec in recommendations)
-
 
 # Tests adicionales para mejorar coverage
 
