@@ -19,7 +19,7 @@ import importlib
 import inspect
 import pkgutil
 
-from pypex.metrics.base import IMetric, MetricNotFoundError
+from pypex.metrics.base import BaseMetric, IMetric, MetricNotFoundError
 from pypex.parser.code_entities import CodeEntity, Project
 from pypex.services.logging_service import get_logger
 
@@ -188,13 +188,14 @@ class MetricsRegistry:
                                 inspect.isclass(obj)
                                 and issubclass(obj, IMetric)
                                 and obj.__module__ == module.__name__
-                                and obj is not IMetric
+                                and obj not in (IMetric, BaseMetric)
                                 and not inspect.isabstract(obj)  # Ignorar clases abstractas
                             ):
                                 # Instanciar la métrica y registrarla
                                 try:
                                     metric = obj()
-                                    self.register_metric(metric)
+                                    if metric.name not in self._metrics:
+                                        self.register_metric(metric)
                                 except Exception as e:
                                     logger.warning(
                                         f"Error al instanciar o registrar métrica descubierta {obj.__name__}: {str(e)}"

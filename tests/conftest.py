@@ -9,8 +9,8 @@ from pypex.metrics.registry import get_registry
 def _restore_metrics_registry():
     """Restaura el registro global de métricas tras cada test.
 
-    El registro es un singleton y MetricsEngine registra en él las métricas
-    que recibe, así que las métricas falsas de un test afectarían a los demás.
+    El registro es un singleton: las métricas falsas que un test registre en él
+    afectarían a los demás.
     """
     registry = get_registry()
     saved = dict(registry._metrics)
