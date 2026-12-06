@@ -69,6 +69,87 @@ class TestReportIsSelfContained:
         assert "<script src" not in html
 
 
+def _js_function(name: str) -> str:
+    """Devuelve el cuerpo de una función de nivel superior de scripts.js."""
+    source = load_static_asset("scripts.js")
+    start = source.index(f"function {name}(")
+    end = source.find("\nfunction ", start + 1)
+    return source[start:] if end == -1 else source[start:end]
+
+
+class TestScriptsSecurity:
+    """Comprobaciones estáticas de seguridad y UX sobre scripts.js."""
+
+    def test_highlight_does_not_use_inner_html(self):
+        for name in ("highlightSearchTermsInHierarchy", "highlightTextNode"):
+            assert "innerHTML" not in _js_function(name)
+
+        highlight = _js_function("highlightTextNode")
+        assert "document.createDocumentFragment()" in highlight
+        assert "document.createTextNode(" in highlight
+        assert "document.createElement('mark')" in highlight
+        assert "mark.className = 'search-highlight'" in highlight
+        assert "mark.textContent = " in highlight
+
+    def test_highlight_skips_svg_text(self):
+        assert "isInsideSvg(node)" in _js_function("highlightSearchTermsInHierarchy")
+        assert "closest('svg')" in _js_function("isInsideSvg")
+
+    def test_search_filters_in_place(self):
+        source = load_static_asset("scripts.js")
+
+        assert "explorerContent.innerHTML" not in source
+        assert "originalContent" not in source
+        assert "search-hidden" in _js_function("performHierarchicalSearch")
+        assert "savedOpenStates" in _js_function("clearSearchFilter")
+
+    def test_search_checks_title_and_data_tooltip(self):
+        matcher = _js_function("elementMatchesQuery")
+
+        assert "getAttribute('title')" in matcher
+        assert "getAttribute('data-tooltip')" in matcher
+
+    def test_clear_highlights_restores_text_nodes(self):
+        clear = _js_function("clearSearchHighlights")
+
+        assert "replaceChild(document.createTextNode(" in clear
+        assert ".normalize()" in clear
+
+    def test_editable_targets_guard(self):
+        guard = _js_function("isEditableTarget")
+        for token in ("'INPUT'", "'TEXTAREA'", "'SELECT'", "isContentEditable"):
+            assert token in guard
+
+        shortcuts = _js_function("initializeKeyboardShortcuts")
+        escape_pos = shortcuts.index("e.key === 'Escape'")
+        guard_pos = shortcuts.index("isEditableTarget(e.target)")
+        # Escape se atiende antes del guard; el resto de atajos después
+        assert escape_pos < guard_pos < shortcuts.index("key === 'f'")
+
+    def test_escape_closes_both_modals(self):
+        assert ".analysis-help-modal" in _js_function("closeOpenModals")
+        assert ".keyboard-help-modal" in _js_function("closeOpenModals")
+        assert "closeOpenModals()" in _js_function("initializeKeyboardShortcuts")
+
+    def test_ctrl_a_is_not_hijacked(self):
+        shortcuts = _js_function("initializeKeyboardShortcuts")
+
+        assert "e.code === 'KeyA'" in shortcuts
+        assert "e.altKey && !hasModifier" in shortcuts
+
+    def test_help_modal_matches_active_shortcuts(self):
+        help_text = _js_function("showKeyboardHelp")
+        shown = set(re.findall(r">([^<>]+)</kbd>", help_text))
+
+        assert shown == {"Ctrl+F", "Ctrl+B", "Ctrl+1/2/3", "Alt+A", "Ctrl+M", "?", "Esc"}
+
+    def test_search_css_classes_exist(self):
+        css = load_static_asset("styles.css")
+
+        assert re.search(r"\.search-hidden\s*\{\s*display:\s*none\s*!important;", css)
+        assert ".search-highlight" in css
+
+
 ASSETS_DIR = Path(svg_icons.__file__).parent.parent.parent / "assets"
 
 
