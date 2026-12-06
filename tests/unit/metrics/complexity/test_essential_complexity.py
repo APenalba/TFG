@@ -143,8 +143,8 @@ def simple_func(x, y):
         """Test función con escenario realista de complejidad esencial."""
         code = """
 def process_data(items):
-    if not items:           # Validación normal
-        return []
+    if not items:
+        return []           # +1 (return temprano)
 
     result = []
     for item in items:      # Bucle normal
@@ -159,7 +159,7 @@ def process_data(items):
 
         result = self.metric.calculate_function(func)
 
-        assert result == 4.0  # 1 (base) + 3 (excepcionales) - actualizado valor real
+        assert result == 4.0  # 1 (base) + return temprano + continue + break
 
     def test_function_high_essential_complexity(self):
         """Test función con alta complejidad esencial."""
@@ -334,17 +334,17 @@ def very_complex(self, data):
 
         # Código con alta complejidad esencial (5 elementos excepcionales)
         high_essential_code = """
-def complex_method(self, data):
+def {name}(self, data):
     for item in data:
         if item == 1:
             break           # +1 (excepcional)
         if item == 2:
             continue        # +1 (excepcional)
         if item == 3:
-            return None     # +1 (excepcional)
+            return None     # +1 (return dentro de un bucle)
         if item == 4:
             raise ValueError("Error")  # +1 (excepcional)
-    return data
+    return data             # return final: no suma
 """
 
         cls = self.factory.create_class_with_methods(
@@ -352,17 +352,18 @@ def complex_method(self, data):
         )
 
         # Todos los métodos con alta complejidad esencial (complejidad 5)
-        cls.methods[0] = self.factory.create_function_from_code(high_essential_code, "complex1")
-        cls.methods[1] = self.factory.create_function_from_code(high_essential_code, "complex2")
-        cls.methods[2] = self.factory.create_function_from_code(high_essential_code, "complex3")
+        for index, name in enumerate(["complex1", "complex2", "complex3"]):
+            cls.methods[index] = self.factory.create_function_from_code(
+                high_essential_code.format(name=name), name
+            )
 
         result = self.metric.calculate_class(cls)
 
-        assert result["average"] == 1.0  # Valor real devuelto por la métrica
-        assert result["max"] == 1.0
-        assert result["min"] == 1.0
+        assert result["average"] == 5.0
+        assert result["max"] == 5.0
+        assert result["min"] == 5.0
         assert result["method_count"] == 3.0
-        assert result["high_essential_methods"] == 0.0  # Ninguno >= 4 con el código actual
+        assert result["high_essential_methods"] == 3.0
 
 
 class TestEssentialComplexityModulesAndProjects:
