@@ -837,24 +837,3 @@ class ResultsProcessor:
                 }
             ),
         }
-
-    def _generate_advanced_recommendations(self, detailed_analysis: dict[str, Any]) -> list[str]:
-        """Genera recomendaciones avanzadas basadas en análisis detallado."""
-
-        recommendations = []
-
-        # Usar el método dinámico en lugar de hardcodear métricas específicas
-        problematic_counts = {}
-
-        for metric_name, analysis in detailed_analysis.items():
-            if isinstance(analysis, dict) and "high_complexity_entities" in analysis:
-                count = analysis.get("high_complexity_entities", 0)
-                if count > 0:
-                    problematic_counts[metric_name] = count
-
-        # Generar recomendaciones usando el método dinámico
-        dynamic_recommendations = self._generate_dynamic_recommendations(problematic_counts)
-
-        recommendations.extend(dynamic_recommendations)
-
-        return recommendations

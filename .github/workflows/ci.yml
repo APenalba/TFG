@@ -42,6 +42,67 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest
 
+  build:
+    name: Build & Wheel Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+      - run: uv build
+      - name: Verify wheel contents
+        run: |
+          python3 - <<'PY'
+          import glob
+          import sys
+          import zipfile
+
+          wheels = glob.glob("dist/*.whl")
+          if len(wheels) != 1:
+              sys.exit(f"Se esperaba un único wheel en dist/, encontrados: {wheels}")
+
+          with zipfile.ZipFile(wheels[0]) as wheel:
+              names = set(wheel.namelist())
+
+          required = [
+              "pypex/reporters/html/static/scripts.js",
+              "pypex/reporters/html/static/styles.css",
+              "pypex/assets/file_type_python.svg",
+              "pypex/assets/file_type_pytest.svg",
+          ]
+          missing = [name for name in required if name not in names]
+          svgs = [name for name in names if name.startswith("pypex/assets/") and name.endswith(".svg")]
+          if not svgs:
+              missing.append("pypex/assets/*.svg")
+          if missing:
+              sys.exit(f"Faltan ficheros en el wheel: {missing}")
+          print(f"Wheel OK: {wheels[0]} ({len(svgs)} iconos SVG)")
+          PY
+      - name: Install wheel in isolated venv
+        run: |
+          uv venv --python 3.12 /tmp/wheel-smoke
+          uv pip install --python /tmp/wheel-smoke/bin/python dist/*.whl
+      - name: Smoke test the installed CLI
+        run: |
+          /tmp/wheel-smoke/bin/pypex --version
+          /tmp/wheel-smoke/bin/pypex analyze --format html --output /tmp/smoke.html pypex
+          test -s /tmp/smoke.html
+          python3 - <<'PY'
+          import sys
+
+          html = open("/tmp/smoke.html", encoding="utf-8").read()
+          checks = {
+              "estilos embebidos": "<style>" in html,
+              "scripts embebidos": "<script>" in html,
+              "SVG embebido": "<svg" in html,
+          }
+          failed = [name for name, ok in checks.items() if not ok]
+          if failed:
+              sys.exit(f"El reporte HTML no contiene: {failed}")
+          print("Smoke test del wheel OK")
+          PY
+
   typecheck:
     name: Type check
     runs-on: ubuntu-latest
