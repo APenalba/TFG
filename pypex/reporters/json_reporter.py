@@ -23,6 +23,7 @@ from pypex.reporters._quality import (
     collect_unique_recommendations,
     extract_overall_score,
     get_quality_level,
+    rank_hot_spots,
     resolve_quality_reports,
 )
 from pypex.services.config_service import get_config
@@ -413,60 +414,8 @@ class JSONReporter:
     def _get_top_hot_spots(
         self, results: ProjectAnalysisResult, limit: int = 5
     ) -> list[dict[str, Any]]:
-        """Obtiene los hot spots principales del proyecto."""
-        from pypex.metrics.thresholds import get_threshold_config
-
-        hot_spots = []
-
-        # Métricas importantes para hot spots
-        important_metrics = [
-            "cyclomatic_complexity",
-            "cognitive_complexity",
-            "lines_of_code",
-        ]
-
-        threshold_config = get_threshold_config()
-        high_thresholds: dict[str, float] = {}
-        for metric_name in important_metrics:
-            try:
-                high_thresholds[metric_name] = float(
-                    threshold_config.get_thresholds(metric_name).get("high", 20.0)
-                )
-            except Exception:
-                high_thresholds[metric_name] = 20.0
-
-        for metric_name in important_metrics:
-            try:
-                entities = self.processor.get_top_entities_by_metric(
-                    results,
-                    metric_name,
-                    limit=limit,
-                    entity_types=["function", "method"],
-                )
-
-                for entity_info in entities:
-                    hot_spots.append(
-                        {
-                            "metric": metric_name,
-                            "entity_name": entity_info["entity_name"],
-                            "entity_type": entity_info["entity_type"],
-                            "value": entity_info["metric_value"],
-                            "file_path": entity_info.get("file_path"),
-                            "line_start": entity_info.get("line_start"),
-                        }
-                    )
-            except Exception as e:
-                logger.warning(f"No se pudieron obtener hot spots para {metric_name}: {e}")
-
-        # Ordenar por severidad normalizada respecto al umbral 'high' (valor bruto como desempate)
-        hot_spots.sort(
-            key=lambda x: (
-                x["value"] / max(high_thresholds.get(x["metric"], 20.0), 1.0),
-                x["value"],
-            ),
-            reverse=True,
-        )
-        return hot_spots[:limit]
+        """Obtiene los hot spots principales del proyecto (una entrada por entidad)."""
+        return rank_hot_spots(self.processor, results, limit)
 
     def _get_entities_by_metric(
         self, results: ProjectAnalysisResult, metric_name: str, limit: int

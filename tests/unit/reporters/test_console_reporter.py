@@ -389,11 +389,13 @@ class TestNormalMode:
         assert any("📊 Code Volume: 741 lines" in line for line in section)
 
     def test_hot_spots_ranked_with_location(self, project):
-        section = _section(_render(project), "Hot Spots (Top 3):")
-        assert section[1:4] == [
-            "   1. tangled() - CogC: 30 📍 bad.py:3",
-            "   2. tangled() - CC: 25 📍 bad.py:3",
-            "   3. knot() - CC: 12 📍 bad.py:50",
+        # Una línea por entidad: tangled() destaca en CogC y CC y aparece una sola vez
+        section = _section(_render(project), "Hot Spots (Top 4):")
+        assert section[1:5] == [
+            "   1. tangled() - CogC: 30, CC: 25 📍 bad.py:3",
+            "   2. knot() - CC: 12 📍 bad.py:50",
+            "   3. Svc.run() - CC: 4 📍 good.py:12",
+            "   4. helper() - CC: 3 📍 good.py:5",
         ]
 
     def test_hot_spots_normalized_by_high_threshold(self):

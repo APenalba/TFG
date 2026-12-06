@@ -116,7 +116,7 @@ pypex thresholds
 Salida de `pypex analyze --verbosity quiet pypex` sobre este repositorio:
 
 ```text
-✅ pypex: 58/58 files, 18225 LOC, Quality: 65.7/100
+✅ pypex: 59/59 files, 19209 LOC, Quality: 69.6/100
 ```
 
 ---
@@ -478,7 +478,7 @@ Con la opción `--metrics`/`--exclude-metrics` en la CLI se sustituye lo definid
 Salida en texto con colores ANSI e iconos, y cuatro niveles de verbosidad (ver [`pypex analyze`](#pypex-analyze)). No usa tablas de Rich; las tablas y paneles de Rich solo aparecen en `pypex thresholds`. Con `--verbosity quiet`:
 
 ```text
-✅ pypex: 58/58 files, 18225 LOC, Quality: 65.7/100
+✅ pypex: 59/59 files, 19209 LOC, Quality: 69.6/100
 ```
 
 ### HTML (`html`)
@@ -492,6 +492,7 @@ Genera un único archivo `.html` autocontenido (requiere `--output` o `output_pa
 - **Barra lateral** con tres paneles: explorador con el árbol jerárquico de paquetes y módulos y búsqueda en tiempo real; navegación entre las secciones del análisis; y documentación de métricas.
 - **Resumen del proyecto** con indicadores clave: archivos totales, exitosos y fallidos, líneas de código, tasa de éxito, entidades y errores críticos.
 - **Calidad básica y avanzada**: puntuación y recomendaciones según el perfil de umbrales (ver [Perfiles](#perfiles-de-umbrales)), con una ayuda contextual en cada bloque.
+  La puntuación básica es el porcentaje de funciones, métodos y clases sin ninguna métrica en nivel alto (valor ≥ umbral `medium` del perfil, con la escala propia de clases y módulos en `lines_of_code`); una entidad con varias métricas altas cuenta una vez. Cada error crítico resta 10 puntos (máximo 50).
 - **Rendimiento del análisis** y **métricas de proyecto**.
 - **Detalle por módulo, clase y función** con el valor de cada métrica.
 - **Documentación integrada de las 16 métricas**, con umbrales y ejemplos.

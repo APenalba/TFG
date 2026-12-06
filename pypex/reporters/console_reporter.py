@@ -18,9 +18,11 @@ from pypex.core.results import (
 )
 from pypex.core.results_processor import ResultsProcessor
 from pypex.reporters._quality import (
+    HOT_SPOT_METRICS,
     collect_unique_recommendations,
     extract_overall_score,
     get_quality_level,
+    rank_hot_spots,
     resolve_quality_reports,
 )
 from pypex.services.config_service import get_config
@@ -588,63 +590,11 @@ class ConsoleReporter:
         self.print()
 
     def _print_hot_spots(self, results: ProjectAnalysisResult, limit: int = 5) -> None:
-        """Imprime los hot spots del código."""
+        """Imprime los hot spots del código (una línea por entidad)."""
         try:
-            from pypex.metrics.thresholds import get_threshold_config
-
-            threshold_config = get_threshold_config()
-            important_metrics = [
-                "cyclomatic_complexity",
-                "cognitive_complexity",
-                "lines_of_code",
-            ]
-            high_thresholds: dict[str, float] = {}
-            for metric_name in important_metrics:
-                try:
-                    high_thresholds[metric_name] = float(
-                        threshold_config.get_thresholds(metric_name).get("high", 20.0)
-                    )
-                except Exception:
-                    high_thresholds[metric_name] = 20.0
-
-            hot_spots = []
-
-            # Obtener hot spots para diferentes métricas
-            for metric_name in important_metrics:
-                try:
-                    entities = self.processor.get_top_entities_by_metric(
-                        results,
-                        metric_name,
-                        limit=limit // 3 + 1,
-                        entity_types=["function", "method"],
-                    )
-
-                    for entity_info in entities:
-                        hot_spots.append(
-                            {
-                                "metric": metric_name,
-                                "entity_name": entity_info["entity_name"],
-                                "entity_type": entity_info["entity_type"],
-                                "value": entity_info["metric_value"],
-                                "file_path": entity_info.get("file_path"),
-                                "line_start": entity_info.get("line_start"),
-                            }
-                        )
-                except Exception:
-                    continue
-
+            hot_spots = rank_hot_spots(self.processor, results, limit)
             if not hot_spots:
                 return
-
-            # Ordenar por severidad normalizada respecto al umbral 'high' (valor bruto como desempate)
-            hot_spots.sort(
-                key=lambda x: (
-                    x["value"] / max(high_thresholds.get(x["metric"], 20.0), 1.0),
-                    x["value"],
-                ),
-                reverse=True,
-            )
-            hot_spots = hot_spots[:limit]
 
             self.print(
                 self.colorize(
@@ -654,22 +604,19 @@ class ConsoleReporter:
             )
 
             for i, spot in enumerate(hot_spots, 1):
-                metric_display = {
-                    "cyclomatic_complexity": "CC",
-                    "cognitive_complexity": "CogC",
-                    "lines_of_code": "LOC",
-                }.get(spot["metric"], spot["metric"])
-
+                values = ", ".join(
+                    f"{HOT_SPOT_METRICS.get(metric_name, metric_name)}: "
+                    + self.colorize(
+                        f"{value:.0f}", self._get_complexity_color(value, metric_name=metric_name)
+                    )
+                    for metric_name, value in spot["metrics"].items()
+                )
                 file_display = Path(spot["file_path"]).name if spot["file_path"] else "unknown"
                 line_info = f":{spot['line_start']}" if spot.get("line_start") else ""
-
-                value_color = self._get_complexity_color(spot["value"], metric_name=spot["metric"])
-                spot_value = f"{spot['value']:.0f}"
                 location_info = f"📍 {file_display}{line_info}"
 
                 self.print(
-                    f"   {i}. {spot['entity_name']}() - "
-                    f"{metric_display}: {self.colorize(spot_value, value_color)} "
+                    f"   {i}. {spot['entity_name']}() - {values} "
                     f"{self.colorize(location_info, Colors.GRAY)}"
                 )
 

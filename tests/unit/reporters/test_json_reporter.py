@@ -31,7 +31,44 @@ class TestJSONReporterHotSpots:
             "value": 9,
             "file_path": "pkg/module.py",
             "line_start": 3,
+            "metrics": {"cyclomatic_complexity": 9.0},
         }
+
+    def test_entity_in_several_rankings_appears_once(self):
+        entity = EntityAnalysisResult(
+            name="tangled",
+            entity_type="function",
+            metrics=MetricsResult(
+                "tangled",
+                "function",
+                {"cyclomatic_complexity": 25, "cognitive_complexity": 40, "lines_of_code": 30},
+            ),
+            source_info={"line_start": 3},
+        )
+        project = ProjectAnalysisResult(
+            project_name="pkg",
+            root_path=Path("pkg"),
+            analysis_timestamp="2026-01-01T00:00:00",
+            files={
+                "pkg/a.py": FileAnalysisResult(
+                    file_path=Path("pkg/a.py"),
+                    module_name="pkg.a",
+                    file_size=1,
+                    line_count=40,
+                    entities=[entity],
+                )
+            },
+        )
+
+        hot_spots = JSONReporter()._get_top_hot_spots(project, limit=5)
+
+        assert len(hot_spots) == 1
+        assert hot_spots[0]["metric"] == "cognitive_complexity"  # 40/50 > 25/50 > 30/150
+        assert list(hot_spots[0]["metrics"]) == [
+            "cognitive_complexity",
+            "cyclomatic_complexity",
+            "lines_of_code",
+        ]
 
     def test_entities_by_metric_are_not_empty(self):
         top = JSONReporter()._get_entities_by_metric(

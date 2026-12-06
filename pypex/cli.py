@@ -259,7 +259,7 @@ def main(verbose: bool, log_file: str | None = None):
     if log_file:
         config.set("log_file", log_file)
 
-    logger.info(f"PyPex v{__version__} iniciado")
+    logger.debug(f"PyPex v{__version__} iniciado")
 
 
 @main.command()
@@ -405,7 +405,7 @@ def analyze(
     • permissive: Umbrales relajados para código legacy o prototipado
     """
     try:
-        logger.info(f"Analizando ruta: {path}")
+        logger.debug(f"Analizando ruta: {path}")
 
         path_obj = Path(path)
         if path_obj.is_file() and path_obj.suffix != ".py":
@@ -414,7 +414,7 @@ def analyze(
         # Cargar configuración del archivo si se especifica
         file_config = {}
         if config:
-            logger.info(f"Cargando configuración desde: {config}")
+            logger.debug(f"Cargando configuración desde: {config}")
             file_config = load_config_file(config)
             validate_config_types(file_config, config)
             logger.debug(f"Configuración cargada: {file_config}")
@@ -611,7 +611,7 @@ def analyze(
                         ConsoleReporter,
                     )
 
-                    console_reporter = ConsoleReporter(use_colors=True)
+                    console_reporter = ConsoleReporter()  # autodetecta TTY, NO_COLOR y FORCE_COLOR
                     console_reporter.generate_report(
                         results, verbosity=effective_verbosity, show_files=True
                     )
