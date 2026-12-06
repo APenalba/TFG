@@ -1,0 +1,428 @@
+"""Pruebas end-to-end del CLI usando el pipeline real de análisis."""
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import click
+import pytest
+import yaml
+from click.testing import CliRunner
+
+import pypex
+from pypex.cli import main
+from pypex.metrics import get_registry
+from pypex.metrics.thresholds import get_threshold_config
+from pypex.services.config_service import get_config
+
+
+@pytest.fixture(autouse=True)
+def reset_global_state():
+    """Cada ejecución CLI empieza con configuración y perfil deterministas."""
+    get_config().reset_for_testing()
+    get_threshold_config().set_active_profile("normal")
+    yield
+    get_config().reset_for_testing()
+    get_threshold_config().set_active_profile("normal")
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    """Paquete real con métricas de flujo, diseño, cohesión y acoplamiento."""
+    root = tmp_path / "sample_project"
+    (root / "pkg" / "subpkg").mkdir(parents=True)
+    (root / "pkg" / "__init__.py").write_text(
+        '"""Paquete de ejemplo."""\nfrom .core import Processor\n', encoding="utf-8"
+    )
+    (root / "pkg" / "core.py").write_text(
+        '''"""Operaciones principales."""
+from .worker import normalize
+from .subpkg.helpers import weighted_sum
+
+class Processor:
+    def __init__(self, values):
+        self.values = values
+        self.total = 0
+
+    def run(self, limit=10):
+        result = []
+        for value in self.values:
+            if value < 0:
+                result.append(normalize(value))
+            elif value == 0:
+                continue
+            else:
+                result.append(value * 2)
+        try:
+            self.total = weighted_sum(result[:limit])
+        except (TypeError, ValueError):
+            self.total = 0
+        return [item for item in result if item > 1]
+
+    def reset(self):
+        self.values.clear()
+        self.total = 0
+
+def choose(values):
+    return max(values) if values else 0
+''',
+        encoding="utf-8",
+    )
+    (root / "pkg" / "worker.py").write_text(
+        '''"""Funciones auxiliares."""
+def normalize(value):
+    if value < -10:
+        return abs(value)
+    return value
+
+def classify(value):
+    if value > 10:
+        return "large"
+    elif value > 0:
+        return "small"
+    else:
+        return "empty"
+
+def flatten(groups):
+    return [item for group in groups for item in group]
+''',
+        encoding="utf-8",
+    )
+    (root / "pkg" / "subpkg" / "__init__.py").write_text('"""Subpaquete."""\n', encoding="utf-8")
+    (root / "pkg" / "subpkg" / "helpers.py").write_text(
+        '''"""Agregaciones."""
+def weighted_sum(values):
+    return sum(value * index for index, value in enumerate(values, start=1))
+
+def safe_ratio(numerator, denominator):
+    try:
+        return numerator / denominator
+    except ZeroDivisionError:
+        return 0
+''',
+        encoding="utf-8",
+    )
+    (root / "ignored.py").write_text("def ignored():\n    return 99\n", encoding="utf-8")
+    (root / "skipdir").mkdir()
+    (root / "skipdir" / "hidden.py").write_text("SECRET = True\n", encoding="utf-8")
+    return root
+
+
+@pytest.fixture
+def partial_project(project: Path) -> Path:
+    """Paquete válido más un módulo con sintaxis rota."""
+    (project / "pkg" / "broken.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
+    return project
+
+
+@pytest.fixture
+def html_special_project(tmp_path: Path) -> Path:
+    root = tmp_path / "html_project"
+    special_package = root / "pkg_<img>"
+    special_package.mkdir(parents=True)
+    (special_package / "danger.py").write_text(
+        "def safe_name():\n    return '<tag>'\n", encoding="utf-8"
+    )
+    return root
+
+
+def invoke(*args: str):
+    return CliRunner().invoke(main, ["analyze", *args])
+
+
+def test_console_verbosity_levels_use_real_analysis(project: Path) -> None:
+    for level in ("quiet", "normal", "verbose", "debug"):
+        result = invoke(str(project), "--verbosity", level)
+        assert result.exit_code == 0, result.output
+        assert "Quality" in result.output or "Quality:" in result.output
+        assert "LOC" in result.output
+        assert re.search(r"[\d.]+/100", click.unstyle(result.output))
+
+    normal = invoke(str(project), "--verbosity", "normal")
+    assert "7 archivos Python" in normal.output
+    assert "Hot" in normal.output or "hot" in normal.output
+    assert "Speed:" in normal.output and "files/sec" in normal.output
+
+
+def test_console_output_creates_parent_directories(project: Path, tmp_path: Path) -> None:
+    report = tmp_path / "missing" / "nested" / "report.txt"
+    result = invoke(str(project), "--output", str(report), "--verbosity", "normal")
+    assert result.exit_code == 0, result.output
+    assert report.is_file()
+    contents = report.read_text(encoding="utf-8")
+    assert "LOC" in contents and "Quality" in contents
+    assert "Speed:" in contents
+
+
+def test_json_report_schema_and_calculated_metrics(project: Path, tmp_path: Path) -> None:
+    report_path = tmp_path / "new" / "folder" / "report.json"
+    result = invoke(str(project), "--format", "json", "--output", str(report_path))
+    assert result.exit_code == 0, result.output
+    assert report_path.is_file()
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["pypex_report"]["level"] == "detailed"
+    for key in (
+        "project",
+        "quality_reports",
+        "metrics_aggregation",
+        "performance_analysis",
+        "files",
+        "hot_spots",
+        "error_analysis",
+        "recommendations",
+    ):
+        assert key in report
+    assert len(report["files"]) == 7
+    project_metrics = report["project"]["project_metrics"]["metrics"]
+    assert project_metrics["lines_of_code"]["total_loc"] > 0
+    assert project_metrics["halstead"]["module_count"] == 7
+    assert "complexity" in report["metrics_aggregation"]
+    core_file = next(value for path, value in report["files"].items() if path.endswith("core.py"))
+    function_metrics = core_file["entities"][0]["metrics"]["metrics"]
+    assert function_metrics["cyclomatic_complexity"] > 0
+    assert function_metrics["cognitive_complexity"] > 0
+    assert function_metrics["halstead"]["volume"] > 0
+
+
+def test_html_report_is_self_contained_documented_and_escaped(
+    html_special_project: Path, tmp_path: Path
+) -> None:
+    report_path = tmp_path / "html" / "report.html"
+    result = invoke(str(html_special_project), "--format", "html", "--output", str(report_path))
+    assert result.exit_code == 0, result.output
+    html = report_path.read_text(encoding="utf-8")
+    assert "<!DOCTYPE html>" in html
+    assert "<style" in html and "<script" in html
+    assert "<link" not in html and "<script src" not in html
+    assert "Métricas de Proyecto" in html or "Métricas del Proyecto" in html
+    assert "metrics-documentation" in html
+    assert "design_complexity" in html and "🏗️ Diseño" in html
+    assert html.count("id='metric-") == 16
+    assert "pkg_&lt;img&gt;" in html
+    assert "pkg_<img>" not in html
+
+
+def test_yaml_configuration_and_cli_precedence(project: Path, tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "thresholds": {"cyclomatic_complexity": {"low": 2, "medium": 4, "high": 8}},
+                "ignore_patterns": ["ignored.py", "skipdir/**"],
+                "metrics": ["cyclomatic_complexity", "cognitive_complexity", "lcom4"],
+                "exclude_metrics": ["lcom4"],
+                "thresholds_profile": "strict",
+            }
+        ),
+        encoding="utf-8",
+    )
+    yaml_profile = invoke(str(project), "--config", str(config_path), "--verbosity", "quiet")
+    assert yaml_profile.exit_code == 0, yaml_profile.output
+    assert get_threshold_config()._active_profile == "strict"
+
+    result = invoke(str(project), "--config", str(config_path), "--thresholds-profile", "normal")
+    assert result.exit_code == 0, result.output
+    assert get_threshold_config()._active_profile == "normal"
+    assert get_threshold_config().get_thresholds("cyclomatic_complexity") == {
+        "low": 2.0,
+        "medium": 4.0,
+        "high": 8.0,
+    }
+    assert get_config().get("ignore_patterns") == ["ignored.py", "skipdir/**"]
+    assert "ignored.py" not in result.output
+
+    json_path = tmp_path / "configured.json"
+    configured_json = invoke(
+        str(project),
+        "--config",
+        str(config_path),
+        "--format",
+        "json",
+        "--output",
+        str(json_path),
+    )
+    assert configured_json.exit_code == 0, configured_json.output
+    files = json.loads(json_path.read_text(encoding="utf-8"))["files"]
+    assert len(files) == 5
+    core_file = next(value for path, value in files.items() if path.endswith("core.py"))
+    entity_metrics = [entity["metrics"]["metrics"] for entity in core_file["entities"]]
+    assert any("cyclomatic_complexity" in metrics for metrics in entity_metrics)
+    assert any("cognitive_complexity" in metrics for metrics in entity_metrics)
+    assert all(
+        "lcom4" not in metrics
+        for file_data in files.values()
+        for entity in file_data["entities"]
+        for metrics in [entity["metrics"]["metrics"]]
+    )
+
+
+@pytest.mark.parametrize(
+    ("patterns", "expected_files"),
+    [
+        (("ignored.py",), 6),
+        (("ignored.py", "skipdir/**"), 5),
+    ],
+)
+def test_ignore_patterns_exclude_files_and_directories(
+    project: Path, patterns: tuple[str, ...], expected_files: int
+) -> None:
+    arguments = [str(project)]
+    for pattern in patterns:
+        arguments.extend(("--ignore", pattern))
+    arguments.extend(("--format", "json", "--output", str(project.parent / "filtered.json")))
+    result = invoke(*arguments)
+    assert result.exit_code == 0, result.output
+    report = json.loads((project.parent / "filtered.json").read_text(encoding="utf-8"))
+    assert len(report["files"]) == expected_files
+    assert all("ignored.py" not in path for path in report["files"])
+    if "skipdir/**" in patterns:
+        assert all("hidden.py" not in path for path in report["files"])
+
+
+def test_ignoring_all_python_files_is_an_error(project: Path) -> None:
+    result = invoke(str(project), "--ignore", "**/*.py", "--ignore", "*.py")
+    assert result.exit_code != 0
+    assert "No se encontraron archivos Python" in result.output
+
+
+@pytest.mark.parametrize(
+    ("profile", "basic_present", "advanced_present"),
+    [("strict", False, True), ("normal", True, True), ("permissive", True, False)],
+)
+def test_json_quality_reports_follow_profile(
+    project: Path,
+    tmp_path: Path,
+    profile: str,
+    basic_present: bool,
+    advanced_present: bool,
+) -> None:
+    report_path = tmp_path / f"{profile}.json"
+    result = invoke(
+        str(project),
+        "--format",
+        "json",
+        "--output",
+        str(report_path),
+        "--thresholds-profile",
+        profile,
+    )
+    assert result.exit_code == 0, result.output
+    quality = json.loads(report_path.read_text(encoding="utf-8"))["quality_reports"]
+    assert (quality["basic_quality"] is not None) is basic_present
+    assert (quality["advanced_quality"] is not None) is advanced_present
+
+
+@pytest.mark.parametrize(
+    ("profile", "quality_anchor", "advanced_anchor"),
+    [("strict", False, True), ("normal", True, True), ("permissive", True, False)],
+)
+def test_html_quality_sections_follow_profile(
+    project: Path,
+    tmp_path: Path,
+    profile: str,
+    quality_anchor: bool,
+    advanced_anchor: bool,
+) -> None:
+    report_path = tmp_path / f"{profile}.html"
+    result = invoke(
+        str(project),
+        "--format",
+        "html",
+        "--output",
+        str(report_path),
+        "--thresholds-profile",
+        profile,
+    )
+    assert result.exit_code == 0, result.output
+    html = report_path.read_text(encoding="utf-8")
+    assert ('href="#quality"' in html) is quality_anchor
+    assert ('href="#advanced-quality"' in html) is advanced_anchor
+    assert ("id='quality'" in html or 'id="quality"' in html) is quality_anchor
+    assert ("id='advanced-quality'" in html or 'id="advanced-quality"' in html) is advanced_anchor
+
+
+def test_console_profiles_and_strict_quiet_uses_advanced_score(project: Path) -> None:
+    for profile in ("strict", "normal", "permissive"):
+        result = invoke(str(project), "--thresholds-profile", profile, "--verbosity", "normal")
+        assert result.exit_code == 0, result.output
+        assert "Quality" in result.output
+    strict_quiet = invoke(str(project), "--thresholds-profile", "strict", "--verbosity", "quiet")
+    assert strict_quiet.exit_code == 0, strict_quiet.output
+    assert "Quality" in strict_quiet.output
+    score = re.search(r"Quality: ([\d.]+)/100", click.unstyle(strict_quiet.output))
+    assert score is not None and float(score.group(1)) > 0
+
+
+def test_thresholds_lists_all_metrics_and_real_threshold_values() -> None:
+    result = CliRunner().invoke(main, ["thresholds"])
+    assert result.exit_code == 0, result.output
+    available = get_registry().get_available_metrics()
+    assert len(available) == 16
+    normalized_output = " ".join(click.unstyle(result.output).split())
+    display_names = {
+        "advanced_coupling": "Advanced Coupling",
+        "cognitive_complexity": "Cognitive Complexity",
+        "comprehension_complexity": "Comprehension Complexity",
+        "cyclomatic_complexity": "Cyclomatic Complexity",
+        "design_complexity": "Design Complexity",
+        "essential_complexity": "Essential Complexity",
+        "exception_handling_complexity": "Exception Handling Complexity",
+        "fan_in_out": "Fan In Out",
+        "generator_complexity": "Generator Complexity",
+        "halstead": "Halstead",
+        "lcom4": "Lcom4",
+        "lines_of_code": "Lines Of Code",
+        "logical_complexity": "Logical Complexity",
+        "nested_comprehension_depth": "Nested Comprehension Depth",
+        "nesting_depth": "Nesting Depth",
+        "parameter_count": "Parameter Count",
+    }
+    for metric_name in available:
+        for label_word in display_names[metric_name].split():
+            assert label_word in normalized_output
+        low_threshold = get_threshold_config().get_thresholds(metric_name)["low"]
+        assert f"{low_threshold:.1f}" in normalized_output
+    assert "Bajo" in result.output and "Medio" in result.output and "Alto" in result.output
+
+
+def test_errors_non_python_missing_report_invalid_metric_and_partial_syntax(
+    project: Path, partial_project: Path, tmp_path: Path
+) -> None:
+    non_python = tmp_path / "notes.txt"
+    non_python.write_text("not Python", encoding="utf-8")
+    result = invoke(str(non_python))
+    assert result.exit_code != 0 and ".py" in result.output
+
+    for output_format in ("json", "html"):
+        result = invoke(str(project), "--format", output_format)
+        assert result.exit_code != 0 and "requiere especificar --output" in result.output
+
+    result = invoke(str(project), "--metrics", "not_a_metric")
+    assert result.exit_code != 0 and "Métricas no válidas" in result.output
+
+    report_path = tmp_path / "partial.json"
+    result = invoke(str(partial_project), "--format", "json", "--output", str(report_path))
+    assert result.exit_code == 0, result.output
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert len(report["files"]) == 8
+    assert report["error_analysis"]["total_errors"] >= 1
+
+
+def test_real_python_module_subprocess_runs_cli(project: Path) -> None:
+    completed = subprocess.run(
+        [sys.executable, "-m", "pypex", "analyze", str(project), "--verbosity", "quiet"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "Quality" in completed.stdout
+    assert "LOC" in completed.stdout
+
+
+def test_version_matches_package_metadata() -> None:
+    result = CliRunner().invoke(main, ["--version"])
+    assert result.exit_code == 0
+    assert f"{pypex.__version__}" in result.output
