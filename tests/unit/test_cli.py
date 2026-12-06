@@ -1275,6 +1275,48 @@ class TestAnalyzeConfigPrecedence:
         assert result.exit_code != 0
         assert "diccionario" in result.output
 
+    def test_yaml_output_format_key_honored_and_cli_overrides(self, tmp_path):
+        proj = self._project(tmp_path)
+        json_out = tmp_path / "r.json"
+        cfg = self._yaml(tmp_path, {"output_format": "json", "output_path": str(json_out)})
+
+        result = self.runner.invoke(main, ["analyze", str(proj), "-c", str(cfg)])
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(json_out.read_text(encoding="utf-8"))["files"]
+
+        html_out = tmp_path / "r.html"
+        result_cli = self.runner.invoke(
+            main, ["analyze", str(proj), "-c", str(cfg), "-f", "html", "-o", str(html_out)]
+        )
+
+        assert result_cli.exit_code == 0, result_cli.output
+        assert "<html" in html_out.read_text(encoding="utf-8").lower()
+
+    def test_yaml_null_values_fall_back_to_defaults(self, tmp_path):
+        proj = self._project(tmp_path)
+        (proj / ".venv").mkdir()
+        (proj / ".venv" / "dep.py").write_text("y = 1\n")
+        cfg = self._yaml(
+            tmp_path,
+            {
+                "output_format": None,
+                "max_file_size": None,
+                "thresholds_profile": None,
+                "verbosity": None,
+                "ignore_patterns": None,
+                "output_path": None,
+            },
+        )
+
+        result = self.runner.invoke(main, ["analyze", str(proj), "-c", str(cfg)])
+
+        assert result.exit_code == 0, result.output
+        assert get_config().get("output_format") == "console"
+        assert get_config().get("max_file_size") == 1024 * 1024
+        assert get_threshold_config()._active_profile == "normal"
+        assert len(get_config().get("ignore_patterns")) == 9
+
 
 class TestAnalyzeConsoleToFile:
     """`-f console -o archivo` escribe el reporte de consola en un archivo."""

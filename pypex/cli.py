@@ -368,31 +368,43 @@ def analyze(
         # Actualizar configuración global con los parámetros del CLI y archivo
         config_obj = get_config()
 
-        # Aplicar configuración del archivo primero (menor precedencia)
-        if file_config:
-            config_obj.update_from_dict(file_config)
+        # Aplicar configuración del archivo primero (menor precedencia), ignorando valores nulos
+        non_null_file_config = {k: v for k, v in file_config.items() if v is not None}
+        if non_null_file_config:
+            config_obj.update_from_dict(non_null_file_config)
 
         def _explicit(name: str) -> bool:
             return ctx.get_parameter_source(name) not in (ParameterSource.DEFAULT, None)
 
+        def _from_config(*keys: str, fallback: Any = None) -> Any:
+            for key in keys:
+                value = file_config.get(key)
+                if value is not None:
+                    return value
+            return fallback
+
         # Precedencia: CLI explícito > archivo de configuración > valor por defecto de Click
         effective_format = str(
-            format if _explicit("format") else file_config.get("format", format)
+            format
+            if _explicit("format")
+            else _from_config("output_format", "format", fallback=format)
         ).lower()
         effective_max_file_size = (
             max_file_size
             if _explicit("max_file_size")
-            else file_config.get("max_file_size", max_file_size)
+            else _from_config("max_file_size", fallback=max_file_size)
         )
         effective_thresholds_profile = str(
             thresholds_profile
             if _explicit("thresholds_profile")
-            else file_config.get("thresholds_profile", thresholds_profile)
+            else _from_config("thresholds_profile", fallback=thresholds_profile)
         ).lower()
         effective_verbosity = str(
-            verbosity if _explicit("verbosity") else file_config.get("verbosity", verbosity)
+            verbosity if _explicit("verbosity") else _from_config("verbosity", fallback=verbosity)
         ).lower()
-        effective_output = output if output is not None else file_config.get("output_path")
+        effective_output = (
+            output if output is not None else _from_config("output_path", "output", fallback=None)
+        )
 
         if effective_format not in {"html", "json", "console"}:
             raise click.ClickException(
@@ -417,7 +429,7 @@ def analyze(
         if ignore:
             effective_ignore = list(ignore)
             config_obj.set("ignore_patterns", effective_ignore)
-        elif "ignore_patterns" in file_config:
+        elif "ignore_patterns" in file_config and file_config["ignore_patterns"] is not None:
             effective_ignore = file_config["ignore_patterns"]
             config_obj.set("ignore_patterns", effective_ignore)
         else:
@@ -444,9 +456,11 @@ def analyze(
         registry = get_registry()
 
         # Obtener métricas de configuración del archivo si no se especificaron en CLI
-        cli_metrics = list(metrics) if metrics else file_config.get("metrics", [])
+        cli_metrics = list(metrics) if metrics else _from_config("metrics", fallback=[])
         cli_exclude = (
-            list(exclude_metrics) if exclude_metrics else file_config.get("exclude_metrics", [])
+            list(exclude_metrics)
+            if exclude_metrics
+            else _from_config("exclude_metrics", fallback=[])
         )
 
         # Validar y procesar métricas
