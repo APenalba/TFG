@@ -1,4 +1,6 @@
-"""Módulo para calcular la métrica de complejidad de diseño."""
+"""Módulo para calcular la métrica de complejidad de diseño McCabe iv(G)."""
+
+from astroid import nodes
 
 from pypex.metrics.base import BaseMetric
 from pypex.parser.code_entities import Class, Function, Module, Project
@@ -6,133 +8,91 @@ from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
 
+_NESTED_SCOPES = (nodes.FunctionDef, nodes.AsyncFunctionDef, nodes.ClassDef)
+_TRY_NODES = (nodes.Try, getattr(nodes, "TryStar", nodes.Try))
+_COMPREHENSIONS = (nodes.ListComp, nodes.DictComp, nodes.SetComp, nodes.GeneratorExp)
+
 
 class DesignComplexityMetric(BaseMetric):
-    """Calcula la complejidad de diseño basada en llamadas inter-módulos.
+    """Calcula la Complejidad de Diseño de McCabe, iv(G).
 
     ## ¿Qué es la Complejidad de Diseño?
 
-    La complejidad de diseño mide la complejidad arquitectónica del software
-    evaluando las interacciones entre diferentes módulos y componentes.
-    Esta métrica se enfoca en el acoplamiento y las dependencias que
-    trascienden las fronteras de los módulos individuales.
+    iv(G) (*design complexity*) es la complejidad ciclomática del **grafo de diseño
+    reducido** de una función (McCabe y Butler, 1989). Mide cuánto de la lógica de
+    control de una función es relevante para la integración con otras rutinas: solo se
+    conservan las decisiones que contienen o gobiernan una llamada a otra función o
+    método. Una función cuyos ``if``/bucles no llaman a nada tiene iv(G) = 1 aunque su
+    complejidad ciclomática v(G) sea alta.
 
-    ### Fundamentos Teóricos:
-
-    **Principios de Diseño**:
-    - **Bajo acoplamiento**: Los módulos deben tener pocas dependencias
-    - **Alta cohesión**: Los elementos relacionados deben estar juntos
-    - **Separación de responsabilidades**: Cada módulo debe tener un propósito claro
-    - **Principio DRY**: Don't Repeat Yourself
-
-    **Tipos de Acoplamiento**:
-    - **Acoplamiento de datos**: Pasar datos simples entre módulos
-    - **Acoplamiento de control**: Un módulo controla el flujo de otro
-    - **Acoplamiento común**: Módulos comparten datos globales
-    - **Acoplamiento de contenido**: Un módulo modifica datos internos de otro
-
-    ### Elementos que Contribuyen:
-    - **Llamadas a funciones/métodos**: function.calls
-    - **Dependencias externas**: Calls a funciones de otros módulos
-    - **Invocaciones de métodos**: Calls a métodos de otras clases
-    - **Uso de APIs**: Calls a interfaces externas
+    ### Propiedades:
+    - 1 <= iv(G) <= v(G)
+    - iv(G) = 1: la función no tiene decisiones que gobiernen llamadas (se integra
+      como una simple secuencia)
+    - iv(G) = v(G): todas las decisiones contienen o gobiernan llamadas
 
     ## ¿Cómo se calcula?
 
     ### Fórmula:
-    Design Complexity = len(function.calls)
+    iv(G) = 1 + número de puntos de decisión que contienen o gobiernan una llamada
 
-    ### Algoritmo:
-    1. **Contar llamadas directas** en function.calls
-    2. **Para implementación completa** filtrar llamadas externas vs internas
-    3. **En esta implementación simplificada** contar todas las llamadas
-    4. **Futuras mejoras** pueden distinguir tipos de llamadas
+    ### Puntos de decisión considerados (como en la complejidad ciclomática):
+    - ``if`` / ``elif`` / expresiones ``a if c else b`` / ``for`` / ``async for`` /
+      ``while``: +1 si la construcción contiene alguna llamada (en su condición, cuerpo
+      o ramas)
+    - ``try``: +1 por cada ``except`` si el ``except`` o el cuerpo del ``try`` contienen
+      llamadas
+    - ``match``: +1 por cada ``case`` no irrefutable que contenga llamadas, y +1 más si
+      tiene guarda (``if``) y contiene llamadas
+    - Comprensiones y generadores: +1 por cada ``if`` del filtro si la comprensión
+      contiene llamadas
+    - Operadores booleanos (``and`` / ``or``): +(operandos - 1) si contienen llamadas
+
+    Las funciones, lambdas y clases anidadas no se recorren: tienen su propio iv(G).
 
     ## Interpretación de valores:
 
-    - **0-2**: Bajo acoplamiento, diseño bien modularizado ✅
-    - **3-5**: Acoplamiento moderado, aceptable 🟨
-    - **6-10**: Acoplamiento alto, revisar diseño 🟧
-    - **10+**: Acoplamiento muy alto, refactoring urgente ❌
+    - **1-2**: Integración sencilla, poco control gobernando llamadas ✅
+    - **3-5**: Integración moderada 🟨
+    - **6-10**: Integración compleja, difícil de probar por integración 🟧
+    - **10+**: Muy compleja, candidata a refactoring ❌
 
     ## ¿Cuándo se aplica?
 
-    **✅ FUNCIONES**: Aplicación directa útil
-    - Medir dependencias de funciones individuales
-    - Identificar funciones que hacen demasiadas llamadas
-    - Evaluar responsabilidades de funciones
-    - Detectar violaciones del principio de responsabilidad única
+    **✅ FUNCIONES**: Aplicación directa
+    - iv(G) es la cota del número de pruebas de integración necesarias
+    - Distingue lógica de control "local" (no cuenta) de lógica que orquesta llamadas
 
-    **✅ CLASES**: Aplicación valiosa
-    - Evaluar acoplamiento a nivel de clase
-    - Identificar clases que dependen de muchas otras
-    - Detectar patrones de diseño problemáticos
-    - Guiar decisiones de refactoring de clases
+    **✅ CLASES**: Estadísticas (media, máximo) de iv(G) de sus métodos
 
-    **✅ MÓDULOS**: Aplicación arquitectónica importante
-    - Analizar dependencias entre módulos
-    - Evaluar arquitectura de software
-    - Identificar módulos centrales vs periféricos
-    - Planificar modularización y estructura de paquetes
+    **❌ MÓDULOS y PROYECTOS**: No aplica - devuelve None
 
     ## Ejemplo de cálculo:
 
     ```python
-    def funcion_simple():  # Design = 0
-        return "hello world"
-    # Sin llamadas externas
+    def local(x):                 # v(G) = 3, iv(G) = 1
+        if x > 0:                 # no hay llamadas: no cuenta
+            return x
+        return -x if x < -1 else 0
 
-    def funcion_moderada():  # Design = 3
-        result1 = helper_function()     # +1
-        result2 = another_function()    # +1
-        return process_results(result1, result2)  # +1
-    # 3 llamadas a otras funciones
-
-    def funcion_acoplada():  # Design = 8
-        db.connect()           # +1
-        user = User.find(id)   # +1
-        user.validate()        # +1
-        logger.info("msg")     # +1
-        cache.set(key, val)    # +1
-        email.send(user)       # +1
-        metrics.track("event") # +1
-        db.close()             # +1
-    # 8 llamadas a diferentes módulos/servicios
+    def orquesta(items):          # v(G) = 3, iv(G) = 3
+        for item in items:        # contiene una llamada: +1
+            if item.ok():         # gobierna una llamada: +1
+                save(item)
     ```
 
-    ## Patrones Problemáticos:
-    - **God functions**: Funciones que llaman a muchos servicios
-    - **Tight coupling**: Dependencias circulares entre módulos
-    - **Shotgun surgery**: Cambios requieren modificar muchos lugares
-    - **Feature envy**: Funciones que usan más de otras clases que de la propia
-
-    ## Beneficios de la Métrica:
-    - **Evalúa arquitectura**: Mide calidad del diseño
-    - **Identifica puntos calientes**: Encuentra componentes muy acoplados
-    - **Guía refactoring**: Prioriza qué refactorizar primero
-    - **Facilita testing**: Bajo acoplamiento = más fácil de testear
-    - **Mejora mantenibilidad**: Diseño limpio es más mantenible
-
-    ## Estrategias de Mejora:
-    - **Dependency Injection**: Inyectar dependencias en lugar de crearlas
-    - **Facade Pattern**: Simplificar interfaces complejas
-    - **Observer Pattern**: Reducir acoplamiento directo
-    - **Service Layer**: Concentrar lógica de negocio
-    - **Extract Method**: Dividir funciones grandes en más pequeñas
-
     ## Referencias:
-    - Martin, R. C. (2003). "Agile Software Development: Principles, Patterns, and Practices"
-    - Fowler, M. (2018). "Refactoring: Improving the Design of Existing Code"
-    - IEEE Standard 982.1-2005 for Software Engineering
-    - ISO/IEC 25023:2016 Systems and software engineering
-    - "Clean Architecture" by Robert Martin - Dependency Rules
+    - McCabe, T. J., & Butler, C. W. (1989). "Design Complexity Measurement and Testing".
+      Communications of the ACM, 32(12).
+    - McCabe, T. J., & Watson, A. H. (1996). "Structured Testing: A Testing Methodology
+      Using the Cyclomatic Complexity Metric". NIST SP 500-235.
     """
 
     def __init__(self):
         """Inicializa el calculador de complejidad de diseño."""
         super().__init__(
             name="design_complexity",
-            description="Mide la complejidad de diseño basada en llamadas inter-módulos.",
+            description="Mide la complejidad de diseño McCabe iv(G), contando decisiones que gobiernan llamadas.",
         )
 
     def get_default_thresholds(self) -> dict[str, float]:
@@ -150,21 +110,71 @@ class DesignComplexityMetric(BaseMetric):
         }
 
     def calculate_function(self, function: Function) -> float:
-        """Calcula la complejidad de diseño de una función.
+        """Calcula iv(G) de una función.
 
         Args:
             function: Función a analizar.
 
         Returns:
-            float: Complejidad de diseño de la función.
+            float: iv(G) = 1 + decisiones que contienen o gobiernan llamadas. Devuelve 1.0
+            si la función no tiene nodo AST.
         """
         logger.debug(f"Calculando complejidad de diseño para función: {function.name}")
 
-        # Para esta implementación simplificada, usamos el número de llamadas
-        # En una implementación más sofisticada, filtrarías por llamadas externas
-        design_complexity = len(function.calls)
+        root = function.astroid_node
+        if root is None:
+            return 1.0
 
-        return float(design_complexity)
+        decisions = 0
+        stack = [root.body] if isinstance(root, nodes.Lambda) else list(root.body)
+        while stack:
+            node = stack.pop()
+            if isinstance(node, _NESTED_SCOPES):
+                continue
+            decisions += self._decision_points(node)
+            stack.extend(node.get_children())
+
+        return float(1 + decisions)
+
+    def _decision_points(self, node: nodes.NodeNG) -> int:
+        """Puntos de decisión que aporta ``node`` y que contienen o gobiernan llamadas."""
+        if isinstance(node, (nodes.If, nodes.IfExp, nodes.For, nodes.AsyncFor, nodes.While)):
+            return 1 if self._contains_call(node) else 0
+
+        if isinstance(node, _TRY_NODES):
+            if any(self._contains_call(s) for s in node.body):
+                return len(node.handlers)
+            return sum(1 for handler in node.handlers if self._contains_call(handler))
+
+        if isinstance(node, nodes.MatchCase):
+            if not self._contains_call(node):
+                return 0
+            irrefutable = isinstance(node.pattern, nodes.MatchAs) and node.pattern.pattern is None
+            return (0 if irrefutable else 1) + (1 if node.guard is not None else 0)
+
+        if isinstance(node, _COMPREHENSIONS):
+            if self._contains_call(node):
+                return sum(len(g.ifs) for g in node.generators)
+            return 0
+
+        if isinstance(node, nodes.BoolOp):
+            if len(node.values) > 1 and self._contains_call(node):
+                return len(node.values) - 1
+            return 0
+
+        return 0
+
+    def _contains_call(self, node: nodes.NodeNG) -> bool:
+        """Indica si el subárbol contiene una llamada, sin entrar en funciones o clases anidadas."""
+        stack = [node]
+        while stack:
+            current = stack.pop()
+            if isinstance(current, nodes.Call):
+                return True
+            if isinstance(current, _NESTED_SCOPES):
+                continue
+            stack.extend(current.get_children())
+        return False
 
     def calculate_class(self, cls: Class) -> dict[str, float]:
         """Calcula estadísticas de complejidad de diseño para una clase."""
@@ -188,7 +198,7 @@ class DesignComplexityMetric(BaseMetric):
             "average": sum(method_designs) / len(method_designs),
             "max": max(method_designs),
             "method_count": float(len(cls.methods)),
-            "methods_with_calls": len([d for d in method_designs if d > 0]),
+            "methods_with_calls": len([d for d in method_designs if d > 1.0]),
         }
 
         return result

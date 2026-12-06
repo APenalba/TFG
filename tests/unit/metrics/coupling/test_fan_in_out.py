@@ -4,10 +4,15 @@ Este módulo contiene tests exhaustivos que cubren todos los aspectos
 de la métrica de acoplamiento Fan-In/Fan-Out, incluyendo edge cases.
 """
 
+import textwrap
+from pathlib import Path
+
+import astroid
 import pytest
 
 from pypex.metrics.coupling.fan_in_out import FanInOutMetric
-from pypex.parser.code_entities import Class, Module, Project
+from pypex.parser.astroid_visitor import AstroidNodeVisitor
+from pypex.parser.code_entities import Class, Function, Module, Project
 from tests.unit.metrics.test_utils import AssertionHelpers, TestEntityFactory
 
 
@@ -523,6 +528,255 @@ def test_class_fan_out_aggregation(method_calls, expected_total):
     total_calls = sum(len(calls) for calls in method_calls)
     expected_avg = total_calls / 3.0 if total_calls > 0 else 0.0
     assert result["avg_calls"] == expected_avg
+
+
+def _parse_modules(*sources: tuple[str, str]) -> list[Module]:
+    """Parsea (nombre_de_módulo, código) con AstroidNodeVisitor."""
+    modules = []
+    for module_name, source in sources:
+        module_node = astroid.parse(textwrap.dedent(source), module_name=module_name)
+        modules.append(AstroidNodeVisitor(module_node, "").analyze())
+    return modules
+
+
+def _fan_in(graph: dict[str, set[str]], suffix: str) -> int:
+    matches = [k for k in graph if k.endswith(suffix)]
+    assert len(matches) == 1, f"{suffix}: {matches}"
+    return len(graph[matches[0]])
+
+
+class TestFanInOutCallGraph:
+    """El grafo de llamadas es puro y calcula Fan-In real."""
+
+    def setup_method(self):
+        self.metric = FanInOutMetric()
+
+    def test_calculate_function_returns_float(self):
+        func = Function(name="f", calls={"a", "b", "c"})
+        result = self.metric.calculate_function(func)
+        assert isinstance(result, float)
+        assert result == 3.0
+
+    def test_default_thresholds_are_returned(self):
+        assert self.metric.get_default_thresholds() == {"low": 5.0, "medium": 10.0, "high": 20.0}
+
+    def test_metric_keeps_no_call_graph_state(self):
+        before = dict(vars(self.metric))
+        modules = _parse_modules(
+            ("m", "def a():\n    return b()\ndef b():\n    return 1\n"),
+        )
+        self.metric._build_call_graph_for_modules(modules)
+        assert vars(self.metric) == before
+        assert not hasattr(self.metric, "_call_graph")
+
+    def test_no_stale_graph_between_projects(self):
+        first = Project(
+            name="p1",
+            modules=_parse_modules(("m1", "def a():\n    return b()\ndef b():\n    return 1\n")),
+        )
+        second = Project(
+            name="p2",
+            modules=_parse_modules(("m2", "def x():\n    return 1\ndef y():\n    return 2\n")),
+        )
+        assert self.metric.calculate_project(first)["total_fan_in"] == 1.0
+        assert self.metric.calculate_project(second)["total_fan_in"] == 0.0
+        assert self.metric.calculate_project(first)["total_fan_in"] == 1.0
+
+    def test_graph_is_fresh_on_every_call(self):
+        project = Project(
+            name="p",
+            modules=_parse_modules(("m", "def a():\n    return b()\ndef b():\n    return 1\n")),
+        )
+        g1 = self.metric._build_call_graph(project)
+        g2 = self.metric._build_call_graph(project)
+        assert g1 == g2
+        assert g1 is not g2
+
+    def test_function_calls_resolved_by_qname_and_bare_name(self):
+        (module,) = _parse_modules(
+            (
+                "m",
+                """
+                def leaf():
+                    return 1
+                def a():
+                    return leaf()
+                def b():
+                    return leaf() + a()
+                """,
+            )
+        )
+        graph = self.metric._build_call_graph_for_modules([module])
+        assert _fan_in(graph, "::leaf") == 2
+        assert _fan_in(graph, "::a") == 1
+        assert _fan_in(graph, "::b") == 0
+
+    def test_self_method_calls_and_class_qualified_calls(self):
+        (module,) = _parse_modules(
+            (
+                "m",
+                """
+                class Shape:
+                    def area(self):
+                        return 0
+                    def describe(self):
+                        return self.area()
+                    def twice(self):
+                        return Shape.area(self) + self.area()
+                """,
+            )
+        )
+        graph = self.metric._build_call_graph_for_modules([module])
+        assert _fan_in(graph, "::Shape.area") == 2
+        assert _fan_in(graph, "::Shape.describe") == 0
+
+    def test_synthetic_self_calls_resolved_within_same_class_only(self):
+        a = Function(name="area")
+        b = Function(name="describe", calls={"self.area", "self.missing"}, parameters=["self"])
+        other = Function(name="area")
+        c = Function(name="use", calls={"self.area"}, parameters=["self"])
+        module = Module(
+            name="m",
+            classes=[Class(name="A", methods=[a, b]), Class(name="B", methods=[other, c])],
+        )
+        graph = self.metric._build_call_graph_for_modules([module])
+        assert graph["m::A.area"] == {"m::A.describe"}
+        assert graph["m::B.area"] == {"m::B.use"}
+
+    def test_self_loops_are_ignored(self):
+        (module,) = _parse_modules(
+            (
+                "m",
+                """
+                def rec(n):
+                    return rec(n - 1) if n else 0
+                class C:
+                    def go(self):
+                        return self.go()
+                """,
+            )
+        )
+        graph = self.metric._build_call_graph_for_modules([module])
+        assert all(not callers for callers in graph.values())
+
+    def test_external_and_builtin_calls_do_not_create_edges(self):
+        (module,) = _parse_modules(
+            (
+                "m",
+                """
+                class Cache:
+                    def get(self):
+                        return 1
+                    def read(self, d):
+                        return dict.get(d, 1) + len(d) + d.get(2)
+                """,
+            )
+        )
+        graph = self.metric._build_call_graph_for_modules([module])
+        assert _fan_in(graph, "::Cache.get") == 0
+
+    def test_cross_module_calls_resolved_in_project(self):
+        modules = _parse_modules(
+            ("lib", "def util():\n    return 1\n"),
+            ("app", "import lib\ndef main():\n    return lib.util()\n"),
+        )
+        project = Project(name="p", modules=modules)
+        graph = self.metric._build_call_graph(project)
+        assert _fan_in(graph, "::util") == 1
+
+    def test_ambiguous_bare_name_across_modules_is_not_resolved(self):
+        modules = [
+            Module(name="m1", functions=[Function(name="dup")]),
+            Module(name="m2", functions=[Function(name="dup")]),
+            Module(name="m3", functions=[Function(name="caller", calls={"dup"})]),
+        ]
+        graph = self.metric._build_call_graph_for_modules(modules)
+        assert graph["m1::dup"] == set()
+        assert graph["m2::dup"] == set()
+
+    def test_bare_name_prefers_same_module(self):
+        modules = [
+            Module(name="m1", functions=[Function(name="dup")]),
+            Module(
+                name="m2",
+                functions=[Function(name="dup"), Function(name="caller", calls={"dup"})],
+            ),
+        ]
+        graph = self.metric._build_call_graph_for_modules(modules)
+        assert graph["m2::dup"] == {"m2::caller"}
+        assert graph["m1::dup"] == set()
+
+    def test_module_qualified_synthetic_call(self):
+        modules = [
+            Module(name="lib", functions=[Function(name="util")]),
+            Module(name="app", functions=[Function(name="main", calls={"lib.util"})]),
+        ]
+        graph = self.metric._build_call_graph_for_modules(modules)
+        assert graph["lib::util"] == {"app::main"}
+
+    def test_module_without_path_uses_name_and_path_is_used_when_present(self):
+        mod = Module(name="m", path=Path("/x/m.py"), functions=[Function(name="f")])
+        graph = self.metric._build_call_graph_for_modules([mod])
+        assert list(graph) == ["/x/m.py::f"]
+
+    def test_inner_class_methods_are_indexed(self):
+        inner = Class(name="Inner", methods=[Function(name="m")])
+        outer = Class(name="Outer", methods=[Function(name="n")], inner_classes=[inner])
+        graph = self.metric._build_call_graph_for_modules([Module(name="mod", classes=[outer])])
+        assert set(graph) == {"mod::Outer.n", "mod::Outer.Inner.m"}
+
+    def test_calculate_project_reports_fan_in_and_fan_out(self):
+        modules = _parse_modules(
+            (
+                "m",
+                """
+                def leaf():
+                    return 1
+                def a():
+                    return leaf()
+                def b():
+                    return leaf() + a()
+                """,
+            )
+        )
+        project = Project(name="p", modules=modules)
+        result = self.metric.calculate_project(project)
+        assert result["total_fan_in"] == 3.0
+        assert result["max_fan_in"] == 2.0
+        assert result["avg_fan_in"] == 1.0
+        assert result["max_fan_out"] == 2.0
+        assert result["avg_fan_out"] == pytest.approx(1.0)
+        for key in ("avg_fan_in", "max_fan_in", "total_fan_in", "avg_fan_out", "max_fan_out"):
+            assert isinstance(result[key], float)
+        # Claves y tipos previos se conservan
+        assert isinstance(result["avg_coupling"], float)
+        assert result["module_count"] == 1
+        assert result["entity_count"] == 3
+
+    def test_calculate_module_counts_only_intra_module_calls(self):
+        lib, app = _parse_modules(
+            ("lib", "def util():\n    return 1\n"),
+            (
+                "app",
+                "import lib\ndef helper():\n    return 1\ndef main():\n    return lib.util() + helper()\n",
+            ),
+        )
+        lib_result = self.metric.calculate_module(lib)
+        app_result = self.metric.calculate_module(app)
+        assert lib_result["total_fan_in"] == 0.0  # el llamador está en otro módulo
+        assert app_result["total_fan_in"] == 1.0  # main -> helper
+        assert app_result["max_fan_out"] == 2.0
+        assert isinstance(app_result["avg_fan_in"], float)
+
+    def test_empty_inputs_yield_zero_stats(self):
+        module_result = self.metric.calculate_module(Module(name="empty"))
+        project_result = self.metric.calculate_project(Project(name="empty"))
+        for result in (module_result, project_result):
+            assert result["avg_fan_in"] == 0.0
+            assert result["max_fan_in"] == 0.0
+            assert result["total_fan_in"] == 0.0
+            assert result["avg_fan_out"] == 0.0
+            assert result["max_fan_out"] == 0.0
 
 
 if __name__ == "__main__":

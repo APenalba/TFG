@@ -4,10 +4,15 @@ Este módulo contiene tests exhaustivos que cubren todos los aspectos
 de la métrica de acoplamiento avanzado, incluyendo edge cases.
 """
 
+import textwrap
+
+import astroid
 import pytest
 
 from pypex.metrics.coupling.advanced_coupling import AdvancedCouplingMetric
-from pypex.parser.code_entities import Class, Import, Module, Project
+from pypex.metrics.thresholds import get_threshold_config
+from pypex.parser.astroid_visitor import AstroidNodeVisitor
+from pypex.parser.code_entities import Class, Function, Import, Module, Project
 from tests.unit.metrics.test_utils import AssertionHelpers, TestEntityFactory
 
 
@@ -568,6 +573,274 @@ def test_module_instability_calculation(imports_count, abstract_ratio, expected_
 
     result = metric.calculate_module(module)
     assert result["instability"] == expected_instability
+
+
+def _parse_class(source: str, name: str) -> Class:
+    module_node = astroid.parse(textwrap.dedent(source), module_name="sample")
+    module = AstroidNodeVisitor(module_node, "").analyze()
+    return next(c for c in module.classes if c.name == name)
+
+
+def _method(name: str, calls: set[str], local_variables: set[str] | None = None) -> Function:
+    return Function(
+        name=name,
+        calls=calls,
+        local_variables=local_variables if local_variables is not None else {"self"},
+        parent_class="/abs/mod.py.Svc",
+    )
+
+
+class TestOwnClassCalls:
+    """Las llamadas a la propia clase no cuentan como acoplamiento."""
+
+    def setup_method(self):
+        self.metric = AdvancedCouplingMetric()
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "self.run",
+            "cls.build",
+            "run",
+            "Svc",
+            "Svc.run",
+            "/abs/mod.py.Svc",
+            "/abs/mod.py.Svc.run",
+        ],
+    )
+    def test_is_own_class_call_true(self, call):
+        assert self.metric._is_own_class_call(call, {"run", "build"}, {"Svc", "/abs/mod.py.Svc"})
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "self.data.get",
+            "cls.registry.add",
+            "Svc.run.extra",
+            "/abs/mod.py.Svc.run.extra",
+            "other.run",
+            "db.query",
+            "builtins.dict.get",
+            "helper",
+            "SvcOther.run",
+        ],
+    )
+    def test_is_own_class_call_false(self, call):
+        assert not self.metric._is_own_class_call(
+            call, {"run", "build"}, {"Svc", "/abs/mod.py.Svc"}
+        )
+
+    def test_self_calls_do_not_inflate_rfc_mpc_or_cbo(self):
+        cls = Class(
+            name="Svc",
+            mro_qnames=["/abs/mod.py.Svc", "builtins.object"],
+            methods=[
+                _method("a", {"self.b", "Svc.b", "/abs/mod.py.Svc.b"}),
+                _method("b", {"self.a"}),
+            ],
+        )
+        result = self.metric.calculate_class(cls)
+        assert result["rfc"] == 2.0
+        assert result["mpc"] == 0.0
+        assert result["cbo"] == 0.0
+        assert result["external_methods_called"] == 0.0
+        assert result["external_classes_used"] == 0.0
+
+    def test_external_calls_are_counted(self):
+        cls = Class(
+            name="Svc",
+            methods=[_method("a", {"self.b", "db.query", "db.close", "helper"}, {"self"})],
+        )
+        cls.methods.append(_method("b", set()))
+        result = self.metric.calculate_class(cls)
+        assert result["external_methods_called"] == 3.0  # db.query, db.close, helper
+        assert result["rfc"] == 2.0 + 3.0
+        assert result["mpc"] == 2.0  # sólo las dotted externas
+        assert result["external_classes_used"] == 1.0  # db
+        assert result["cbo"] == 1.0
+
+    def test_instance_attribute_chain_is_not_own_but_not_a_class(self):
+        cls = Class(name="Svc", methods=[_method("a", {"self.data.get"})])
+        result = self.metric.calculate_class(cls)
+        assert result["mpc"] == 1.0
+        assert result["external_methods_called"] == 1.0
+        assert result["external_classes_used"] == 0.0
+
+
+class TestCBOFiltering:
+    """CBO ignora builtins, variables locales y no cuenta dos veces las bases."""
+
+    def setup_method(self):
+        self.metric = AdvancedCouplingMetric()
+
+    @pytest.mark.parametrize(
+        ("call", "expected"),
+        [
+            ("builtins", True),
+            ("builtins.list.append", True),
+            ("builtins.print", True),
+            ("print", True),
+            ("len", True),
+            ("os.path.join", False),
+            ("helper", False),
+            ("mybuiltins.x", False),
+        ],
+    )
+    def test_is_builtin_call(self, call, expected):
+        assert self.metric._is_builtin_call(call) is expected
+
+    def test_builtin_calls_do_not_add_external_classes(self):
+        cls = Class(
+            name="Svc",
+            methods=[_method("a", {"builtins.list.append", "builtins.super", "print", "len"})],
+        )
+        result = self.metric.calculate_class(cls)
+        assert result["external_classes_used"] == 0.0
+        assert result["cbo"] == 0.0
+
+    def test_local_variable_receivers_are_not_external_classes(self):
+        cls = Class(
+            name="Svc",
+            methods=[_method("a", {"x.append", "Repo.load"}, {"self", "x"})],
+        )
+        result = self.metric.calculate_class(cls)
+        assert result["external_classes_used"] == 1.0  # sólo Repo
+        assert result["cbo"] == 1.0
+
+    def test_object_base_is_not_counted(self):
+        cls = Class(name="Svc", base_classes=["object", "builtins.object"], methods=[])
+        result = self.metric.calculate_class(cls)
+        assert result["cbo"] == 0.0
+        assert result["inheritance_coupling"] == 0.0
+
+    def test_base_class_not_double_counted_via_calls(self):
+        cls = Class(
+            name="Svc",
+            base_classes=["Base"],
+            methods=[_method("a", {"Base.run", "Base.stop", "Other.go"})],
+        )
+        result = self.metric.calculate_class(cls)
+        assert result["inheritance_coupling"] == 1.0
+        assert result["external_classes_used"] == 1.0  # Other
+        assert result["cbo"] == 2.0  # Base + Other
+
+    def test_real_astroid_class_is_clean(self):
+        cls = _parse_class(
+            """
+            class Base:
+                def run(self):
+                    return 1
+            class Svc(Base):
+                def __init__(self):
+                    self.items = []
+                def a(self):
+                    self.items.append(1)
+                    x = []
+                    x.append(self.b())
+                    return super().run()
+                def b(self):
+                    return len(self.items)
+            """,
+            "Svc",
+        )
+        result = self.metric.calculate_class(cls)
+        assert result["inheritance_coupling"] == 1.0
+        assert result["cbo"] == 1.0  # sólo la base
+        assert result["external_classes_used"] == 0.0
+
+
+class TestUniqueDependencies:
+    """Ca y Ce usan dependencias únicas."""
+
+    def setup_method(self):
+        self.metric = AdvancedCouplingMetric()
+
+    def test_ce_counts_unique_dependencies(self):
+        module = Module(
+            name="app",
+            imports=[
+                Import(module="os", line=1),
+                Import(module="os", line=2, names=["path"], is_from=True),
+                Import(module="sys", line=3),
+            ],
+        )
+        result = self.metric.calculate_module(module)
+        assert result["ce"] == 2.0
+        assert result["imports_count"] == 3.0
+
+    def test_ca_counts_each_importing_module_once(self):
+        lib = Module(name="lib")
+        a = Module(
+            name="a",
+            imports=[Import(module="lib", line=1), Import(module="lib", line=2, is_from=True)],
+        )
+        b = Module(name="b", imports=[Import(module="lib", line=1)])
+        selfish = Module(name="selfish", imports=[Import(module="selfish", line=1)])
+        project = Project(name="p", modules=[lib, a, b, selfish])
+        result = self.metric.calculate_project(project)
+        assert result["max_ca"] == 2.0
+        assert result["avg_ca"] == pytest.approx(2.0 / 4)
+
+    def test_instability_without_dependencies_is_zero(self):
+        result = self.metric.calculate_module(Module(name="empty"))
+        assert result["instability"] == 0.0
+
+    def test_project_instability_for_only_outgoing_dependencies_is_one(self):
+        app = Module(name="app", imports=[Import(module="os", line=1)])
+        result = self.metric.calculate_project(Project(name="p", modules=[app]))
+        assert result["avg_instability"] == 1.0
+
+
+class TestDistanceInterpretation:
+    """La distancia D ∈ [0, 1] se interpreta en su propia escala."""
+
+    def setup_method(self):
+        self.metric = AdvancedCouplingMetric()
+
+    def test_class_thresholds_stay_on_cbo_scale(self):
+        assert self.metric.get_default_thresholds() == {"low": 5.0, "medium": 10.0, "high": 20.0}
+
+    def test_distance_thresholds(self):
+        assert self.metric.get_distance_thresholds() == {"low": 0.2, "medium": 0.4, "high": 0.7}
+
+    @pytest.mark.parametrize(
+        ("distance", "expected"),
+        [
+            (0.0, "Baja"),
+            (0.19, "Baja"),
+            (0.2, "Media"),
+            (0.39, "Media"),
+            (0.4, "Alta"),
+            (0.69, "Alta"),
+            (0.7, "Muy Alta"),
+            (1.0, "Muy Alta"),
+        ],
+    )
+    def test_interpret_distance(self, distance, expected):
+        assert self.metric.interpret_distance(distance) == expected
+
+    @pytest.mark.parametrize(
+        "component", ["distance_main_sequence", "avg_distance_main_sequence", "max_distance"]
+    )
+    def test_interpret_delegates_distance_components(self, component):
+        # En la escala CBO 0.8 sería "Baja"; como distancia es "Muy Alta"
+        assert self.metric.interpret(0.8, component) == "Muy Alta"
+
+    @pytest.mark.parametrize("component", [None, "cbo", "avg_cbo", "ce"])
+    def test_interpret_other_components_use_cbo_scale(self, component):
+        assert self.metric.interpret(0.8, component) == "Baja"
+        assert self.metric.interpret(12.0, component) == "Alta"
+
+    def test_interpret_distance_applies_profile_multiplier(self):
+        config = get_threshold_config()
+        previous = config._active_profile
+        try:
+            config.set_active_profile("strict")
+            assert self.metric.interpret_distance(0.15) == "Media"  # 0.2 * 0.7 = 0.14
+            config.set_active_profile("permissive")
+            assert self.metric.interpret_distance(0.25) == "Baja"  # 0.2 * 1.5 = 0.3
+        finally:
+            config.set_active_profile(previous)
 
 
 if __name__ == "__main__":

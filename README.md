@@ -217,15 +217,15 @@ PyPex implementa **16 métricas** organizadas en **5 categorías**:
 
 | Métrica (`nombre`) | Qué mide | Niveles |
 |--------------------|----------|---------|
-| Fan-In/Fan-Out (`fan_in_out`) | Fan-out: nº de destinos de llamada distintos. Fan-in aún no se calcula | Función, clase, módulo, proyecto |
-| LCOM4 (`lcom4`) | Componentes conexos del grafo de métodos | Clase |
-| Acoplamiento Avanzado (`advanced_coupling`) | CBO, RFC, MPC (clase); Ce, Ca, inestabilidad, abstracción, distancia a la secuencia principal (módulo y proyecto) | Clase, módulo, proyecto |
+| Fan-In/Fan-Out (`fan_in_out`) | Fan-out: nº de destinos de llamada distintos. Fan-in: nº de funciones/métodos que llaman a cada entidad (grafo de llamadas del módulo o proyecto) | Función (fan-out), clase, módulo, proyecto (con fan-in) |
+| LCOM4 (`lcom4`) | Componentes conexos del grafo de métodos (sin `@staticmethod`) | Clase |
+| Acoplamiento Avanzado (`advanced_coupling`) | CBO, RFC, MPC (clase, sin contar llamadas a la propia clase); Ce, Ca, inestabilidad, abstracción, distancia a la secuencia principal (módulo y proyecto) | Clase, módulo, proyecto |
 
 ### 🏗️ **Calidad de Diseño**
 
 | Métrica (`nombre`) | Qué mide | Niveles |
 |--------------------|----------|---------|
-| Complejidad de Diseño (`design_complexity`) | Nº de destinos de llamada distintos de la función | Función (estadísticas en clase) |
+| Complejidad de Diseño (`design_complexity`) | iv(G) de McCabe: 1 + decisiones que contienen o gobiernan una llamada (1 ≤ iv(G) ≤ v(G)) | Función (estadísticas en clase) |
 | Halstead (`halstead`) | η1, η2, N1, N2, vocabulario, longitud, volumen, dificultad, esfuerzo, tiempo, bugs | Función, clase, módulo, proyecto |
 
 Detalles de cálculo en [Metodología de las métricas](#metodología-de-las-métricas).
@@ -352,16 +352,33 @@ es la última sentencia del cuerpo o está dentro de ella (por ejemplo, en el `i
 - **Llamadas de una función**: destinos distintos que astroid consigue inferir (por ejemplo `builtins.len`).
   Si la inferencia falla con error se usa el texto de la llamada; las llamadas no inferibles se descartan.
   No incluye las llamadas hechas en decoradores ni en funciones anidadas.
-- `design_complexity` y `fan_in_out` (en función) = nº de llamadas distintas (fan-out). El fan-in todavía
-  no se calcula. En clase, módulo y proyecto `fan_in_out` da la media de llamadas y añade acoplamiento por
-  herencia e imports.
-- `lcom4`: grafo cuyos nodos son los métodos de la clase. Hay arista si dos métodos acceden al mismo
-  atributo a través de su primer parámetro (`self.x`) o si uno llama al otro. El valor es el nº de
-  componentes conexos (1 = clase cohesionada).
-- `advanced_coupling`: en clase, CBO = clases base + clases externas usadas; RFC = métodos propios +
-  métodos externos llamados; MPC = nº de llamadas externas. En módulo, Ce = nº de imports, inestabilidad
-  I = Ce/(Ca+Ce), abstracción A = clases abstractas/clases y distancia D = |A + I − 1|. Ca solo se estima
-  a nivel de proyecto, contando cuántos módulos del proyecto importan a cada uno.
+- `fan_in_out`: en función es el fan-out, el nº de llamadas distintas. El fan-in se calcula con un grafo
+  de llamadas del módulo (`calculate_module`, solo llamadas internas) o del proyecto (`calculate_project`)
+  y se informa como `avg_fan_in`, `max_fan_in` y `total_fan_in` (junto a `avg_fan_out` y `max_fan_out`).
+  Cada llamada se resuelve, por este orden, por qname exacto de astroid, `self.<m>`/`cls.<m>` en la misma
+  clase, nombre calificado (`Clase.método`, `módulo.función`) y nombre simple de función. Las llamadas
+  ambiguas o externas y las autollamadas no crean aristas. En clase, módulo y proyecto añade además la
+  media de llamadas y el acoplamiento por herencia e imports.
+- `design_complexity`: complejidad de diseño iv(G) de McCabe, 1 + nº de puntos de decisión que contienen
+  o gobiernan una llamada. Cuentan `if`/`elif`, `x if c else y`, `for`, `while`, cada `except` (si el
+  `try` o el `except` llaman a algo), cada `case` (y su guarda), los `if` de una comprensión y los
+  operandos `and`/`or`, siempre que contengan una llamada. No entra en funciones ni clases anidadas.
+  Una función sin decisiones que gobiernen llamadas vale 1 aunque llame a muchas funciones, y siempre
+  se cumple 1 ≤ iv(G) ≤ v(G).
+- `lcom4`: grafo cuyos nodos son los métodos de la clase, sin contar los `@staticmethod`. Hay arista si dos
+  métodos acceden al mismo atributo a través de su primer parámetro (`self.x`, también al escribirlo o
+  borrarlo; no se mira dentro de funciones o clases anidadas) o si uno llama al otro con `self.m()`,
+  `cls.m()` o `Clase.m()`. Las llamadas `self.m()` no cuentan como acceso a atributo, y llamadas como
+  `dict.get` u `obj.get` no se confunden con un método propio `get`. El valor es el nº de componentes
+  conexos (1 = clase cohesionada).
+- `advanced_coupling`: en clase, CBO = clases base (sin `object`) + clases externas usadas; RFC = métodos
+  propios + métodos externos llamados; MPC = nº de llamadas externas. Las llamadas a la propia clase
+  (`self.m()`, `cls.m()`, `Clase.m()`) no cuentan en ninguna, y CBO ignora además los builtins, los
+  receptores que son variables locales y las clases base ya contadas. En módulo, Ce = nº de dependencias
+  distintas, inestabilidad I = Ce/(Ca+Ce), abstracción A = clases abstractas/clases y distancia
+  D = |A + I − 1|. Ca solo se calcula a nivel de proyecto, contando cuántos módulos importan a cada uno
+  (una vez por módulo importador). La distancia D (0–1) se interpreta con sus propios umbrales
+  (0,2 / 0,4 / 0,7), no con los de CBO.
 
 ### Halstead (`halstead`)
 
@@ -376,6 +393,7 @@ herramientas, porque cada una clasifica operadores y operandos de forma distinta
 
 - Cada `elif` suma 2 a la complejidad ciclomática (se cuenta como rama del `if` anterior y como `if` propio).
 - `try/except*` no se cuenta en la complejidad ciclomática ni en el manejo de excepciones.
+- La complejidad ciclomática no cuenta los `if` de las comprensiones ni las expresiones `x if c else y`; `design_complexity` (iv(G)) sí, por lo que en esas funciones puede superar a la ciclomática.
 
 ---
 
@@ -705,7 +723,7 @@ Umbrales por defecto (`pypex thresholds`):
 | fan_in_out | 5 | 10 | 20 |
 | generator_complexity | 1 | 3 | 6 |
 | halstead | 500 | 2000 | 8000 |
-| lcom4 | 1 | 2 | 4 |
+| lcom4 | 2 | 3 | 4 |
 | lines_of_code | 30 | 75 | 150 |
 | logical_complexity | 2 | 5 | 10 |
 | nested_comprehension_depth | 1 | 2 | 3 |

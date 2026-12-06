@@ -245,6 +245,18 @@ class ThresholdConfig:
                 f"ConfigService no disponible. No se pudieron guardar umbrales para '{metric_name}'"
             )
 
+    def get_profile_multiplier(self, profile: str | None = None) -> float:
+        """Obtiene el multiplicador de umbrales del perfil indicado (o el activo).
+
+        Args:
+            profile: Perfil a consultar (None para usar el activo).
+
+        Returns:
+            float: Multiplicador del perfil; 1.0 si el perfil no es válido.
+        """
+        profile_name = profile if profile is not None else self._active_profile
+        return float(self._profiles.get(profile_name, {"multiplier": 1.0})["multiplier"])
+
     def set_active_profile(self, profile_name: str) -> None:
         """Establece el perfil activo para los umbrales.
 
