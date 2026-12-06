@@ -712,15 +712,26 @@ class HalsteadMetric(BaseMetric):
         Returns:
             float: Valor interpretable para comparar con umbrales.
         """
-        result = self.calculate(entity)
-        if result is None:
-            return 0.0
+        entity_type = (
+            "function"
+            if isinstance(entity, Function)
+            else "class"
+            if isinstance(entity, Class)
+            else "module"
+            if isinstance(entity, Module)
+            else "project"
+        )
+        value = self.aggregate_result(self.calculate(entity), entity_type)
+        return value if value is not None else 0.0
 
-        if isinstance(entity, Function):
-            # Para funciones, devolver volumen directo
-            return result.get("volume", 0.0)
-        elif isinstance(entity, (Class, Module, Project)):
-            # Para agregaciones, devolver volumen promedio que es comparable con umbrales
-            return result.get("avg_volume", 0.0)
-        else:
-            return 0.0
+    def aggregate_result(
+        self, result: float | dict[str, float] | None, entity_type: str | None = None
+    ) -> float | None:
+        if result is None:
+            return None
+        if isinstance(result, (int, float)):
+            return float(result)
+        key = "volume" if entity_type == "function" else "avg_volume"
+        if key in result:
+            return float(result[key])
+        return super().aggregate_result(result, entity_type)

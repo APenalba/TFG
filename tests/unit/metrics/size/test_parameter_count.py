@@ -306,7 +306,9 @@ class TestParameterCountCalculateDispatch:
         cls.methods = [method]
 
         assert self.metric.calculate(method) == 1.0
-        assert self.metric.calculate(cls) == 1.0
+        result = self.metric.calculate(cls)
+        assert isinstance(result, dict)
+        assert result["avg_parameters"] == 1.0
 
     def test_aggregated_value_is_zero_for_none(self):
         assert self.metric.get_aggregated_value(Module(name="m")) == 0.0
@@ -349,6 +351,10 @@ class TestParameterCountEdgeCases:
         aggregated = self.metric.get_aggregated_value(module)
 
         assert aggregated == 0.0  # Módulos devuelven None, agregado es 0.0
+
+    def test_aggregate_result_dict_without_entity_type(self):
+        """aggregate_result usa avg_parameters aunque entity_type sea None."""
+        assert self.metric.aggregate_result({"avg_parameters": 2.5, "max_parameters": 4}) == 2.5
 
     def test_interpret_parameter_count(self):
         """Test función de interpretación."""

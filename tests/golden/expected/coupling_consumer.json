@@ -1,0 +1,95 @@
+{
+  "file": "coupling_consumer.py",
+  "line_count": 5,
+  "file_errors": [],
+  "module_metrics": {
+    "advanced_coupling": {
+      "abstract_classes": 0.0,
+      "abstractness": 0.0,
+      "ca": 0.0,
+      "ce": 1.0,
+      "distance_main_sequence": 0.0,
+      "imports_count": 1.0,
+      "instability": 1.0,
+      "total_classes": 0.0
+    },
+    "fan_in_out": {
+      "avg_coupling": 1.0,
+      "avg_fan_in": 0.0,
+      "avg_fan_out": 1.0,
+      "entity_count": 1,
+      "highly_coupled_entities": 0,
+      "import_coupling": 1,
+      "inheritance_coupling": 0,
+      "max_coupling": 1.0,
+      "max_fan_in": 0.0,
+      "max_fan_out": 1.0,
+      "total_fan_in": 0.0
+    },
+    "halstead": {
+      "avg_difficulty": 1.0,
+      "avg_volume": 4.754888,
+      "entity_count": 1.0,
+      "high_difficulty_entities": 0,
+      "high_volume_entities": 0,
+      "max_difficulty": 1.0,
+      "max_volume": 4.754888,
+      "min_volume": 4.754888,
+      "volume_distribution": 0.0
+    },
+    "lines_of_code": {
+      "avg_entity_sloc": 2.0,
+      "blank_lines": 2.0,
+      "classes_sloc": 0.0,
+      "comment_lines": 0.0,
+      "comment_ratio": 0.0,
+      "documentation_lines": 0.0,
+      "documentation_ratio": 0.0,
+      "entity_count": 1.0,
+      "functions_sloc": 2.0,
+      "import_count": 1.0,
+      "import_density": 0.2,
+      "total_code_sloc": 2.0,
+      "total_loc": 5.0,
+      "total_sloc": 3.0
+    }
+  },
+  "module_metric_errors": [],
+  "entities": [
+    {
+      "name": "consume_value",
+      "type": "function",
+      "line_start": 4,
+      "line_end": 5,
+      "metrics": {
+        "cognitive_complexity": 0.0,
+        "comprehension_complexity": 0.0,
+        "cyclomatic_complexity": 1.0,
+        "design_complexity": 1.0,
+        "essential_complexity": 1.0,
+        "exception_handling_complexity": 0.0,
+        "fan_in_out": 1.0,
+        "generator_complexity": 0.0,
+        "halstead": {
+          "N1": 2.0,
+          "N2": 1.0,
+          "bugs": 0.001585,
+          "difficulty": 1.0,
+          "effort": 4.754888,
+          "eta1": 2.0,
+          "eta2": 1.0,
+          "length": 3,
+          "time": 0.26416,
+          "vocabulary": 3,
+          "volume": 4.754888
+        },
+        "lines_of_code": 2.0,
+        "logical_complexity": 1.0,
+        "nested_comprehension_depth": 0.0,
+        "nesting_depth": 0.0,
+        "parameter_count": 0.0
+      },
+      "metric_errors": []
+    }
+  ]
+}

@@ -13,7 +13,19 @@
       "instability": 0.0,
       "total_classes": 0.0
     },
-    "fan_in_out": 0.5,
+    "fan_in_out": {
+      "avg_coupling": 0.5,
+      "avg_fan_in": 0.0,
+      "avg_fan_out": 0.5,
+      "entity_count": 8,
+      "highly_coupled_entities": 0,
+      "import_coupling": 0,
+      "inheritance_coupling": 0,
+      "max_coupling": 1.0,
+      "max_fan_in": 0.0,
+      "max_fan_out": 1.0,
+      "total_fan_in": 0.0
+    },
     "halstead": {
       "avg_difficulty": 3.8125,
       "avg_volume": 35.042323,
@@ -25,7 +37,22 @@
       "min_volume": 10.0,
       "volume_distribution": 21.836333
     },
-    "lines_of_code": 19.0
+    "lines_of_code": {
+      "avg_entity_sloc": 2.375,
+      "blank_lines": 16.0,
+      "classes_sloc": 0.0,
+      "comment_lines": 0.0,
+      "comment_ratio": 0.0,
+      "documentation_lines": 1.0,
+      "documentation_ratio": 0.052632,
+      "entity_count": 8.0,
+      "functions_sloc": 19.0,
+      "import_count": 0.0,
+      "import_density": 0.0,
+      "total_code_sloc": 19.0,
+      "total_loc": 36.0,
+      "total_sloc": 19.0
+    }
   },
   "module_metric_errors": [],
   "entities": [

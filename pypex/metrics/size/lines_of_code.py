@@ -1,6 +1,7 @@
 """Módulo para calcular métricas de líneas de código."""
 
 from pypex.metrics.base import BaseMetric
+from pypex.metrics.thresholds import ComplexityLevel, get_threshold_config
 from pypex.parser.code_entities import (
     Class,
     CodeEntity,
@@ -397,7 +398,7 @@ class LinesOfCodeMetric(BaseMetric):
 
         return result
 
-    def calculate(self, entity: CodeEntity) -> float:
+    def calculate(self, entity: CodeEntity) -> float | dict[str, float]:
         """Calcula la métrica para una entidad específica delegando al método apropiado.
 
         Args:
@@ -409,14 +410,11 @@ class LinesOfCodeMetric(BaseMetric):
         if isinstance(entity, Function):
             return self.calculate_function(entity)
         elif isinstance(entity, Class):
-            class_result = self.calculate_class(entity)
-            return class_result.get("total_sloc", 0.0)
+            return self.calculate_class(entity)
         elif isinstance(entity, Module):
-            module_result = self.calculate_module(entity)
-            return module_result.get("total_sloc", 0.0)
+            return self.calculate_module(entity)
         elif isinstance(entity, Project):
-            project_result = self.calculate_project(entity)
-            return project_result.get("total_sloc", 0.0)
+            return self.calculate_project(entity)
         else:
             logger.warning(f"Tipo de entidad no soportado: {type(entity)}")
             return 0.0
@@ -430,5 +428,69 @@ class LinesOfCodeMetric(BaseMetric):
         Returns:
             float: Valor agregado de líneas de código.
         """
-        result = self.calculate(entity)
-        return float(result) if isinstance(result, (int, float)) else 0.0
+        result = self.aggregate_result(
+            self.calculate(entity),
+            "class"
+            if isinstance(entity, Class)
+            else "module"
+            if isinstance(entity, Module)
+            else "project"
+            if isinstance(entity, Project)
+            else "function",
+        )
+        return result if result is not None else 0.0
+
+    def aggregate_result(
+        self, result: float | dict[str, float] | None, entity_type: str | None = None
+    ) -> float | None:
+        if result is None:
+            return None
+        if isinstance(result, (int, float)):
+            return float(result)
+        key = "total_sloc"
+        return (
+            float(result[key]) if key in result else super().aggregate_result(result, entity_type)
+        )
+
+    def get_class_thresholds(self) -> dict[str, float]:
+        return {"low": 200.0, "medium": 500.0, "high": 1000.0}
+
+    def get_module_thresholds(self) -> dict[str, float]:
+        return {"low": 500.0, "medium": 1500.0, "high": 3000.0}
+
+    def get_thresholds_for_entity(self, entity_type: str | None = None) -> dict[str, float]:
+        if entity_type in ("class", "clase"):
+            thresholds = self.get_class_thresholds()
+        elif entity_type in ("module", "módulo", "project", "proyecto"):
+            thresholds = self.get_module_thresholds()
+        else:
+            return self.get_thresholds()
+        multiplier = get_threshold_config().get_profile_multiplier()
+        return {key: value * multiplier for key, value in thresholds.items()}
+
+    def interpret(
+        self,
+        value: float,
+        component: str | None = None,
+        entity_type: str | None = None,
+    ) -> str:
+        if component in ("avg_method_sloc", "max_method_sloc", "avg_entity_sloc"):
+            entity_type = "function"
+        elif entity_type in ("class", "clase") or component in ("class_sloc", "methods_sloc"):
+            entity_type = "class"
+        elif entity_type in ("module", "módulo", "project", "proyecto") or component in (
+            "functions_sloc",
+            "classes_sloc",
+            "total_code_sloc",
+        ):
+            entity_type = "module"
+        elif entity_type is None:
+            return super().interpret(value, component, entity_type)
+        thresholds = self.get_thresholds_for_entity(entity_type)
+        if value < thresholds["low"]:
+            return ComplexityLevel.LOW.value
+        if value < thresholds["medium"]:
+            return ComplexityLevel.MEDIUM.value
+        if value < thresholds["high"]:
+            return ComplexityLevel.HIGH.value
+        return ComplexityLevel.VERY_HIGH.value

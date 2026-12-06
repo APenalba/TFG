@@ -525,7 +525,7 @@ class FanInOutMetric(BaseMetric):
 
         return result
 
-    def calculate(self, entity: CodeEntity) -> float:
+    def calculate(self, entity: CodeEntity) -> float | dict[str, float]:
         """Calcula la métrica para una entidad específica delegando al método apropiado.
 
         Args:
@@ -537,14 +537,11 @@ class FanInOutMetric(BaseMetric):
         if isinstance(entity, Function):
             return self.calculate_function(entity)
         elif isinstance(entity, Class):
-            class_result = self.calculate_class(entity)
-            return class_result.get("avg_calls", 0.0)
+            return self.calculate_class(entity)
         elif isinstance(entity, Module):
-            module_result = self.calculate_module(entity)
-            return module_result.get("avg_coupling", 0.0)
+            return self.calculate_module(entity)
         elif isinstance(entity, Project):
-            project_result = self.calculate_project(entity)
-            return project_result.get("avg_coupling", 0.0)
+            return self.calculate_project(entity)
         else:
             logger.warning(f"Tipo de entidad no soportado: {type(entity)}")
             return 0.0
@@ -558,5 +555,30 @@ class FanInOutMetric(BaseMetric):
         Returns:
             float: Valor agregado de acoplamiento.
         """
-        result = self.calculate(entity)
-        return float(result) if isinstance(result, (int, float)) else 0.0
+        result = self.aggregate_result(
+            self.calculate(entity),
+            "class"
+            if isinstance(entity, Class)
+            else "module"
+            if isinstance(entity, Module)
+            else "project"
+            if isinstance(entity, Project)
+            else "function",
+        )
+        return result if result is not None else 0.0
+
+    def aggregate_result(
+        self, result: float | dict[str, float] | None, entity_type: str | None = None
+    ) -> float | None:
+        if result is None:
+            return None
+        if isinstance(result, (int, float)):
+            return float(result)
+        key = {"class": "avg_calls", "module": "avg_coupling", "project": "avg_coupling"}.get(
+            entity_type or ""
+        )
+        return (
+            float(result[key])
+            if key and key in result
+            else super().aggregate_result(result, entity_type)
+        )

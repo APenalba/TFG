@@ -803,6 +803,15 @@ class TestDistanceInterpretation:
     def test_distance_thresholds(self):
         assert self.metric.get_distance_thresholds() == {"low": 0.2, "medium": 0.4, "high": 0.7}
 
+    def test_permissive_distance_thresholds_are_capped(self):
+        assert self.metric.get_distance_thresholds("permissive") == pytest.approx(
+            {"low": 0.3, "medium": 0.6, "high": 0.9}
+        )
+        assert self.metric.interpret_distance(0.95) == "Muy Alta"
+        assert (
+            self.metric.get_thresholds_for_entity("module") == self.metric.get_distance_thresholds()
+        )
+
     @pytest.mark.parametrize(
         ("distance", "expected"),
         [

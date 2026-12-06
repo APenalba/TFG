@@ -523,10 +523,8 @@ def method2(self, x):
 
         aggregated = self.metric.get_aggregated_value(cls)
 
-        # La implementación base suma todos los valores del diccionario
-        # average=1.33, max=2.0, min=1.0, method_count=3.0, high_complexity_methods=0.0
-        expected_sum = 1.33 + 2.0 + 1.0 + 3.0 + 0.0  # Aproximadamente 7.33
-        assert abs(aggregated - expected_sum) < 0.5  # Tolerancia para redondeo
+        # Para clases, se usa la complejidad máxima de sus métodos.
+        assert aggregated == 2.0
 
 
 class TestCyclomaticComplexityIntegration:

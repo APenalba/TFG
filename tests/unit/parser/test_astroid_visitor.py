@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import astroid
 import pytest
 
+from pypex.parser.ast_parser import ASTParser
 from pypex.parser.astroid_visitor import AstroidNodeVisitor
 from pypex.parser.code_entities import Class, Function, Module
 
@@ -649,6 +650,37 @@ class TestHelpers:
     def test_extract_parameters_none(self):
         visitor = AstroidNodeVisitor(astroid.parse("x = 1\n"), "")
         assert visitor._extract_parameters(None) == []
+
+    def test_imported_call_resolves_without_sys_path_inference(self, tmp_path):
+        provider = tmp_path / "coupling_provider.py"
+        provider.write_text("def provide_value(): return 1\n", encoding="utf-8")
+        consumer = tmp_path / "coupling_consumer.py"
+        consumer.write_text(
+            "from coupling_provider import provide_value\n"
+            "def consume_value(): return provide_value()\n",
+            encoding="utf-8",
+        )
+        module_node = ASTParser().parse_with_astroid(consumer)
+        module = AstroidNodeVisitor(module_node, str(consumer)).analyze()
+        assert module.functions[0].calls == {"coupling_provider.provide_value"}
+
+    def test_imported_call_handles_absolute_and_relative_imports_in_package(self, tmp_path):
+        pkg = tmp_path / "pkg"
+        sub = pkg / "sub"
+        sub.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+        (sub / "__init__.py").write_text("", encoding="utf-8")
+        (sub / "sibling.py").write_text("def rel_fn(): return 1\n", encoding="utf-8")
+        caller = sub / "caller.py"
+        caller.write_text(
+            "from other_pkg.mod import abs_fn\n"
+            "from .sibling import rel_fn\n"
+            "def run(): return abs_fn() + rel_fn()\n",
+            encoding="utf-8",
+        )
+        module_node = ASTParser().parse_with_astroid(caller)
+        module = AstroidNodeVisitor(module_node, str(caller)).analyze()
+        assert module.functions[0].calls == {"other_pkg.mod.abs_fn", "pkg.sub.sibling.rel_fn"}
 
 
 class TestControlFlowAndScopeRegressions:

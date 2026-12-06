@@ -554,23 +554,29 @@ class LCOM4(BaseMetric):
         Returns:
             float: Valor LCOM4 agregado.
         """
-        result = self.calculate(entity)
+        entity_type = (
+            "class"
+            if isinstance(entity, Class)
+            else "module"
+            if isinstance(entity, Module)
+            else "project"
+            if isinstance(entity, Project)
+            else None
+        )
+        value = self.aggregate_result(self.calculate(entity), entity_type)
+        return value if value is not None else 0.0
 
+    def aggregate_result(
+        self, result: float | dict[str, float] | None, entity_type: str | None = None
+    ) -> float | None:
+        if result is None:
+            return None
         if isinstance(result, (int, float)):
             return float(result)
-
-        if isinstance(result, dict):
-            # Buscar el valor LCOM4 principal
-            for key in [
-                "lcom4",
-                "total",
-                "module_max_lcom4",
-                "project_max_lcom4",
-            ]:
-                if key in result:
-                    return float(result[key])
-
-        return 0.0
+        for key in ("lcom4", "total", "module_max_lcom4", "project_max_lcom4"):
+            if key in result:
+                return float(result[key])
+        return None
 
     def interpret_cohesion_level(self, lcom4: float) -> str:
         """Interpreta el nivel de cohesión basado en LCOM4.

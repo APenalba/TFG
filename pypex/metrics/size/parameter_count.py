@@ -379,7 +379,7 @@ class ParameterCountMetric(BaseMetric):
         )
         return None
 
-    def calculate(self, entity: CodeEntity) -> float | None:
+    def calculate(self, entity: CodeEntity) -> float | dict[str, float] | None:
         """Calcula la métrica para una entidad específica delegando al método apropiado.
 
         Args:
@@ -392,8 +392,7 @@ class ParameterCountMetric(BaseMetric):
         if isinstance(entity, Function):
             return self.calculate_function(entity)
         elif isinstance(entity, Class):
-            class_result = self.calculate_class(entity)
-            return class_result.get("avg_parameters", 0.0)
+            return self.calculate_class(entity)
         elif isinstance(entity, (Module, Project)):
             # El conteo de parámetros no se agrega a módulos ni proyectos
             return None
@@ -410,5 +409,23 @@ class ParameterCountMetric(BaseMetric):
         Returns:
             float: Valor agregado de conteo de parámetros.
         """
-        result = self.calculate(entity)
-        return float(result) if isinstance(result, (int, float)) else 0.0
+        result = self.aggregate_result(
+            self.calculate(entity),
+            "class"
+            if isinstance(entity, Class)
+            else "function"
+            if isinstance(entity, Function)
+            else None,
+        )
+        return result if result is not None else 0.0
+
+    def aggregate_result(
+        self, result: float | dict[str, float] | None, entity_type: str | None = None
+    ) -> float | None:
+        if result is None:
+            return None
+        if isinstance(result, (int, float)):
+            return float(result)
+        if "avg_parameters" in result:
+            return float(result["avg_parameters"])
+        return super().aggregate_result(result, entity_type)

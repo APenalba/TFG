@@ -427,10 +427,8 @@ def method3(self):
 
         aggregated = self.metric.get_aggregated_value(cls)
 
-        # Para clases, get_aggregated_value suma todos los valores del diccionario
-        # max_depth=2.0, average_depth=1.0, method_count=3.0, methods_with_nested=1.0
-        # Suma total = 2.0 + 1.0 + 3.0 + 1.0 = 7.0
-        assert aggregated == 7.0
+        # Para clases, se usa la profundidad máxima y no se suman estadísticas.
+        assert aggregated == 2.0
 
     def test_get_aggregated_value_module(self):
         """Test get_aggregated_value para módulo."""

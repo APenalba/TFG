@@ -409,6 +409,17 @@ class TestBaseMetricEdgeCases:
         value = metric.get_aggregated_value(func)
         assert value == 8.0  # Suma de valores numéricos
 
+    def test_get_aggregated_value_prefers_statistical_summary(self):
+        class SummaryMetric(BaseMetric):
+            def __init__(self):
+                super().__init__("summary", "Returns a statistical summary")
+
+            def calculate_class(self, cls: Class) -> dict[str, float]:
+                return {"average": 3.0, "max": 5.0, "method_count": 4.0}
+
+        metric = SummaryMetric()
+        assert metric.get_aggregated_value(Class(name="C")) == 5.0
+
 
 class TestBaseMetricIntegration:
     """Tests de integración para BaseMetric."""

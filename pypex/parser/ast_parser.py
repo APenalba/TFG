@@ -19,6 +19,36 @@ from pypex.services.logging_service import get_logger
 logger = get_logger(__name__)
 
 
+def resolve_module_name(file_path: Path, project_root: Path | None = None) -> str:
+    """Resolve a filesystem path to a stable dotted Python module name."""
+    path = Path(file_path).resolve()
+    package_parts: list[str] = []
+    current = path.parent
+    while (current / "__init__.py").exists():
+        package_parts.append(current.name)
+        current = current.parent
+
+    if package_parts:
+        package_parts.reverse()
+        if path.stem != "__init__":
+            package_parts.append(path.stem)
+        return ".".join(package_parts)
+
+    if project_root is not None:
+        root = Path(project_root).resolve()
+        try:
+            relative = path.relative_to(root)
+        except ValueError:
+            pass
+        else:
+            parts = list(relative.with_suffix("").parts)
+            if parts and parts[-1] == "__init__":
+                parts.pop()
+            return ".".join(parts)
+
+    return path.stem
+
+
 class ASTParser(IASTParser):
     """Parser robusto para análisis de código Python usando AST estándar y Astroid.
 
@@ -107,7 +137,8 @@ class ASTParser(IASTParser):
         logger.debug(f"Archivo leído para Astroid: {len(content)} caracteres")
 
         try:
-            astroid_tree = astroid.parse(content, str(path))
+            module_name = resolve_module_name(path)
+            astroid_tree = astroid.parse(content, module_name=module_name, path=str(path))
         except Exception as e:
             logger.error(f"Error parseando {file_path} con Astroid: {str(e)}")
             raise ParsingError(f"Error al parsear {file_path} con astroid: {str(e)}") from e
