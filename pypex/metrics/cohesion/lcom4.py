@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 
+from pypex.metrics._ast_utils import is_staticmethod
 from pypex.metrics.base import BaseMetric
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
@@ -270,15 +271,7 @@ class LCOM4(BaseMetric):
 
     def _cohesion_methods(self, cls: Class) -> list[Function]:
         """Métodos que participan en la cohesión (excluye los @staticmethod)."""
-        return [m for m in cls.methods if not self._is_staticmethod(m)]
-
-    def _is_staticmethod(self, method: Function) -> bool:
-        """Indica si un método es estático (no recibe instancia, no aporta cohesión)."""
-        decorated = any(
-            d.name == "staticmethod" or (d.qualified_name or "").endswith(".staticmethod")
-            for d in getattr(method, "decorators", []) or []
-        )
-        return decorated or getattr(method.astroid_node, "type", None) == "staticmethod"
+        return [m for m in cls.methods if not is_staticmethod(m)]
 
     def _add_attribute_connections(
         self,

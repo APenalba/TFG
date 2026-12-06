@@ -2,8 +2,8 @@
 
 from astroid import nodes as astroid_nodes
 
+from pypex.metrics._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.metrics.base import BaseMetric
-from pypex.metrics.complexity._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
@@ -310,7 +310,7 @@ class EssentialComplexityMetric(BaseMetric):
             "max": max(method_essentials),
             "min": min(method_essentials),
             "method_count": float(len(cls.methods)),
-            "high_essential_methods": len([e for e in method_essentials if e >= 4]),
+            "high_essential_methods": self.count_high_values(method_essentials),
         }
 
         return result

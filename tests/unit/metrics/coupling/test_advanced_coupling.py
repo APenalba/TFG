@@ -659,12 +659,39 @@ class TestOwnClassCalls:
         assert result["external_classes_used"] == 1.0  # db
         assert result["cbo"] == 1.0
 
-    def test_instance_attribute_chain_is_not_own_but_not_a_class(self):
-        cls = Class(name="Svc", methods=[_method("a", {"self.data.get"})])
+    def test_instance_attribute_chain_counts_as_collaborator(self):
+        """``self.dep.metodo()`` sin inferir es un colaborador guardado en la instancia."""
+        cls = Class(
+            name="Svc",
+            methods=[
+                _method("a", {"self.repo.save", "self.repo.load"}),
+                _method("b", {"cls.cache.clear"}),
+            ],
+        )
         result = self.metric.calculate_class(cls)
-        assert result["mpc"] == 1.0
-        assert result["external_methods_called"] == 1.0
+        assert result["mpc"] == 3.0
+        assert result["external_methods_called"] == 3.0
+        assert result["external_classes_used"] == 2.0  # self.repo, cls.cache
+        assert result["cbo"] == 2.0
+
+    def test_stdlib_calls_count_in_mpc_but_not_in_cbo(self):
+        cls = Class(
+            name="Svc",
+            methods=[_method("a", {"logging.Logger.debug", "_io.open", "pathlib.Path.exists"})],
+        )
+        result = self.metric.calculate_class(cls)
+        assert result["mpc"] == 3.0
         assert result["external_classes_used"] == 0.0
+        assert result["cbo"] == 0.0
+
+    def test_builtin_calls_do_not_count_in_mpc(self):
+        cls = Class(
+            name="Svc",
+            methods=[_method("a", {"builtins.len", "builtins.super", "len", "db.query"})],
+        )
+        result = self.metric.calculate_class(cls)
+        assert result["mpc"] == 1.0  # sólo db.query
+        assert result["external_classes_used"] == 1.0
 
 
 class TestCBOFiltering:

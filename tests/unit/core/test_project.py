@@ -7,9 +7,10 @@ from unittest.mock import Mock
 import pytest
 
 from pypex.core.file_processor import FileProcessor
-from pypex.core.interfaces import IASTParser
+from pypex.core.interfaces import IASTParser, InvalidProjectError
 from pypex.core.project import Project
 from pypex.core.results import AnalysisError, ErrorSeverity
+from pypex.parser.ast_parser import ASTParser
 from pypex.parser.code_entities import Import
 from pypex.parser.code_entities import Module as ModuleEntity
 
@@ -155,3 +156,175 @@ class TestParseAllFilesDuplicateNames:
         assert len(project.modules) == 2
         assert "pkg" in project.modules
         assert any(key.startswith("pkg#") for key in project.modules)
+
+
+# --- Cobertura del ciclo de vida completo con parser y procesador reales ---------------
+
+
+def _real_project(root: Path, **kwargs) -> Project:
+    return Project(root, FileProcessor(), ASTParser(), **kwargs)
+
+
+class TestProjectInitValidation:
+    def test_empty_path_is_rejected(self):
+        with pytest.raises(ValueError, match="vacía"):
+            Project("", FileProcessor(), ASTParser())
+
+    def test_missing_collaborators_are_rejected(self, tmp_path):
+        (tmp_path / "a.py").write_text("x = 1\n")
+        with pytest.raises(ValueError, match="file_processor"):
+            Project(tmp_path, None, ASTParser())
+        with pytest.raises(ValueError, match="ast_parser"):
+            Project(tmp_path, FileProcessor(), None)
+
+    def test_missing_path_raises(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            _real_project(tmp_path / "missing")
+
+    def test_non_python_file_is_rejected(self, tmp_path):
+        target = tmp_path / "notes.txt"
+        target.write_text("hola\n")
+        with pytest.raises(ValueError, match="no es un archivo Python"):
+            _real_project(target)
+
+    def test_directory_without_python_files_is_invalid(self, tmp_path):
+        (tmp_path / "README.md").write_text("# nada\n")
+        with pytest.raises(InvalidProjectError):
+            _real_project(tmp_path)
+
+    def test_unexpected_loading_error_is_wrapped(self, tmp_path):
+        (tmp_path / "a.py").write_text("x = 1\n")
+        processor = Mock(spec=FileProcessor)
+        processor.find_python_files.side_effect = RuntimeError("disk on fire")
+        with pytest.raises(InvalidProjectError, match="disk on fire"):
+            Project(tmp_path, processor, ASTParser())
+
+    def test_single_empty_file_project_uses_stem_as_name(self, tmp_path):
+        target = tmp_path / "script.py"
+        target.write_text("")
+
+        project = _real_project(target)
+
+        assert project.name == "script"
+        assert project.python_files == [target.resolve()]
+        assert project.get_module_name(target) == "script"
+
+    def test_explicit_name_wins(self, tmp_path):
+        (tmp_path / "a.py").write_text("x = 1\n")
+        assert _real_project(tmp_path, name="custom").name == "custom"
+
+
+class TestModuleNames:
+    def test_package_init_and_nested_modules(self, tmp_path):
+        pkg = tmp_path / "pkg"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("")
+        (pkg / "core.py").write_text("x = 1\n")
+        (tmp_path / "__init__.py").write_text("")
+
+        project = _real_project(tmp_path)
+
+        assert project.get_module_name(pkg / "__init__.py") == "pkg"
+        assert project.get_module_name(str(pkg / "core.py")) == "pkg.core"
+        assert project.get_module_name(tmp_path / "__init__.py") == tmp_path.resolve().name
+
+
+class TestParseFileWithRealParser:
+    def test_successful_parse_merges_detailed_data(self, tmp_path):
+        (tmp_path / "mod.py").write_text(
+            '"""Doc."""\n\nimport os\n\n\nclass A:\n    def m(self):\n        return os.sep\n\n\n'
+            'def f():\n    return 1\n\n\nif __name__ == "__main__":\n    f()\n'
+        )
+        project = _real_project(tmp_path)
+
+        module = project.parse_file(tmp_path / "mod.py")
+
+        assert module is not None
+        assert module.name == "mod"
+        assert module.docstring == "Doc."
+        assert [c.name for c in module.classes] == ["A"]
+        assert [f.name for f in module.functions] == ["f"]
+        assert module.has_main_block is True
+        assert module.astroid_node is not None
+        assert module.source_lines_of_code > 0
+        assert project.errors == []
+
+    def test_missing_file_and_directory_are_reported(self, tmp_path):
+        (tmp_path / "mod.py").write_text("x = 1\n")
+        (tmp_path / "sub").mkdir()
+        project = _real_project(tmp_path)
+
+        assert project.parse_file(tmp_path / "ghost.py") is None
+        assert project.parse_file(tmp_path / "sub") is None
+        assert len(project.get_errors_by_severity(ErrorSeverity.ERROR)) == 2
+
+    def test_read_error_is_reported(self, tmp_path):
+        (tmp_path / "mod.py").write_text("x = 1\n")
+        project = _real_project(tmp_path)
+        project.file_processor = Mock(spec=FileProcessor)
+        project.file_processor.read_file.side_effect = OSError("denied")
+
+        assert project.parse_file(tmp_path / "mod.py") is None
+        assert "denied" in project.errors[0].message
+
+    def test_astroid_returning_nothing_keeps_basic_module(self, tmp_path):
+        (tmp_path / "mod.py").write_text("x = 1\ny = 2\n")
+        parser = Mock(spec=IASTParser)
+        parser.parse_with_astroid.return_value = None
+        project = Project(tmp_path, FileProcessor(), parser)
+
+        module = project.parse_file(tmp_path / "mod.py")
+
+        assert module is not None
+        assert module.line_end == 2
+        assert module.functions == []
+
+    def test_syntax_error_falls_back_and_records_both_failures(self, tmp_path):
+        (tmp_path / "broken.py").write_text("def broken(:\n    pass\n")
+        project = _real_project(tmp_path)
+
+        module = project.parse_file(tmp_path / "broken.py")
+
+        assert module is not None  # módulo básico con el conteo de líneas
+        severities = sorted(e.severity for e in project.errors)
+        assert severities == [ErrorSeverity.WARNING, ErrorSeverity.ERROR]
+        assert project.has_errors(ErrorSeverity.ERROR)
+
+
+class TestParseAllFilesAndSummary:
+    def test_parse_all_files_counts_failures_and_summary(self, tmp_path):
+        (tmp_path / "ok.py").write_text(
+            "class A:\n    def m(self):\n        pass\n\n\ndef f():\n    pass\n"
+        )
+        (tmp_path / "other.py").write_text("import json\n")
+        project = _real_project(tmp_path)
+        original = project.parse_file
+
+        def flaky(path):
+            if path.name == "other.py":
+                return None
+            return original(path)
+
+        project.parse_file = flaky
+        project.parse_all_files()
+
+        summary = project.get_summary()
+        assert summary["modules"] == ["ok"]
+        assert summary["files_count"] == 2
+        assert summary["total_functions"] == 1
+        assert summary["total_classes"] == 1
+        assert summary["total_methods"] == 1
+        assert summary["errors_count"] == 0
+        assert "modules=1" in str(project)
+        assert "Project(" in repr(project)
+
+    def test_parse_all_files_survives_unexpected_exceptions(self, tmp_path):
+        (tmp_path / "a.py").write_text("x = 1\n")
+        project = _real_project(tmp_path)
+        project.parse_file = Mock(side_effect=RuntimeError("boom"))
+
+        project.parse_all_files()
+
+        assert project.modules == {}
+        assert project.get_errors_by_severity(ErrorSeverity.ERROR)[0].message.endswith("boom")
+        assert project.get_summary()["critical_errors"] == 0

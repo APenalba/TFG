@@ -1,6 +1,6 @@
 {
   "file": "control_flow.py",
-  "line_count": 87,
+  "line_count": 100,
   "file_errors": [],
   "module_metrics": {
     "advanced_coupling": {
@@ -11,13 +11,13 @@
       "distance_main_sequence": 1.0,
       "imports_count": 0.0,
       "instability": 0.0,
-      "total_classes": 0.0
+      "total_classes": 1.0
     },
     "fan_in_out": {
-      "avg_coupling": 0.4,
+      "avg_coupling": 0.454545,
       "avg_fan_in": 0.0,
-      "avg_fan_out": 0.4,
-      "entity_count": 10,
+      "avg_fan_out": 0.454545,
+      "entity_count": 11,
       "highly_coupled_entities": 0,
       "import_coupling": 0,
       "inheritance_coupling": 0,
@@ -27,31 +27,31 @@
       "total_fan_in": 0.0
     },
     "halstead": {
-      "avg_difficulty": 4.83033,
-      "avg_volume": 66.996377,
-      "entity_count": 10.0,
+      "avg_difficulty": 4.618482,
+      "avg_volume": 65.468476,
+      "entity_count": 11.0,
       "high_difficulty_entities": 0,
       "high_volume_entities": 0,
       "max_difficulty": 15.428571,
       "max_volume": 140.181608,
       "min_volume": 2.0,
-      "volume_distribution": 44.667457
+      "volume_distribution": 42.861945
     },
     "lines_of_code": {
-      "avg_entity_sloc": 6.6,
-      "blank_lines": 20.0,
-      "classes_sloc": 0.0,
+      "avg_entity_sloc": 6.25,
+      "blank_lines": 24.0,
+      "classes_sloc": 2.0,
       "comment_lines": 0.0,
       "comment_ratio": 0.0,
       "documentation_lines": 1.0,
-      "documentation_ratio": 0.015152,
-      "entity_count": 10.0,
-      "functions_sloc": 66.0,
+      "documentation_ratio": 0.013333,
+      "entity_count": 12.0,
+      "functions_sloc": 73.0,
       "import_count": 0.0,
       "import_density": 0.0,
-      "total_code_sloc": 66.0,
-      "total_loc": 87.0,
-      "total_sloc": 66.0
+      "total_code_sloc": 75.0,
+      "total_loc": 100.0,
+      "total_sloc": 75.0
     }
   },
   "module_metric_errors": [],
@@ -403,6 +403,162 @@
         "nested_comprehension_depth": 0.0,
         "nesting_depth": 1.0,
         "parameter_count": 1.0
+      },
+      "metric_errors": []
+    },
+    {
+      "name": "handle_groups",
+      "type": "function",
+      "line_start": 94,
+      "line_end": 100,
+      "metrics": {
+        "cognitive_complexity": 2.0,
+        "comprehension_complexity": 0.0,
+        "cyclomatic_complexity": 3.0,
+        "design_complexity": 3.0,
+        "essential_complexity": 2.0,
+        "exception_handling_complexity": 3.0,
+        "fan_in_out": 1.0,
+        "generator_complexity": 0.0,
+        "halstead": {
+          "N1": 7.0,
+          "N2": 7.0,
+          "bugs": 0.01673,
+          "difficulty": 2.5,
+          "effort": 125.473688,
+          "eta1": 5.0,
+          "eta2": 7.0,
+          "length": 14,
+          "time": 6.97076,
+          "vocabulary": 12,
+          "volume": 50.189475
+        },
+        "lines_of_code": 7.0,
+        "logical_complexity": 1.0,
+        "nested_comprehension_depth": 0.0,
+        "nesting_depth": 1.0,
+        "parameter_count": 1.0
+      },
+      "metric_errors": []
+    },
+    {
+      "name": "Empty",
+      "type": "class",
+      "line_start": 90,
+      "line_end": 91,
+      "metrics": {
+        "advanced_coupling": {
+          "cbo": 0.0,
+          "external_classes_used": 0.0,
+          "external_methods_called": 0.0,
+          "inheritance_coupling": 0.0,
+          "mpc": 0.0,
+          "rfc": 0.0
+        },
+        "comprehension_complexity": {
+          "average": 0.0,
+          "max": 0.0,
+          "method_count": 0.0,
+          "methods_with_comprehensions": 0.0
+        },
+        "cyclomatic_complexity": {
+          "average": 0.0,
+          "high_complexity_methods": 0.0,
+          "max": 0.0,
+          "method_count": 0.0,
+          "min": 0.0
+        },
+        "design_complexity": {
+          "average": 0.0,
+          "max": 0.0,
+          "method_count": 0.0,
+          "methods_with_calls": 0.0
+        },
+        "essential_complexity": {
+          "average": 0.0,
+          "high_essential_methods": 0.0,
+          "max": 0.0,
+          "method_count": 0.0,
+          "min": 0.0
+        },
+        "exception_handling_complexity": {
+          "average": 0.0,
+          "max": 0.0,
+          "method_count": 0.0,
+          "methods_with_exceptions": 0.0
+        },
+        "fan_in_out": {
+          "avg_calls": 0.0,
+          "highly_coupled_methods": 0.0,
+          "inheritance_coupling": 0,
+          "max_calls": 0.0,
+          "method_count": 0.0
+        },
+        "generator_complexity": {
+          "average": 0.0,
+          "generator_methods": 0.0,
+          "max": 0.0,
+          "method_count": 0.0
+        },
+        "halstead": {
+          "avg_difficulty": 0.0,
+          "avg_volume": 0.0,
+          "high_difficulty_methods": 0.0,
+          "high_volume_methods": 0.0,
+          "max_difficulty": 0.0,
+          "max_volume": 0.0,
+          "method_count": 0.0,
+          "min_volume": 0.0
+        },
+        "lcom4": {
+          "attribute_connections": 0.0,
+          "connected_components": 0,
+          "lcom4": 0.0,
+          "method_connections": 0.0,
+          "total": 0.0,
+          "total_methods": 0
+        },
+        "lines_of_code": {
+          "avg_method_sloc": 0.0,
+          "blank_lines": 0.0,
+          "class_sloc": 2.0,
+          "comment_lines": 0.0,
+          "comment_ratio": 0.0,
+          "documentation_lines": 0.0,
+          "documentation_ratio": 0.0,
+          "max_method_sloc": 0.0,
+          "methods_sloc": 0.0,
+          "total_loc": 2.0,
+          "total_sloc": 2.0
+        },
+        "logical_complexity": {
+          "average": 0.0,
+          "complex_logic_methods": 0.0,
+          "max": 0.0,
+          "method_count": 0.0,
+          "min": 0.0
+        },
+        "nested_comprehension_depth": {
+          "average_depth": 0.0,
+          "max_depth": 0.0,
+          "method_count": 0.0,
+          "methods_with_nested": 0.0
+        },
+        "nesting_depth": {
+          "avg_depth": 0.0,
+          "high_nesting_methods": 0.0,
+          "max_depth": 0.0,
+          "method_count": 0.0,
+          "min_depth": 0.0
+        },
+        "parameter_count": {
+          "avg_parameters": 0.0,
+          "constructor_parameters": 0.0,
+          "max_parameters": 0.0,
+          "method_count": 0.0,
+          "methods_with_many_params": 0.0,
+          "min_parameters": 0.0
+        }
       },
       "metric_errors": []
     }

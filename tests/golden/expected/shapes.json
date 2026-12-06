@@ -337,7 +337,7 @@
           "external_classes_used": 0.0,
           "external_methods_called": 3.0,
           "inheritance_coupling": 1.0,
-          "mpc": 3.0,
+          "mpc": 1.0,
           "rfc": 6.0
         },
         "cognitive_complexity": {
@@ -572,7 +572,7 @@
           "external_classes_used": 0.0,
           "external_methods_called": 5.0,
           "inheritance_coupling": 1.0,
-          "mpc": 5.0,
+          "mpc": 1.0,
           "rfc": 10.0
         },
         "cognitive_complexity": {
@@ -877,7 +877,7 @@
           "external_classes_used": 1.0,
           "external_methods_called": 4.0,
           "inheritance_coupling": 1.0,
-          "mpc": 4.0,
+          "mpc": 2.0,
           "rfc": 5.0
         },
         "cognitive_complexity": {
@@ -1042,7 +1042,7 @@
           "external_classes_used": 0.0,
           "external_methods_called": 2.0,
           "inheritance_coupling": 0.0,
-          "mpc": 3.0,
+          "mpc": 0.0,
           "rfc": 6.0
         },
         "cognitive_complexity": {

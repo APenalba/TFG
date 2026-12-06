@@ -28,6 +28,7 @@ que cambie hace fallar el test.
 | `control_flow.py`: `sum_until` | radon suma el `else` del bucle. |
 | `control_flow.py`: `safe_div` | radon suma el `else` de `try`. |
 | `control_flow.py`: `require_positive` | radon suma `assert`; PyPex no. |
+| `control_flow.py`: `handle_groups` | radon no recorre `try/except*` (CC 1); PyPex suma +1 por cada `except*` (CC 3). |
 | `functional.py`: `double` | PyPex reporta la lambda de módulo como función (CC 1); radon no la reporta. |
 
 Las funciones contenedoras (`logged`, `retry`, `make_counter`) coinciden con radon porque ninguno

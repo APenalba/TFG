@@ -10,7 +10,6 @@ from typing import Any, Protocol
 
 # Import RichHandler and Progress
 try:
-    from rich import print as rich_print
     from rich.console import Console
     from rich.logging import RichHandler
     from rich.panel import Panel
@@ -29,7 +28,6 @@ except ImportError:
     Console = None  # type: ignore
     Panel = None  # type: ignore
     Table = None  # type: ignore
-    rich_print = None  # type: ignore
     _RICH_AVAILABLE = False
 
 # Import tqdm as fallback

@@ -21,6 +21,7 @@ Note:
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 
 from pypex.metrics.thresholds import get_threshold_config
 from pypex.parser.code_entities import (
@@ -163,6 +164,16 @@ class IMetric(ABC):
     def get_thresholds(self) -> dict[str, float]:
         """Obtiene los umbrales para interpretar la métrica desde ThresholdConfig."""
         return get_threshold_config().get_thresholds(self.name)
+
+    def count_high_values(self, values: Iterable[float]) -> int:
+        """Cuenta los valores que alcanzan el nivel HIGH (``valor >= umbral medium``).
+
+        Es la misma frontera con la que ``interpret()`` y el reporte de calidad marcan
+        una entidad como problemática, y respeta el perfil y los umbrales
+        personalizados activos en lugar de un corte numérico fijo.
+        """
+        cutoff = self.get_thresholds()["medium"]
+        return sum(1 for value in values if value >= cutoff)
 
     @abstractmethod
     def get_default_thresholds(self) -> dict[str, float]:

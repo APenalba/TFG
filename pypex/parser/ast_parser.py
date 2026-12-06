@@ -67,11 +67,12 @@ class ASTParser(IASTParser):
         """Inicializa el parser AST."""
         logger.debug("ASTParser inicializado")
 
-    def parse_file(self, file_path: str | Path) -> ast.Module:
+    def parse_file(self, file_path: str | Path, source: str | None = None) -> ast.Module:
         """Parsea un archivo Python y devuelve su AST.
 
         Args:
             file_path: Ruta al archivo a parsear.
+            source: Código fuente ya leído (``read_source``); si se omite se lee de disco.
 
         Returns:
             ast.Module: El AST del archivo.
@@ -88,7 +89,8 @@ class ASTParser(IASTParser):
             logger.error(f"El archivo {file_path} no existe o no es un archivo")
             raise FileNotFoundError(f"El archivo {file_path} no existe")
 
-        source = self._read_source(path)
+        if source is None:
+            source = self.read_source(path)
         try:
             ast_tree = ast.parse(source, filename=str(path))
         except (SyntaxError, ValueError) as e:
@@ -97,13 +99,13 @@ class ASTParser(IASTParser):
         logger.debug(f"AST generado correctamente para {path}")
         return ast_tree
 
-    @staticmethod
-    def _read_source(path: Path) -> str:
+    def read_source(self, file_path: str | Path) -> str:
         """Lee el código fuente respetando la codificación PEP 263 (``tokenize.open``).
 
         Raises:
             ParsingError: Si la codificación declarada es inválida o no se puede decodificar.
         """
+        path = Path(file_path)
         try:
             with tokenize.open(path) as file:
                 source = file.read()
@@ -113,11 +115,14 @@ class ASTParser(IASTParser):
         logger.debug(f"Archivo leído correctamente: {len(source)} caracteres")
         return source
 
-    def parse_with_astroid(self, file_path: str | Path) -> astroid.nodes.Module:
+    def parse_with_astroid(
+        self, file_path: str | Path, source: str | None = None
+    ) -> astroid.nodes.Module:
         """Parsea un archivo Python usando astroid para análisis más avanzados.
 
         Args:
             file_path: Ruta al archivo a parsear.
+            source: Código fuente ya leído (``read_source``); si se omite se lee de disco.
 
         Returns:
             astroid.nodes.Module: El árbol de sintaxis abstracta del archivo.
@@ -133,7 +138,7 @@ class ASTParser(IASTParser):
             logger.error(f"El archivo {file_path} no existe o no es un archivo")
             raise FileNotFoundError(f"El archivo {file_path} no existe")
 
-        content = self._read_source(path)
+        content = self.read_source(path) if source is None else source
         logger.debug(f"Archivo leído para Astroid: {len(content)} caracteres")
 
         try:

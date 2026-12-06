@@ -411,7 +411,7 @@ class FanInOutMetric(BaseMetric):
             "max_calls": max(method_couplings),
             "inheritance_coupling": inheritance_coupling,
             "method_count": float(len(cls.methods)),
-            "highly_coupled_methods": len([c for c in method_couplings if c >= 6]),
+            "highly_coupled_methods": self.count_high_values(method_couplings),
         }
 
         return result
@@ -461,7 +461,7 @@ class FanInOutMetric(BaseMetric):
             "import_coupling": import_coupling,
             "inheritance_coupling": total_inheritance_coupling,
             "entity_count": len(all_couplings),
-            "highly_coupled_entities": len([c for c in all_couplings if c >= 6]),
+            "highly_coupled_entities": self.count_high_values(all_couplings),
             # Fan-In real: llamadas entre entidades del propio módulo
             **self._fan_in_stats(self._build_call_graph_for_modules([module])),
             **self._fan_out_stats(all_couplings),
@@ -517,7 +517,7 @@ class FanInOutMetric(BaseMetric):
             "total_inheritance_coupling": total_inheritance_coupling,
             "module_count": module_count,
             "entity_count": len(all_couplings),
-            "highly_coupled_entities": len([c for c in all_couplings if c >= 6]),
+            "highly_coupled_entities": self.count_high_values(all_couplings),
             # Fan-In real: llamadas resueltas entre todas las entidades del proyecto
             **self._fan_in_stats(self._build_call_graph(project)),
             **self._fan_out_stats(all_couplings),

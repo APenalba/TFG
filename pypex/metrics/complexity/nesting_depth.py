@@ -2,12 +2,12 @@
 
 from astroid import nodes as astroid_nodes
 
-from pypex.metrics.base import BaseMetric
-from pypex.metrics.complexity._ast_utils import (
+from pypex.metrics._ast_utils import (
     _NESTED_DEF_NODES,
     is_elif_branch,
     iter_function_body,
 )
+from pypex.metrics.base import BaseMetric
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
@@ -28,6 +28,24 @@ _NESTING_NODES = (
     astroid_nodes.SetComp,
     astroid_nodes.GeneratorExp,
 )
+
+
+def _header_expressions(node: astroid_nodes.NodeNG) -> tuple[astroid_nodes.NodeNG, ...]:
+    """Expresiones de cabecera de una sentencia de bloque.
+
+    Igual que la condición de un ``if``, se evalúan al nivel de la propia sentencia y no
+    dentro de su bloque: ``while any(x for x in y):`` anida la comprensión lo mismo que
+    ``if any(x for x in y):``.
+    """
+    if isinstance(node, astroid_nodes.For):  # incluye AsyncFor
+        return (node.target, node.iter)
+    if isinstance(node, astroid_nodes.While):
+        return (node.test,)
+    if isinstance(node, astroid_nodes.With):  # incluye AsyncWith
+        return tuple(expr for item in node.items for expr in item if expr is not None)
+    if isinstance(node, astroid_nodes.Match):
+        return (node.subject,)
+    return ()
 
 
 class NestingDepth(BaseMetric):
@@ -217,12 +235,19 @@ class NestingDepth(BaseMetric):
                 return
 
             # except y case no añaden un nivel propio: forman parte de su try / match
+            header: tuple[astroid_nodes.NodeNG, ...] = ()
             if isinstance(node, _NESTING_NODES):
+                # La cabecera queda al nivel de la sentencia; el bloque (o, en una
+                # comprensión, sus generadores y filtros) un nivel más adentro
+                header = _header_expressions(node)
+                for expr in header:
+                    calculate_depth(expr, current_depth)
                 current_depth += 1
                 max_depth = max(max_depth, current_depth)
 
             for child in node.get_children():
-                calculate_depth(child, current_depth)
+                if not any(child is expr for expr in header):
+                    calculate_depth(child, current_depth)
 
         for stmt in iter_function_body(func_node):
             calculate_depth(stmt)
@@ -265,7 +290,7 @@ class NestingDepth(BaseMetric):
             "avg_depth": sum(depths) / len(depths),
             "min_depth": min(depths),
             "method_count": float(len(cls.methods)),
-            "high_nesting_methods": len([d for d in depths if d > 6]),
+            "high_nesting_methods": self.count_high_values(depths),
         }
 
         return result

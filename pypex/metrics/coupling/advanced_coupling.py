@@ -1,6 +1,7 @@
 """Módulo para calcular métricas de acoplamiento avanzadas."""
 
 import builtins
+import sys
 
 from pypex.metrics.base import BaseMetric
 from pypex.metrics.thresholds import ComplexityLevel, get_threshold_config
@@ -14,6 +15,10 @@ from pypex.parser.code_entities import (
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+# Módulos de la biblioteca estándar (incluidos los built-in como ``_io``): las llamadas a
+# ellos no son acoplamiento con otras clases del proyecto (CBO)
+_STDLIB_MODULES = frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
 
 
 class AdvancedCouplingMetric(BaseMetric):
@@ -353,14 +358,20 @@ class AdvancedCouplingMetric(BaseMetric):
 
                 if "." not in call:
                     continue
-                mpc += 1
-
                 if self._is_builtin_call(call):
                     continue
+                mpc += 1
 
                 target = call.rsplit(".", 1)[0]
-                # Receptor local (variable, parámetro, self/cls): no es una clase externa
-                if target.split(".", 1)[0] in method.local_variables:
+                root = target.split(".", 1)[0]
+                if root in ("self", "cls"):
+                    # self.dep.metodo(): colaborador guardado en la instancia que astroid
+                    # no pudo inferir (las llamadas propias se descartaron arriba)
+                    external_classes.add(".".join(target.split(".", 2)[:2]))
+                    continue
+                # Receptor local (variable o parámetro) o biblioteca estándar: no es
+                # una clase externa del proyecto
+                if root in method.local_variables or root in _STDLIB_MODULES:
                     continue
                 if target not in base_classes_set and target not in own_prefixes:
                     external_classes.add(target)

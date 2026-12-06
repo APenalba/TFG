@@ -382,6 +382,12 @@ def {name}(self, data):
         assert result["min"] == 11.0
         assert result["max"] == 11.0
         assert result["average"] == 11.0
+        # CC 11 es nivel MEDIUM con el perfil normal (HIGH empieza en medium = 20)
+        assert result["high_complexity_methods"] == 0
+
+        # El recuento sigue los umbrales activos, no un corte fijo
+        self.metric.get_thresholds = lambda: {"low": 5.0, "medium": 11.0, "high": 30.0}
+        result = self.metric.calculate_class(cls)
         assert result["high_complexity_methods"] == 3
 
 

@@ -9,6 +9,7 @@ import textwrap
 import astroid
 import pytest
 
+from pypex.metrics._ast_utils import is_staticmethod
 from pypex.metrics.cohesion.lcom4 import LCOM4
 from pypex.parser.astroid_visitor import AstroidNodeVisitor
 from pypex.parser.code_entities import Class, DecoratorEntity, Function, Module
@@ -1226,17 +1227,17 @@ class TestLCOM4StaticMethods:
     def test_staticmethod_detected_by_decorator_only(self):
         method = Function(name="helper")
         method.decorators = [DecoratorEntity(name="staticmethod")]
-        assert self.metric._is_staticmethod(method)
+        assert is_staticmethod(method)
 
     def test_staticmethod_detected_by_qualified_name(self):
         method = Function(name="helper")
         method.decorators = [DecoratorEntity(name="sm", qualified_name="builtins.staticmethod")]
-        assert self.metric._is_staticmethod(method)
+        assert is_staticmethod(method)
 
     def test_regular_method_is_not_static(self):
         method = Function(name="helper")
         method.decorators = [DecoratorEntity(name="property")]
-        assert not self.metric._is_staticmethod(method)
+        assert not is_staticmethod(method)
 
     def test_static_method_calls_and_attributes_do_not_connect(self):
         cls = Class(name="K")

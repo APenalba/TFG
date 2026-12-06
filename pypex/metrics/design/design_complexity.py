@@ -2,15 +2,14 @@
 
 from astroid import nodes
 
+from pypex.metrics._ast_utils import _COMPREHENSION_NODES, _NESTED_DEF_NODES
 from pypex.metrics.base import BaseMetric
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
 
-_NESTED_SCOPES = (nodes.FunctionDef, nodes.AsyncFunctionDef, nodes.ClassDef)
-_TRY_NODES = (nodes.Try, getattr(nodes, "TryStar", nodes.Try))
-_COMPREHENSIONS = (nodes.ListComp, nodes.DictComp, nodes.SetComp, nodes.GeneratorExp)
+_TRY_NODES = (nodes.Try, nodes.TryStar)
 
 
 class DesignComplexityMetric(BaseMetric):
@@ -129,7 +128,7 @@ class DesignComplexityMetric(BaseMetric):
         stack = [root.body] if isinstance(root, nodes.Lambda) else list(root.body)
         while stack:
             node = stack.pop()
-            if isinstance(node, _NESTED_SCOPES):
+            if isinstance(node, _NESTED_DEF_NODES):
                 continue
             decisions += self._decision_points(node)
             stack.extend(node.get_children())
@@ -142,7 +141,7 @@ class DesignComplexityMetric(BaseMetric):
             return 1 if self._contains_call(node) else 0
 
         if isinstance(node, _TRY_NODES):
-            if any(self._contains_call(s) for s in node.body):
+            if any(self._contains_call(s) for s in (*node.body, *node.orelse)):
                 return len(node.handlers)
             return sum(1 for handler in node.handlers if self._contains_call(handler))
 
@@ -152,7 +151,7 @@ class DesignComplexityMetric(BaseMetric):
             irrefutable = isinstance(node.pattern, nodes.MatchAs) and node.pattern.pattern is None
             return (0 if irrefutable else 1) + (1 if node.guard is not None else 0)
 
-        if isinstance(node, _COMPREHENSIONS):
+        if isinstance(node, _COMPREHENSION_NODES):
             if self._contains_call(node):
                 return sum(len(g.ifs) for g in node.generators)
             return 0
@@ -171,7 +170,7 @@ class DesignComplexityMetric(BaseMetric):
             current = stack.pop()
             if isinstance(current, nodes.Call):
                 return True
-            if isinstance(current, _NESTED_SCOPES):
+            if isinstance(current, _NESTED_DEF_NODES):
                 continue
             stack.extend(current.get_children())
         return False

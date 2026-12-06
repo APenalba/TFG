@@ -85,3 +85,16 @@ def dispatch(command):
             return 2
         case _:
             return 0
+
+
+class Empty:
+    pass
+
+
+def handle_groups(errors):
+    try:
+        raise ExceptionGroup("errors", errors)
+    except* ValueError:
+        return "values"
+    except* TypeError:
+        return "types"
