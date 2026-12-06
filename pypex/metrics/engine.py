@@ -63,21 +63,23 @@ class MetricsEngine:
 
         Args:
             specific_metrics: Lista opcional de métricas específicas a utilizar.
-                Si no se proporciona, se usarán todas las métricas disponibles.
+                Si no se proporciona (``None``), se usarán todas las métricas registradas;
+                una lista vacía no aplica ninguna. No modifica el registro global.
         """
         self.registry = get_registry()
-        self.specific_metrics = specific_metrics
+        self.specific_metrics: list[IMetric] | None = (
+            list(specific_metrics) if specific_metrics is not None else None
+        )
         logger.debug("Motor de métricas inicializado")
 
-        # Registrar métricas específicas si se proporcionaron
-        if specific_metrics:
-            for metric in specific_metrics:
-                try:
-                    self.registry.register_metric(metric)
-                    logger.debug(f"Métrica '{metric.name}' registrada desde el motor")
-                except ValueError:
-                    # La métrica ya está registrada, ignoramos el error
-                    pass
+    def _get_metrics_to_apply(self) -> list[IMetric]:
+        """Devuelve las métricas a aplicar: las específicas o todas las registradas.
+
+        Una lista específica vacía significa «ninguna métrica», no «todas».
+        """
+        if self.specific_metrics is not None:
+            return self.specific_metrics
+        return self.registry.get_all_metrics_instances()
 
     def calculate_all(self, entity: CodeEntity) -> MetricsResult:
         """Calcula todas las métricas aplicables a una entidad.
@@ -92,11 +94,7 @@ class MetricsEngine:
             f"Calculando todas las métricas para la entidad: {entity.name} (Tipo: {type(entity).__name__})"
         )
 
-        metrics_to_apply = (
-            self.specific_metrics
-            if self.specific_metrics
-            else self.registry.get_all_metrics_instances()
-        )
+        metrics_to_apply = self._get_metrics_to_apply()
         metrics_dict: dict[str, float | dict[str, float]] = {}
         errors: list[AnalysisError] = []
 
@@ -218,11 +216,7 @@ class MetricsEngine:
 
         metrics_dict: dict[str, float | dict[str, float]] = {}
         errors: list[AnalysisError] = []
-        metrics_to_apply = (
-            self.specific_metrics
-            if self.specific_metrics
-            else self.registry.get_all_metrics_instances()
-        )
+        metrics_to_apply = self._get_metrics_to_apply()
 
         for metric in metrics_to_apply:
             try:
@@ -291,19 +285,15 @@ class MetricsEngine:
             Dict: Diccionario con información sobre las métricas disponibles.
         """
         metrics_info = {}
-        available_metric_names = self.registry.get_available_metrics()
 
-        for metric_name in available_metric_names:
+        for metric in self._get_metrics_to_apply():
             try:
-                metric = self.registry.get_metric(metric_name)
-                metrics_info[metric_name] = {
+                metrics_info[metric.name] = {
                     "name": metric.name,
                     "description": metric.description,
-                    "thresholds": getattr(metric, "thresholds", {}),
+                    "thresholds": metric.get_thresholds(),
                 }
             except Exception as e:
-                logger.warning(
-                    f"No se pudo obtener información de la métrica '{metric_name}': {str(e)}"
-                )
+                logger.warning(f"No se pudo obtener información de una métrica: {str(e)}")
 
         return metrics_info

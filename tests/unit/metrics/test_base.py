@@ -7,6 +7,7 @@ y funcionalidad base del sistema de métricas.
 import pytest
 
 from pypex.metrics.base import BaseMetric, IMetric, InvalidEntityError, MetricError
+from pypex.metrics.thresholds import ComplexityLevel
 from pypex.parser.code_entities import Class, Function, Module, Project
 from tests.unit.metrics.test_utils import AssertionHelpers, TestEntityFactory
 
@@ -270,6 +271,25 @@ class TestBaseMetric:
         """Verifica la implementación por defecto de interpret."""
         interpretation = self.metric.interpret(5.0)
         assert isinstance(interpretation, str)
+        assert interpretation in {level.value for level in ComplexityLevel}
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            (0.0, "Baja"),
+            (7.0, "Media"),
+            (12.0, "Alta"),
+            (100.0, "Muy Alta"),
+        ],
+    )
+    def test_interpret_returns_complexity_level_value(self, value, expected):
+        """interpret devuelve el .value de ComplexityLevel, no el nombre del enum."""
+        # Umbrales por defecto de BaseMetric: 5 / 10 / 15
+        assert self.metric.interpret(value) == expected
+
+    def test_assert_threshold_consistency_accepts_complexity_levels(self):
+        """El helper de tests valida contra los valores reales de ComplexityLevel."""
+        AssertionHelpers.assert_threshold_consistency(self.metric, [0.0, 7.0, 12.0, 100.0])
 
     def test_metric_interface_compliance(self):
         """Verifica que la métrica cumple con la interfaz IMetric."""

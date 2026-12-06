@@ -25,8 +25,7 @@
       "min_volume": 0.0,
       "volume_distribution": 26.591316
     },
-    "lines_of_code": 66.0,
-    "parameter_count": 0.0
+    "lines_of_code": 66.0
   },
   "module_metric_errors": [],
   "entities": [

@@ -10,6 +10,7 @@ from typing import Any
 import astroid
 
 from pypex.metrics.base import IMetric
+from pypex.metrics.thresholds import ComplexityLevel
 from pypex.parser.code_entities import Class, CodeEntity, Function, Import, Module, Project
 
 
@@ -395,7 +396,7 @@ class AssertionHelpers:
 
         for value in test_values:
             interpretation = metric.interpret(value)
-            assert interpretation in ["low", "medium", "high"], (
+            assert interpretation in {level.value for level in ComplexityLevel}, (
                 f"Interpretación inválida: {interpretation}"
             )
 

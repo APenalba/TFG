@@ -58,7 +58,8 @@ class ParameterCountMetric(BaseMetric):
     ## ¿Cómo se calcula?
 
     ### Para Funciones:
-    - **Total Parameters**: len(function.parameters)
+    - **Total Parameters**: número de parámetros, sin ``self``/``cls`` en métodos
+      (los ``@staticmethod`` y las funciones libres cuentan todos)
     - **Required Parameters**: parámetros sin valor por defecto
     - **Optional Parameters**: parámetros con valor por defecto
     - **Varargs Count**: conteo de *args y **kwargs
@@ -234,52 +235,44 @@ class ParameterCountMetric(BaseMetric):
             "high": 7.0,
         }
 
-    def _analyze_parameters(self, parameters: list) -> dict[str, int]:
-        """Analiza una lista de parámetros y devuelve estadísticas detalladas.
+    @staticmethod
+    def _is_staticmethod(function: Function) -> bool:
+        """Indica si la función está decorada con ``@staticmethod``."""
+        for decorator in getattr(function, "decorators", None) or []:
+            if decorator.name == "staticmethod" or (decorator.qualified_name or "").endswith(
+                ".staticmethod"
+            ):
+                return True
+        node = getattr(function, "astroid_node", None)
+        return node is not None and getattr(node, "type", None) == "staticmethod"
+
+    def _effective_parameters(self, function: Function, *, as_method: bool | None = None) -> list:
+        """Devuelve los parámetros que cuentan para la interfaz de la función.
+
+        En métodos (salvo ``@staticmethod``) se excluye el primer parámetro si es
+        ``self`` o ``cls``. En funciones libres y estáticas no se descarta nada.
 
         Args:
-            parameters: Lista de objetos Parameter a analizar.
+            function: Función o método a analizar.
+            as_method: Fuerza el tratamiento como método; ``None`` usa ``function.is_method``.
 
         Returns:
-            Dict[str, int]: Diccionario con estadísticas de parámetros.
+            list: Parámetros efectivos.
         """
-        stats = {
-            "total": len(parameters),
-            "required": 0,
-            "optional": 0,
-            "varargs_positional": 0,
-            "varargs_keyword": 0,
-            "positional_only": 0,
-            "keyword_only": 0,
-            "typed": 0,
-        }
+        is_method = function.is_method if as_method is None else as_method
+        parameters = function.parameters
 
-        for param in parameters:
-            # Contar parámetros requeridos vs opcionales
+        if is_method and parameters and not self._is_staticmethod(function):
+            first = parameters[0]
+            first_name = first.name if hasattr(first, "name") else str(first)
             if (
-                param.default_value is None
-                and not param.is_variadic_positional
-                and not param.is_variadic_keyword
+                not getattr(first, "is_variadic_positional", False)
+                and not getattr(first, "is_variadic_keyword", False)
+                and first_name in ("self", "cls")
             ):
-                stats["required"] += 1
-            else:
-                stats["optional"] += 1
+                return list(parameters[1:])
 
-            # Contar tipos especiales de parámetros
-            if param.is_variadic_positional:
-                stats["varargs_positional"] += 1
-            if param.is_variadic_keyword:
-                stats["varargs_keyword"] += 1
-            if param.is_positional_only:
-                stats["positional_only"] += 1
-            if param.is_keyword_only:
-                stats["keyword_only"] += 1
-
-            # Contar parámetros con anotaciones de tipo
-            if param.annotation:
-                stats["typed"] += 1
-
-        return stats
+        return list(parameters)
 
     def calculate_function(self, function: Function) -> float:
         """Calcula el conteo de parámetros para una función.
@@ -294,7 +287,7 @@ class ParameterCountMetric(BaseMetric):
             float: Número total de parámetros de la función.
         """
         logger.debug(f"Calculando conteo de parámetros para función: {function.name}")
-        return float(len(function.parameters))
+        return float(len(self._effective_parameters(function)))
 
     def calculate_class(self, cls: Class) -> dict[str, float]:
         """Calcula estadísticas de conteo de parámetros para una clase.
@@ -324,9 +317,8 @@ class ParameterCountMetric(BaseMetric):
         constructor_params = 0
 
         for method in cls.methods:
-            # Analizar parámetros del método (excluyendo 'self')
-            method_params = [p for p in method.parameters if p.name != "self"]
-            method_param_count = len(method_params)
+            # Analizar parámetros del método (excluyendo 'self'/'cls')
+            method_param_count = len(self._effective_parameters(method, as_method=True))
             method_param_counts.append(method_param_count)
 
             # Identificar constructor
@@ -387,14 +379,15 @@ class ParameterCountMetric(BaseMetric):
         )
         return None
 
-    def calculate(self, entity: CodeEntity) -> float:
+    def calculate(self, entity: CodeEntity) -> float | None:
         """Calcula la métrica para una entidad específica delegando al método apropiado.
 
         Args:
             entity: Entidad de código a analizar.
 
         Returns:
-            float: Valor de la métrica para la entidad.
+            Optional[float]: Valor de la métrica, o None si no aplica (módulos,
+                proyectos y entidades no soportadas).
         """
         if isinstance(entity, Function):
             return self.calculate_function(entity)
@@ -403,10 +396,10 @@ class ParameterCountMetric(BaseMetric):
             return class_result.get("avg_parameters", 0.0)
         elif isinstance(entity, (Module, Project)):
             # El conteo de parámetros no se agrega a módulos ni proyectos
-            return 0.0
+            return None
         else:
             logger.warning(f"Tipo de entidad no soportado: {type(entity)}")
-            return 0.0
+            return None
 
     def get_aggregated_value(self, entity: CodeEntity) -> float:
         """Obtiene un valor agregado para usar con umbrales.
