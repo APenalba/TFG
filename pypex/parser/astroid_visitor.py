@@ -100,13 +100,18 @@ class AstroidNodeVisitor:
         module_call_graph: Grafo de llamadas a nivel de módulo
     """
 
-    def __init__(self, module_node: astroid_nodes.Module, file_path_str: str):
+    def __init__(
+        self,
+        module_node: astroid_nodes.Module,
+        file_path_str: str,
+        source_lines: list[str] | None = None,
+    ):
         logger.debug(f"AstroidNodeVisitor inicializado para {file_path_str}")
         self.module_node: astroid_nodes.Module = module_node
         self.file_path: Path | None = Path(file_path_str) if file_path_str else None
-        self.source_lines_cache: list[str] | None = None
+        self.source_lines_cache: list[str] | None = source_lines
 
-        if self.file_path and self.file_path.exists():
+        if self.source_lines_cache is None and self.file_path and self.file_path.exists():
             try:
                 with open(self.file_path, encoding="utf-8") as f:
                     self.source_lines_cache = f.readlines()
@@ -523,7 +528,6 @@ class AstroidNodeVisitor:
         else_blocks_in_loops_count = 0
         exception_handlers_count = 0
         local_vars_set = set()
-        is_generator = False
 
         # Populate local_vars from arguments
         if hasattr(func_node, "args") and func_node.args:
@@ -538,82 +542,54 @@ class AstroidNodeVisitor:
             for arg in func_node.args.posonlyargs:
                 local_vars_set.add(arg.name)
 
-        for _ in func_node.nodes_of_class(
-            (astroid_nodes.Yield, astroid_nodes.YieldFrom), skip_klass=_NESTED_SCOPE_NODES
-        ):
-            yield_expressions_count += 1
-            is_generator = True
-        for _ in func_node.nodes_of_class(astroid_nodes.Assert, skip_klass=_NESTED_SCOPE_NODES):
-            assert_statements_count += 1
-        for _ in func_node.nodes_of_class(astroid_nodes.Raise, skip_klass=_NESTED_SCOPE_NODES):
-            raise_statements_count += 1
-        for _ in func_node.nodes_of_class(
-            astroid_nodes.With, skip_klass=_NESTED_SCOPE_NODES
-        ):  # also AsyncWith
-            with_statements_count += 1
-        for _ in func_node.nodes_of_class(astroid_nodes.Return, skip_klass=_NESTED_SCOPE_NODES):
-            return_points_count += 1
+        declared_globals: set[str] = set()
+        declared_nonlocals: set[str] = set()
+        # Nombres asignados directamente en el ámbito de la función (no en comprensiones)
+        assigned_names: set[str] = set()
+
+        # Un único recorrido del cuerpo; no se desciende en funciones, clases ni lambdas
+        # anidadas (With/For incluyen AsyncWith/AsyncFor; TryStar es `try ... except*`)
         for sub_node in func_node.nodes_of_class(
-            (astroid_nodes.Try, astroid_nodes.TryStar), skip_klass=_NESTED_SCOPE_NODES
-        ):  # TryStar: `try ... except*`
-            try_blocks_count += 1
-            if sub_node.finalbody:
-                finally_blocks_count += 1
-            exception_handlers_count += len(sub_node.handlers)
-        for sub_node in func_node.nodes_of_class(
-            (astroid_nodes.For, astroid_nodes.While), skip_klass=_NESTED_SCOPE_NODES
-        ):  # AsyncFor
-            if sub_node.orelse:
-                else_blocks_in_loops_count += 1
-
-        # Local variables from assignments, comprehensions etc.
-        for assign_node in func_node.nodes_of_class(
-            (astroid_nodes.AssignName, astroid_nodes.AssignAttr), skip_klass=_NESTED_SCOPE_NODES
-        ):  # Assign, AnnAssign targets
-            if (
-                isinstance(assign_node, astroid_nodes.AssignName)
-                and assign_node.scope() == func_node
-            ):
-                local_vars_set.add(assign_node.name)
-
-        # Global/Nonlocal
-        global_vars_accessed = set()
-        global_vars_modified = set()
-        nonlocal_vars_accessed = set()
-        nonlocal_vars_modified = set()
-
-        for global_stmt_node in func_node.nodes_of_class(
-            astroid_nodes.Global, skip_klass=_NESTED_SCOPE_NODES
+            astroid_nodes.NodeNG, skip_klass=_NESTED_SCOPE_NODES
         ):
-            for name in global_stmt_node.names:
-                global_vars_accessed.add(name)  # Initially assume accessed
+            if isinstance(sub_node, (astroid_nodes.Yield, astroid_nodes.YieldFrom)):
+                yield_expressions_count += 1
+            elif isinstance(sub_node, astroid_nodes.Assert):
+                assert_statements_count += 1
+            elif isinstance(sub_node, astroid_nodes.Raise):
+                raise_statements_count += 1
+            elif isinstance(sub_node, astroid_nodes.With):
+                with_statements_count += 1
+            elif isinstance(sub_node, astroid_nodes.Return):
+                return_points_count += 1
+            elif isinstance(sub_node, (astroid_nodes.Try, astroid_nodes.TryStar)):
+                try_blocks_count += 1
+                if sub_node.finalbody:
+                    finally_blocks_count += 1
+                exception_handlers_count += len(sub_node.handlers)
+            elif isinstance(sub_node, (astroid_nodes.For, astroid_nodes.While)):
+                if sub_node.orelse:
+                    else_blocks_in_loops_count += 1
+            elif isinstance(sub_node, astroid_nodes.AssignName):
+                if sub_node.scope() == func_node:
+                    assigned_names.add(sub_node.name)
+            elif isinstance(sub_node, astroid_nodes.Global):
+                declared_globals.update(sub_node.names)
+            elif isinstance(sub_node, astroid_nodes.Nonlocal):
+                declared_nonlocals.update(sub_node.names)
 
-        for nonlocal_stmt_node in func_node.nodes_of_class(
-            astroid_nodes.Nonlocal, skip_klass=_NESTED_SCOPE_NODES
-        ):
-            for name in nonlocal_stmt_node.names:
-                nonlocal_vars_accessed.add(name)  # Initially assume accessed
-
-        # Correctly identify modified global/nonlocal variables
-        declared_globals = set(global_vars_accessed)
-        declared_nonlocals = set(nonlocal_vars_accessed)
+        is_generator = yield_expressions_count > 0
 
         # Un nombre declarado global/nonlocal no es una variable local de la función
+        local_vars_set |= assigned_names
         local_vars_set -= declared_globals | declared_nonlocals
 
-        # Iterate over all AssignName nodes within the function to find modifications
-        for assign_name_node in func_node.nodes_of_class(
-            astroid_nodes.AssignName, skip_klass=_NESTED_SCOPE_NODES
-        ):
-            # Ensure assignment is directly within the current function's scope
-            if assign_name_node.scope() == func_node:
-                if assign_name_node.name in declared_globals:
-                    global_vars_modified.add(assign_name_node.name)
-                if assign_name_node.name in declared_nonlocals:
-                    nonlocal_vars_modified.add(assign_name_node.name)
-
-        # Note: This handles direct assignments. Modifications via attribute access
-        # or item assignment (e.g., global_obj.attr = 5, global_list[0] = 5) are not covered here.
+        # Toda variable declarada se considera accedida; modificada si además se asigna
+        # directamente (no cubre global_obj.attr = 5 ni global_list[0] = 5)
+        global_vars_accessed = set(declared_globals)
+        nonlocal_vars_accessed = set(declared_nonlocals)
+        global_vars_modified = assigned_names & declared_globals
+        nonlocal_vars_modified = assigned_names & declared_nonlocals
 
         parameters = self._extract_parameters(func_node.args) if hasattr(func_node, "args") else []
 
@@ -665,9 +641,7 @@ class AstroidNodeVisitor:
             astroid_node=func_node,
         )
 
-    def _create_class_entity(
-        self, cls_node: astroid_nodes.ClassDef, is_inner: bool = False
-    ) -> Class:
+    def _create_class_entity(self, cls_node: astroid_nodes.ClassDef) -> Class:
         start_line = self._get_line_number(cls_node, "lineno")
         end_line = self._get_line_number(cls_node, "end_lineno", start_line)
 
@@ -685,7 +659,7 @@ class AstroidNodeVisitor:
                     self._create_function_entity(stmt, parent_class_qname=cls_node.qname())
                 )
             elif isinstance(stmt, astroid_nodes.ClassDef):
-                inner_classes_list.append(self._create_class_entity(stmt, is_inner=True))
+                inner_classes_list.append(self._create_class_entity(stmt))
 
         base_class_qnames = []
         for base_expr_node in cls_node.bases:

@@ -2,8 +2,8 @@
 
 from astroid import nodes as astroid_nodes
 
+from pypex.metrics._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.metrics.base import BaseMetric
-from pypex.metrics.complexity._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
@@ -199,7 +199,7 @@ class LogicalComplexityMetric(BaseMetric):
             "max": max(method_logicals),
             "min": min(method_logicals),
             "method_count": float(len(cls.methods)),
-            "complex_logic_methods": len([v for v in method_logicals if v >= 6]),
+            "complex_logic_methods": self.count_high_values(method_logicals),
         }
 
         return result

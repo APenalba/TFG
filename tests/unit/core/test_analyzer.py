@@ -1280,10 +1280,15 @@ class _SpyParser(ASTParser):
     def __init__(self):
         super().__init__()
         self.astroid_calls: list[str] = []
+        self.read_calls: list[str] = []
 
-    def parse_with_astroid(self, file_path):
+    def read_source(self, file_path):
+        self.read_calls.append(str(file_path))
+        return super().read_source(file_path)
+
+    def parse_with_astroid(self, file_path, source=None):
         self.astroid_calls.append(str(file_path))
-        return super().parse_with_astroid(file_path)
+        return super().parse_with_astroid(file_path, source=source)
 
 
 class TestAnalyzeProjectSingleParse:
@@ -1300,6 +1305,16 @@ class TestAnalyzeProjectSingleParse:
         assert sorted(parser.astroid_calls) == sorted(set(parser.astroid_calls))
         assert result.project_metrics is not None
         assert analyzer._module_cache is None
+
+    def test_each_file_is_read_from_disk_once(self, temp_project_dir):
+        parser = _SpyParser()
+        analyzer = Analyzer(parser, FileProcessor())
+
+        result = analyzer.analyze_project(temp_project_dir, {"no_progress_bar": True})
+
+        assert result.successful_files == 5
+        assert sorted(parser.read_calls) == sorted(set(parser.read_calls))
+        assert len(parser.read_calls) == 5
 
     def test_syntax_error_file_is_not_reparsed(self, temp_project_dir):
         broken = temp_project_dir / "broken.py"
@@ -1447,3 +1462,38 @@ class TestSingleFileRespectsFileProcessor:
         assert result.total_files == 1
         assert len(result.files) == 1
         assert result.global_errors == []
+
+
+class TestSourceLineHelpers:
+    """El conteo y la división de líneas solo cortan en ``\\n`` (como readlines)."""
+
+    def test_count_lines_matches_file_iteration(self):
+        from pypex.core.analyzer import _count_lines
+
+        assert _count_lines("") == 0
+        assert _count_lines("a\n") == 1
+        assert _count_lines("a\nb") == 2
+        assert _count_lines("a\fb\x1cc\n") == 1
+
+    def test_split_lines_keeps_form_feed_inside_line(self):
+        from pypex.core.analyzer import _split_lines
+
+        assert _split_lines("a\fb\nc") == ["a\fb\n", "c"]
+
+    def test_line_count_with_form_feed(self, tmp_path):
+        target = tmp_path / "ff.py"
+        target.write_text("x = 1\n\x0c\ny = 2\n", encoding="utf-8")
+
+        result = Analyzer(ASTParser(), FileProcessor()).analyze_file(target)
+
+        assert result.line_count == 3
+        assert result.was_successful
+
+    def test_unreadable_encoding_falls_back_to_lossy_line_count(self, tmp_path):
+        target = tmp_path / "bad.py"
+        target.write_bytes(b"# -*- coding: bogus -*-\nx = 1\n")
+
+        result = Analyzer(ASTParser(), FileProcessor()).analyze_file(target)
+
+        assert result.line_count == 2
+        assert not result.was_successful

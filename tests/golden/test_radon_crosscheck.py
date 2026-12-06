@@ -26,6 +26,7 @@ LOOP_ELSE = "radon suma +1 por el else de for/while; PyPex no"
 TRY_ELSE = "radon suma +1 por el else de try; PyPex no"
 ASSERT = "radon suma +1 por assert; PyPex no"
 MODULE_LAMBDA = "PyPex reporta la lambda de módulo como función; radon no la reporta"
+TRY_STAR = "radon no recorre try/except* (TryStar); PyPex suma +1 por cada except*"
 
 KNOWN_DIFFERENCES: dict[tuple[str, str, int], tuple[int | str, int | str, str]] = {
     ("comprehensions.py", "evens", 4): (2, 3, COMPREHENSION),
@@ -38,6 +39,7 @@ KNOWN_DIFFERENCES: dict[tuple[str, str, int], tuple[int | str, int | str, str]] 
     ("control_flow.py", "sum_until", 19): (4, 5, LOOP_ELSE),
     ("control_flow.py", "safe_div", 43): (3, 4, TRY_ELSE),
     ("control_flow.py", "require_positive", 75): (1, 2, ASSERT),
+    ("control_flow.py", "handle_groups", 94): (3, 1, TRY_STAR),
     ("functional.py", "double", 5): (1, ABSENT, MODULE_LAMBDA),
     ("functional.py", "logged.wrapper", 10): (ABSENT, 2, NESTED_NOT_REPORTED),
     ("functional.py", "retry.decorator", 19): (ABSENT, 1, NESTED_NOT_REPORTED),

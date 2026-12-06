@@ -5,12 +5,12 @@ from collections import Counter
 
 from astroid import nodes as astroid_nodes
 
-from pypex.metrics.base import BaseMetric
-from pypex.metrics.complexity._ast_utils import (
+from pypex.metrics._ast_utils import (
     _NESTED_DEF_NODES,
     is_elif_branch,
     iter_function_body,
 )
+from pypex.metrics.base import BaseMetric
 from pypex.parser.code_entities import (
     Class,
     CodeEntity,
@@ -105,6 +105,11 @@ def _count_node(
         operators["for"] += 1
         if node.ifs:
             operators["if"] += len(node.ifs)
+
+
+# La dificultad de Halstead no tiene umbrales configurables (los de la métrica son
+# de volumen): 20 es el corte habitual a partir del cual el código es difícil de leer.
+_HIGH_DIFFICULTY = 20.0
 
 
 class HalsteadMetric(BaseMetric):
@@ -508,8 +513,8 @@ class HalsteadMetric(BaseMetric):
             "avg_difficulty": sum(method_difficulties) / len(method_difficulties),
             "max_difficulty": max(method_difficulties),
             "method_count": float(len(cls.methods)),
-            "high_volume_methods": len([v for v in method_volumes if v > 2000]),
-            "high_difficulty_methods": len([d for d in method_difficulties if d > 20]),
+            "high_volume_methods": self.count_high_values(method_volumes),
+            "high_difficulty_methods": sum(1 for d in method_difficulties if d >= _HIGH_DIFFICULTY),
         }
 
         return result
@@ -574,8 +579,8 @@ class HalsteadMetric(BaseMetric):
             "avg_difficulty": sum(all_difficulties) / len(all_difficulties),
             "max_difficulty": max(all_difficulties),
             "entity_count": float(entity_count),
-            "high_volume_entities": len([v for v in all_volumes if v > 2000]),
-            "high_difficulty_entities": len([d for d in all_difficulties if d > 20]),
+            "high_volume_entities": self.count_high_values(all_volumes),
+            "high_difficulty_entities": sum(1 for d in all_difficulties if d >= _HIGH_DIFFICULTY),
             "volume_distribution": volume_std,
         }
 
@@ -671,8 +676,8 @@ class HalsteadMetric(BaseMetric):
             "max_difficulty": max(all_difficulties),
             "total_entities": float(total_entities),
             "module_count": float(len(project.modules)),
-            "high_volume_entities": len([v for v in all_volumes if v > 2000]),
-            "high_difficulty_entities": len([d for d in all_difficulties if d > 20]),
+            "high_volume_entities": self.count_high_values(all_volumes),
+            "high_difficulty_entities": sum(1 for d in all_difficulties if d >= _HIGH_DIFFICULTY),
             "project_volume_distribution": project_volume_std,
             "module_volume_distribution": module_volume_std,
         }

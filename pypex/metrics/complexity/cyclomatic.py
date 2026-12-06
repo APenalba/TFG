@@ -2,8 +2,8 @@
 
 from astroid import nodes as astroid_nodes
 
+from pypex.metrics._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.metrics.base import BaseMetric
-from pypex.metrics.complexity._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
@@ -262,7 +262,7 @@ class CyclomaticComplexity(BaseMetric):
             "max": max(method_complexities),
             "min": min(method_complexities),
             "method_count": float(len(cls.methods)),
-            "high_complexity_methods": len([c for c in method_complexities if c > 10]),
+            "high_complexity_methods": self.count_high_values(method_complexities),
         }
 
         return result

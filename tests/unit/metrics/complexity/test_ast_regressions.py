@@ -11,6 +11,7 @@ import astroid
 import pytest
 from astroid import nodes as astroid_nodes
 
+from pypex.metrics._ast_utils import is_elif_branch, iter_function_body
 from pypex.metrics.complexity import (
     CognitiveComplexity,
     ComprehensionComplexityMetric,
@@ -23,7 +24,6 @@ from pypex.metrics.complexity import (
     NestedComprehensionDepthMetric,
     NestingDepth,
 )
-from pypex.metrics.complexity._ast_utils import is_elif_branch, iter_function_body
 from pypex.metrics.thresholds import ThresholdConfig
 from pypex.parser.code_entities import Function
 

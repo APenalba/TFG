@@ -1,26 +1,13 @@
 """Módulo para calcular la métrica de complejidad de generadores."""
 
-from collections.abc import Iterator
-
 from astroid import nodes as astroid_nodes
 
+from pypex.metrics._ast_utils import walk_function_body
 from pypex.metrics.base import BaseMetric
-from pypex.metrics.complexity._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
-
-
-def _walk_function_body(func_node: astroid_nodes.NodeNG) -> Iterator[astroid_nodes.NodeNG]:
-    """Recorre el cuerpo de una función sin entrar en funciones o clases anidadas."""
-    pending = list(iter_function_body(func_node))
-    while pending:
-        node = pending.pop()
-        if isinstance(node, _NESTED_DEF_NODES):
-            continue
-        yield node
-        pending.extend(node.get_children())
 
 
 class GeneratorComplexityMetric(BaseMetric):
@@ -152,7 +139,7 @@ class GeneratorComplexityMetric(BaseMetric):
             return float(
                 sum(
                     1
-                    for node in _walk_function_body(function.astroid_node)
+                    for node in walk_function_body(function.astroid_node)
                     if isinstance(node, (astroid_nodes.Yield, astroid_nodes.YieldFrom))
                 )
             )

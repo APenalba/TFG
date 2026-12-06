@@ -17,6 +17,7 @@ Exceptions:
     ParsingError: Error durante el parseo de código
 """
 
+import tokenize
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
@@ -275,13 +276,33 @@ class IASTParser(ABC):
         parse_with_astroid: Parsea usando Astroid para análisis avanzado
     """
 
+    def read_source(self, file_path: FilePath) -> str:
+        """
+        Lee el código fuente de un archivo respetando la codificación PEP 263.
+
+        Permite leer el archivo una sola vez y reutilizar el texto en
+        ``parse_file`` y ``parse_with_astroid`` mediante su parámetro ``source``.
+
+        Args:
+            file_path: Ruta al archivo Python
+
+        Returns:
+            Código fuente decodificado (saltos de línea normalizados a ``\\n``)
+
+        Raises:
+            OSError, SyntaxError, UnicodeError: Si no se puede leer o decodificar
+        """
+        with tokenize.open(file_path) as file:
+            return file.read()
+
     @abstractmethod
-    def parse_file(self, file_path: FilePath) -> Any:
+    def parse_file(self, file_path: FilePath, source: str | None = None) -> Any:
         """
         Parsea un archivo Python usando AST estándar.
 
         Args:
             file_path: Ruta al archivo Python
+            source: Código fuente ya leído; si se omite se lee de disco
 
         Returns:
             Nodo AST raíz
@@ -292,12 +313,13 @@ class IASTParser(ABC):
         """
 
     @abstractmethod
-    def parse_with_astroid(self, file_path: FilePath) -> Any:
+    def parse_with_astroid(self, file_path: FilePath, source: str | None = None) -> Any:
         """
         Parsea un archivo Python usando Astroid para análisis avanzado.
 
         Args:
             file_path: Ruta al archivo Python
+            source: Código fuente ya leído; si se omite se lee de disco
 
         Returns:
             Nodo Astroid raíz

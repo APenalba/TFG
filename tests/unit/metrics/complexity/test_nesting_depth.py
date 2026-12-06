@@ -182,5 +182,40 @@ class TestNestingDepthEdgeCases:
         assert len(interpretation) > 0
 
 
+class TestNestingDepthHeaderExpressions:
+    """La cabecera de for/while/with/match se evalúa al nivel de la sentencia, como en if."""
+
+    def setup_method(self):
+        self.metric = NestingDepth()
+        self.factory = TestEntityFactory()
+
+    def _depth(self, code: str) -> float:
+        return self.metric.calculate(self.factory.create_function_from_code(code, "f"))
+
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "if any(x for x in items):",
+            "while any(x for x in items):",
+            "for value in [x for x in items]:",
+            "with open([x for x in items][0]) as fh:",
+        ],
+    )
+    def test_comprehension_in_header_nests_like_if(self, header):
+        code = f"def f(items):\n    {header}\n        pass\n"
+        # Un nivel por la sentencia (su bloque) y otro por la comprensión de la cabecera
+        assert self._depth(code) == 1.0
+
+    def test_comprehension_in_body_is_one_level_deeper(self):
+        code = "def f(items):\n    while items:\n        items = [x for x in items if x]\n"
+        assert self._depth(code) == 2.0
+
+    def test_match_subject_is_at_statement_level(self):
+        code = (
+            "def f(items):\n    match [x for x in items]:\n        case []:\n            return 0\n"
+        )
+        assert self._depth(code) == 1.0
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

@@ -1,8 +1,10 @@
-"""Utilidades de recorrido del AST de Astroid compartidas por las métricas de complejidad."""
+"""Utilidades compartidas por las métricas: recorrido del AST de Astroid y entidades."""
 
 from collections.abc import Iterator
 
 from astroid import nodes as astroid_nodes
+
+from pypex.parser.code_entities import Function
 
 # Definiciones anidadas: los recorridos se detienen en ellas para no sumar su complejidad a la
 # función contenedora. Las lambdas en línea no se detienen porque forman parte de la expresión
@@ -11,6 +13,14 @@ _NESTED_DEF_NODES = (
     astroid_nodes.FunctionDef,
     astroid_nodes.AsyncFunctionDef,
     astroid_nodes.ClassDef,
+)
+
+# Expresiones de comprensión (list, dict, set y generador)
+_COMPREHENSION_NODES = (
+    astroid_nodes.ListComp,
+    astroid_nodes.DictComp,
+    astroid_nodes.SetComp,
+    astroid_nodes.GeneratorExp,
 )
 
 
@@ -53,3 +63,39 @@ def is_elif_branch(if_node: astroid_nodes.If) -> bool:
         or child.col_offset is None
         or child.col_offset == if_node.col_offset
     )
+
+
+def walk_function_body(func_node: astroid_nodes.NodeNG) -> Iterator[astroid_nodes.NodeNG]:
+    """Recorre todos los nodos del cuerpo de una función sin entrar en definiciones anidadas.
+
+    Args:
+        func_node: Nodo ``FunctionDef``, ``AsyncFunctionDef`` o ``Lambda``.
+
+    Yields:
+        astroid_nodes.NodeNG: Cada nodo del cuerpo (orden no garantizado).
+    """
+    pending = list(iter_function_body(func_node))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, _NESTED_DEF_NODES):
+            continue
+        yield node
+        pending.extend(node.get_children())
+
+
+def is_staticmethod(function: Function) -> bool:
+    """Indica si la función es un ``@staticmethod`` (por decorador o por Astroid).
+
+    Args:
+        function: Función o método a comprobar.
+
+    Returns:
+        bool: ``True`` si no recibe instancia ni clase como primer argumento.
+    """
+    for decorator in getattr(function, "decorators", None) or []:
+        if decorator.name == "staticmethod" or (decorator.qualified_name or "").endswith(
+            ".staticmethod"
+        ):
+            return True
+    node = getattr(function, "astroid_node", None)
+    return node is not None and getattr(node, "type", None) == "staticmethod"

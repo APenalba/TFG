@@ -14,6 +14,7 @@ Note:
 
 from __future__ import annotations
 
+import io
 import time
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +42,23 @@ if TYPE_CHECKING:
     from pypex.metrics.engine import MetricsEngine
 
 logger = get_logger(__name__)
+
+
+def _count_lines(source: str) -> int:
+    """Cuenta líneas como al iterar el archivo (solo ``\\n`` separa líneas).
+
+    ``str.splitlines()`` también corta en ``\\f``, ``\\x1c``, ``\\u2028``..., lo que
+    desalinearía el conteo con los números de línea de astroid.
+    """
+    if not source:
+        return 0
+    return source.count("\n") + (0 if source.endswith("\n") else 1)
+
+
+def _split_lines(source: str) -> list[str]:
+    """Divide el código en líneas conservando el salto (equivale a ``readlines()``)."""
+    return io.StringIO(source).readlines()
+
 
 # Centinela para distinguir "sin entrada en caché" de "Astroid falló" (None)
 _MISSING = object()
@@ -141,6 +159,19 @@ class Analyzer(IAnalyzer):
             self.metrics_engine = MetricsEngine(specific_metrics=getattr(self, "metrics", None))
         return self.metrics_engine
 
+    def _read_source(self, path: Path) -> str | None:
+        """Lee el archivo una sola vez a través del parser; ``None`` si no es posible.
+
+        Si la lectura falla (p. ej. codificación inválida), el parseo posterior
+        vuelve a intentarlo y registra el error con su severidad.
+        """
+        try:
+            source = self.parser.read_source(path)
+        except Exception as e:
+            logger.debug(f"No se pudo leer {path} por adelantado: {e}")
+            return None
+        return source if isinstance(source, str) else None
+
     def analyze_file(
         self,
         file_path: str | Path,
@@ -165,11 +196,18 @@ class Analyzer(IAnalyzer):
         # Obtener información del archivo
         file_size = 0
         line_count = 0
+        # El código fuente se lee una sola vez y se reutiliza en el conteo de líneas,
+        # el parseo con astroid, el visitor y el fallback a AST estándar
+        source: str | None = None
         try:
             if path.exists():
                 file_size = path.stat().st_size
-                with open(path, encoding="utf-8", errors="ignore") as f:
-                    line_count = sum(1 for _ in f)
+                source = self._read_source(path)
+                if source is not None:
+                    line_count = _count_lines(source)
+                else:
+                    with open(path, encoding="utf-8", errors="ignore") as f:
+                        line_count = sum(1 for _ in f)
         except Exception:
             pass
 
@@ -212,8 +250,15 @@ class Analyzer(IAnalyzer):
             detailed_module_entity: ModuleEntity | None = None
             try:
                 logger.debug(f"Intentando análisis con astroid para {path}")
-                astroid_tree_root = self.parser.parse_with_astroid(str(path))
-                astroid_visitor = AstroidNodeVisitor(astroid_tree_root, str(path))
+                if source is not None:
+                    astroid_tree_root = self.parser.parse_with_astroid(str(path), source=source)
+                else:
+                    astroid_tree_root = self.parser.parse_with_astroid(str(path))
+                astroid_visitor = AstroidNodeVisitor(
+                    astroid_tree_root,
+                    str(path),
+                    source_lines=_split_lines(source) if source is not None else None,
+                )
                 detailed_module_entity = astroid_visitor.analyze()
 
                 if detailed_module_entity:
@@ -242,7 +287,11 @@ class Analyzer(IAnalyzer):
                 )
 
                 try:
-                    ast_tree = self.parser.parse_file(str(path))
+                    ast_tree = (
+                        self.parser.parse_file(str(path), source=source)
+                        if source is not None
+                        else self.parser.parse_file(str(path))
+                    )
                     ast_visitor = ASTNodeVisitor()
                     ast_visitor.visit(ast_tree)
                     basic_metrics = ast_visitor.get_metrics()

@@ -1,5 +1,6 @@
 """Módulo para calcular métricas de conteo de parámetros."""
 
+from pypex.metrics._ast_utils import is_staticmethod
 from pypex.metrics.base import BaseMetric
 from pypex.parser.code_entities import (
     Class,
@@ -235,17 +236,6 @@ class ParameterCountMetric(BaseMetric):
             "high": 7.0,
         }
 
-    @staticmethod
-    def _is_staticmethod(function: Function) -> bool:
-        """Indica si la función está decorada con ``@staticmethod``."""
-        for decorator in getattr(function, "decorators", None) or []:
-            if decorator.name == "staticmethod" or (decorator.qualified_name or "").endswith(
-                ".staticmethod"
-            ):
-                return True
-        node = getattr(function, "astroid_node", None)
-        return node is not None and getattr(node, "type", None) == "staticmethod"
-
     def _effective_parameters(self, function: Function, *, as_method: bool | None = None) -> list:
         """Devuelve los parámetros que cuentan para la interfaz de la función.
 
@@ -262,7 +252,7 @@ class ParameterCountMetric(BaseMetric):
         is_method = function.is_method if as_method is None else as_method
         parameters = function.parameters
 
-        if is_method and parameters and not self._is_staticmethod(function):
+        if is_method and parameters and not is_staticmethod(function):
             first = parameters[0]
             first_name = first.name if hasattr(first, "name") else str(first)
             if (
@@ -332,7 +322,7 @@ class ParameterCountMetric(BaseMetric):
             "min_parameters": min(method_param_counts),
             "constructor_parameters": float(constructor_params),
             "method_count": float(len(cls.methods)),
-            "methods_with_many_params": len([c for c in method_param_counts if c > 5]),
+            "methods_with_many_params": self.count_high_values(method_param_counts),
         }
 
         return result
