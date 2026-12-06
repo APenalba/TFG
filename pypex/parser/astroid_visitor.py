@@ -44,6 +44,23 @@ _BLOCK_STATEMENT_NODES: tuple[type[astroid_nodes.NodeNG], ...] = (
     astroid_nodes.MatchCase,
 )
 
+# Nodos que abren un ámbito propio: lo que contienen no se atribuye a la función que los rodea.
+_NESTED_SCOPE_NODES: tuple[type[astroid_nodes.NodeNG], ...] = (
+    astroid_nodes.FunctionDef,
+    astroid_nodes.AsyncFunctionDef,
+    astroid_nodes.ClassDef,
+    astroid_nodes.Lambda,
+)
+
+# Nodos que no se recorren al construir el grafo de llamadas de una función: sus decoradores
+# y las funciones/clases anidadas. Las lambdas sí se recorren (son expresiones de su cuerpo).
+_CALL_GRAPH_SKIP_NODES: tuple[type[astroid_nodes.NodeNG], ...] = (
+    astroid_nodes.Decorators,
+    astroid_nodes.FunctionDef,
+    astroid_nodes.AsyncFunctionDef,
+    astroid_nodes.ClassDef,
+)
+
 
 def _iter_scope_statements(
     statements: Iterable[astroid_nodes.NodeNG],
@@ -156,7 +173,9 @@ class AstroidNodeVisitor:
         ):
             q_name = func_node.qname()
             self.module_call_graph.setdefault(q_name, set())
-            for call_node in func_node.nodes_of_class(astroid_nodes.Call):
+            for call_node in func_node.nodes_of_class(
+                astroid_nodes.Call, skip_klass=_CALL_GRAPH_SKIP_NODES
+            ):
                 try:
                     inferred_called_list = call_node.func.infer()
                     for inferred_called in inferred_called_list:
@@ -173,39 +192,45 @@ class AstroidNodeVisitor:
                         f"Could not process call in {q_name}: {call_node.func.as_string()} due to {e}"
                     )
 
+    @staticmethod
+    def _annotation_at(annotations: list[astroid_nodes.NodeNG | None], index: int) -> str | None:
+        """Devuelve la anotación en ``index`` como texto, o None si no existe."""
+        if index < len(annotations):
+            annotation_node = annotations[index]
+            if annotation_node is not None:
+                annotation_str: str = annotation_node.as_string()
+                return annotation_str
+        return None
+
     def _extract_parameters(self, args_node: astroid_nodes.Arguments) -> list[Parameter]:
         params: list[Parameter] = []
         if not args_node:
             return params
 
-        for arg in args_node.posonlyargs:
+        # Los valores por defecto se alinean por la derecha sobre posonlyargs + args juntos.
+        all_positional = list(args_node.posonlyargs) + list(args_node.args)
+        defaults_offset = len(all_positional) - len(args_node.defaults)
+        num_posonly = len(args_node.posonlyargs)
+
+        for i, arg in enumerate(args_node.posonlyargs):
             default_val_str = None
-            annotation_str = getattr(arg, "annotation", None)
-            if annotation_str:
-                annotation_str = annotation_str.as_string()
-            else:
-                annotation_str = None
+            if i >= defaults_offset:
+                default_val_str = args_node.defaults[i - defaults_offset].as_string()
             params.append(
                 Parameter(
                     name=arg.name,
-                    annotation=annotation_str,
+                    annotation=self._annotation_at(args_node.posonlyargs_annotations, i),
                     default_value=default_val_str,
                     is_positional_only=True,
                 )
             )
 
-        num_regular_args = len(args_node.args)
-        num_defaults = len(args_node.defaults)
         for i, arg in enumerate(args_node.args):
             default_val_str = None
-            default_idx = i - (num_regular_args - num_defaults)
-            if default_idx >= 0:
-                default_val_str = args_node.defaults[default_idx].as_string()
-            annotation_str = getattr(arg, "annotation", None)
-            if annotation_str:
-                annotation_str = annotation_str.as_string()
-            else:
-                annotation_str = None
+            positional_idx = num_posonly + i
+            if positional_idx >= defaults_offset:
+                default_val_str = args_node.defaults[positional_idx - defaults_offset].as_string()
+            annotation_str = self._annotation_at(args_node.annotations, i)
             params.append(
                 Parameter(
                     name=arg.name,
@@ -231,11 +256,7 @@ class AstroidNodeVisitor:
             default_val_str = None
             if args_node.kw_defaults[i] is not None:
                 default_val_str = args_node.kw_defaults[i].as_string()
-            annotation_str = getattr(arg, "annotation", None)
-            if annotation_str:
-                annotation_str = annotation_str.as_string()
-            else:
-                annotation_str = None
+            annotation_str = self._annotation_at(args_node.kwonlyargs_annotations, i)
             params.append(
                 Parameter(
                     name=arg.name,
@@ -270,12 +291,8 @@ class AstroidNodeVisitor:
             return val if val > 0 else (1 if attribute in ("lineno", "fromlineno") else 0)
 
         if isinstance(node, astroid_nodes.Module) and attribute == "tolineno" and val is None:
-            if self.file_path and self.file_path.exists():
-                try:
-                    with open(self.file_path, encoding="utf-8") as f:
-                        return len(f.readlines())
-                except Exception:
-                    return default
+            if self.source_lines_cache:
+                return len(self.source_lines_cache)
             return default
 
         if not hasattr(node, "parent"):
@@ -322,7 +339,7 @@ class AstroidNodeVisitor:
 
         if isinstance(node_source_attr, str):
             entity_lines = node_source_attr.splitlines()
-        elif self.file_path and self.file_path.exists():
+        elif self.source_lines_cache:
             node_start_line_for_read = self._get_line_number(entity_node, "fromlineno", 1)
             node_end_line_for_read = self._get_line_number(
                 entity_node, "tolineno", node_start_line_for_read
@@ -360,6 +377,16 @@ class AstroidNodeVisitor:
         counts["blank_lines_count"] = blank_lines
         return counts
 
+    def _infer_first(self, node: astroid_nodes.NodeNG) -> Any | None:
+        """Devuelve el primer valor inferido que no sea Uninferable, o None.
+
+        ``infer()`` devuelve un generador, no una lista indexable.
+        """
+        for inferred in node.infer():
+            if inferred is not astroid.Uninferable:
+                return inferred
+        return None
+
     def _create_decorator_entity(
         self, actual_decorator_expr_node: astroid_nodes.NodeNG
     ) -> DecoratorEntity:
@@ -387,11 +414,9 @@ class AstroidNodeVisitor:
             name_str = actual_decorator_expr_node.as_string()
 
         try:
-            inferred_list = node_to_infer.infer()
-            if inferred_list and inferred_list[0] is not astroid.Uninferable:
-                inferred_obj = inferred_list[0]
-                if hasattr(inferred_obj, "qname"):
-                    q_name = inferred_obj.qname()
+            inferred_obj = self._infer_first(node_to_infer)
+            if inferred_obj is not None and hasattr(inferred_obj, "qname"):
+                q_name = inferred_obj.qname()
         except astroid.InferenceError:
             logger.debug(
                 f"InferenceError for decorator {name_str} in {self.file_path}, qname will be None."
@@ -460,33 +485,37 @@ class AstroidNodeVisitor:
             for arg in func_node.args.posonlyargs:
                 local_vars_set.add(arg.name)
 
-        for _ in func_node.nodes_of_class((astroid_nodes.Yield, astroid_nodes.YieldFrom)):
+        for _ in func_node.nodes_of_class(
+            (astroid_nodes.Yield, astroid_nodes.YieldFrom), skip_klass=_NESTED_SCOPE_NODES
+        ):
             yield_expressions_count += 1
             is_generator = True
-        for _ in func_node.nodes_of_class(astroid_nodes.Assert):
+        for _ in func_node.nodes_of_class(astroid_nodes.Assert, skip_klass=_NESTED_SCOPE_NODES):
             assert_statements_count += 1
-        for _ in func_node.nodes_of_class(astroid_nodes.Raise):
+        for _ in func_node.nodes_of_class(astroid_nodes.Raise, skip_klass=_NESTED_SCOPE_NODES):
             raise_statements_count += 1
-        for _ in func_node.nodes_of_class(astroid_nodes.With):  # also AsyncWith
+        for _ in func_node.nodes_of_class(
+            astroid_nodes.With, skip_klass=_NESTED_SCOPE_NODES
+        ):  # also AsyncWith
             with_statements_count += 1
-        for _ in func_node.nodes_of_class(astroid_nodes.Return):
+        for _ in func_node.nodes_of_class(astroid_nodes.Return, skip_klass=_NESTED_SCOPE_NODES):
             return_points_count += 1
         for sub_node in func_node.nodes_of_class(
-            astroid_nodes.Try
+            astroid_nodes.Try, skip_klass=_NESTED_SCOPE_NODES
         ):  # TryStar should be included if supported
             try_blocks_count += 1
             if sub_node.finalbody:
                 finally_blocks_count += 1
             exception_handlers_count += len(sub_node.handlers)
         for sub_node in func_node.nodes_of_class(
-            (astroid_nodes.For, astroid_nodes.While)
+            (astroid_nodes.For, astroid_nodes.While), skip_klass=_NESTED_SCOPE_NODES
         ):  # AsyncFor
             if sub_node.orelse:
                 else_blocks_in_loops_count += 1
 
         # Local variables from assignments, comprehensions etc.
         for assign_node in func_node.nodes_of_class(
-            (astroid_nodes.AssignName, astroid_nodes.AssignAttr)
+            (astroid_nodes.AssignName, astroid_nodes.AssignAttr), skip_klass=_NESTED_SCOPE_NODES
         ):  # Assign, AnnAssign targets
             if (
                 isinstance(assign_node, astroid_nodes.AssignName)
@@ -500,11 +529,15 @@ class AstroidNodeVisitor:
         nonlocal_vars_accessed = set()
         nonlocal_vars_modified = set()
 
-        for global_stmt_node in func_node.nodes_of_class(astroid_nodes.Global):
+        for global_stmt_node in func_node.nodes_of_class(
+            astroid_nodes.Global, skip_klass=_NESTED_SCOPE_NODES
+        ):
             for name in global_stmt_node.names:
                 global_vars_accessed.add(name)  # Initially assume accessed
 
-        for nonlocal_stmt_node in func_node.nodes_of_class(astroid_nodes.Nonlocal):
+        for nonlocal_stmt_node in func_node.nodes_of_class(
+            astroid_nodes.Nonlocal, skip_klass=_NESTED_SCOPE_NODES
+        ):
             for name in nonlocal_stmt_node.names:
                 nonlocal_vars_accessed.add(name)  # Initially assume accessed
 
@@ -513,7 +546,9 @@ class AstroidNodeVisitor:
         declared_nonlocals = set(nonlocal_vars_accessed)
 
         # Iterate over all AssignName nodes within the function to find modifications
-        for assign_name_node in func_node.nodes_of_class(astroid_nodes.AssignName):
+        for assign_name_node in func_node.nodes_of_class(
+            astroid_nodes.AssignName, skip_klass=_NESTED_SCOPE_NODES
+        ):
             # Ensure assignment is directly within the current function's scope
             if assign_name_node.scope() == func_node:
                 if assign_name_node.name in declared_globals:
@@ -631,11 +666,11 @@ class AstroidNodeVisitor:
                 elif isinstance(parent_assign, astroid_nodes.Assign):
                     # Try to infer type from assigned value if no AnnAssign
                     try:
-                        inferred_value = parent_assign.value.infer()
-                        if inferred_value and inferred_value[0] is not astroid.Uninferable:
+                        inferred_value = self._infer_first(parent_assign.value)
+                        if inferred_value is not None:
                             # Get a displayable type name
                             # qname might be too long, name might be better
-                            annotation_str = getattr(inferred_value[0], "pytype", lambda: "Any")()
+                            annotation_str = getattr(inferred_value, "pytype", lambda: "Any")()
                         else:  # Fallback if inference fails or value is complex
                             annotation_str = type(parent_assign.value).__name__
                     except astroid.InferenceError:
@@ -662,9 +697,15 @@ class AstroidNodeVisitor:
             or (dec.qualified_name and "dataclasses.dataclass" in dec.qualified_name)
             for dec in decorators_list
         )
-        is_exception = any(
-            base_qname.endswith("Exception") for base_qname in base_class_qnames
-        )  # Simple check
+        if mro_qnames_list:
+            is_exception = any(
+                qname in ("builtins.BaseException", "builtins.Exception")
+                for qname in mro_qnames_list[1:]
+            )
+        else:  # MRO no calculable (p. ej. base no inferible): se usa el nombre de las bases
+            is_exception = any(
+                base.endswith(("Exception", "BaseException")) for base in base_class_qnames
+            )
 
         if (
             "abc.ABC" in base_class_qnames or "ABCMeta" in base_class_qnames
@@ -772,6 +813,12 @@ class AstroidNodeVisitor:
                 annotation_str = "Any"  # Default
 
                 if isinstance(assign_node, astroid_nodes.AssignName):
+                    # El destino de un AnnAssign ya se registra con su anotación en esa rama
+                    if (
+                        isinstance(assign_node.parent, astroid_nodes.AnnAssign)
+                        and assign_node.parent.target is assign_node
+                    ):
+                        continue
                     name_to_assign = assign_node.name
                     # Parent is Assign, its value is for const check
                     if isinstance(assign_node.parent, astroid_nodes.Assign):
@@ -805,7 +852,7 @@ class AstroidNodeVisitor:
                     ),
                 ):
                     if isinstance(
-                        parent, (astroid_nodes.If, astroid_nodes.Try)
+                        parent, (astroid_nodes.If, astroid_nodes.Try, astroid_nodes.TryStar)
                     ):  # TryExcept, TryFinally
                         is_conditional_import = True
                         break
@@ -815,24 +862,20 @@ class AstroidNodeVisitor:
                 is_wildcard = False
 
                 if isinstance(imp_node, astroid_nodes.Import):
-                    current_names = []
+                    # `import os, sys` importa varios módulos: una entidad Import por módulo
                     for name, alias in imp_node.names:
-                        actual_name = alias or name
-                        current_names.append(actual_name)
-                        if alias:
-                            aliases_dict[name] = alias  # original -> alias
-                    imports_list.append(
-                        Import(
-                            module=name,  # First name in list for "module" field
-                            line=self._get_line_number(imp_node, "lineno"),
-                            names=current_names,  # list of effective names (aliases or original)
-                            is_from=False,
-                            level=0,  # astroid_nodes.Import has no level
-                            is_wildcard_import=False,
-                            is_conditional=is_conditional_import,
-                            aliases=aliases_dict,
+                        imports_list.append(
+                            Import(
+                                module=name,
+                                line=self._get_line_number(imp_node, "lineno"),
+                                names=[alias or name],  # effective name (alias or original)
+                                is_from=False,
+                                level=0,  # astroid_nodes.Import has no level
+                                is_wildcard_import=False,
+                                is_conditional=is_conditional_import,
+                                aliases={name: alias} if alias else {},
+                            )
                         )
-                    )
                 elif isinstance(imp_node, astroid_nodes.ImportFrom):
                     current_names = []
                     for name, alias in imp_node.names:
@@ -847,7 +890,7 @@ class AstroidNodeVisitor:
                             aliases_dict[name] = alias  # original -> alias
                     imports_list.append(
                         Import(
-                            module=imp_node.modname,
+                            module=imp_node.modname or "",
                             line=self._get_line_number(imp_node, "lineno"),
                             names=current_names,
                             is_from=True,
@@ -902,14 +945,8 @@ class AstroidNodeVisitor:
 
         # Shebang
         shebang_line: str | None = None
-        if self.file_path and self.file_path.exists():
-            try:
-                with open(self.file_path, encoding="utf-8") as f:
-                    first_line = f.readline()
-                    if first_line.startswith("#!"):
-                        shebang_line = first_line.strip()
-            except Exception as e:
-                logger.debug(f"Could not read shebang from {self.file_path}: {e}")
+        if self.source_lines_cache and self.source_lines_cache[0].startswith("#!"):
+            shebang_line = self.source_lines_cache[0].strip()
 
         # is_package_init
         is_pkg_init = self.file_path.name == "__init__.py" if self.file_path else False
@@ -935,14 +972,8 @@ class AstroidNodeVisitor:
         start_line = self._get_line_number(self.module_node, "fromlineno", 1)
         # For module, tolineno might be more reliable than end_lineno for full file length
         end_line = self._get_line_number(self.module_node, "tolineno", start_line)
-        if (
-            self.file_path and self.file_path.exists() and end_line <= 1
-        ):  # If tolineno is weird for module
-            try:
-                with open(self.file_path, encoding="utf-8") as f_len:
-                    end_line = len(f_len.readlines())
-            except OSError:
-                pass
+        if self.source_lines_cache and end_line <= 1:  # If tolineno is weird for module
+            end_line = len(self.source_lines_cache)
 
         try:
             return Module(
@@ -989,23 +1020,34 @@ class AstroidNodeVisitor:
     def _extract_defined_instance_attributes(self, cls_node: astroid_nodes.ClassDef) -> set[str]:
         """Extrae los atributos definidos vía self.atributo en la clase (en métodos, typically __init__)."""
         attrs = set()
+        # No se desciende en funciones ni clases anidadas: su primer parámetro no es la instancia
+        nested_defs = (
+            astroid_nodes.FunctionDef,
+            astroid_nodes.AsyncFunctionDef,
+            astroid_nodes.ClassDef,
+        )
         for method_node in _iter_scope_statements(cls_node.body):
             if not isinstance(
                 method_node,
                 (astroid_nodes.FunctionDef, astroid_nodes.AsyncFunctionDef),
             ):
                 continue
+            # Los métodos estáticos y de clase no reciben la instancia como primer parámetro
+            if getattr(method_node, "type", None) in ("staticmethod", "classmethod"):
+                continue
 
             first_param_name = None
-            if method_node.args and method_node.args.args:
-                first_param_name = method_node.args.args[0].name
-            elif method_node.args and method_node.args.posonlyargs:
+            if method_node.args and method_node.args.posonlyargs:
                 first_param_name = method_node.args.posonlyargs[0].name
+            elif method_node.args and method_node.args.args:
+                first_param_name = method_node.args.args[0].name
 
             if not first_param_name:
                 continue
 
-            for assign_node in method_node.nodes_of_class(astroid_nodes.Assign):
+            for assign_node in method_node.nodes_of_class(
+                astroid_nodes.Assign, skip_klass=nested_defs
+            ):
                 for target in assign_node.targets:
                     if isinstance(target, astroid_nodes.AssignAttr):
                         if (
@@ -1013,7 +1055,9 @@ class AstroidNodeVisitor:
                             and target.expr.name == first_param_name
                         ):
                             attrs.add(target.attrname)
-            for ann_assign_node in method_node.nodes_of_class(astroid_nodes.AnnAssign):
+            for ann_assign_node in method_node.nodes_of_class(
+                astroid_nodes.AnnAssign, skip_klass=nested_defs
+            ):
                 if isinstance(ann_assign_node.target, astroid_nodes.AssignAttr):
                     if (
                         isinstance(ann_assign_node.target.expr, astroid_nodes.Name)
