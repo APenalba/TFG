@@ -35,10 +35,12 @@ import dataclasses
 import gc
 import multiprocessing
 import pickle
+import sys
 import sysconfig
 import time
 from collections.abc import Iterator
 from concurrent.futures import Future, ProcessPoolExecutor
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict, Unpack, cast
 
@@ -356,8 +358,9 @@ class Analyzer(IAnalyzer):
         python_files = project_manager.python_files
         self._cache_session = _open_cache_session(self, python_files, result)
         try:
-            module_entities = self._analyze_project_files(python_files, project_config, result)
-            self._calculate_project_metrics(result, module_entities)
+            with _project_on_sys_path(result.root_path):
+                module_entities = self._analyze_project_files(python_files, project_config, result)
+                self._calculate_project_metrics(result, module_entities)
         finally:
             self._cache_session = None
 
@@ -694,6 +697,21 @@ def _open_cache_session(
         return None
 
 
+@contextmanager
+def _project_on_sys_path(project_root: Path) -> Iterator[None]:
+    """Añade ``project_root`` a ``sys.path`` temporalmente para la inferencia de Astroid."""
+    root_str = str(project_root.resolve())
+    inserted = root_str not in sys.path
+    if inserted:
+        sys.path.insert(0, root_str)
+    try:
+        yield
+    finally:
+        if inserted:
+            with suppress(ValueError):
+                sys.path.remove(root_str)
+
+
 def _forget_project_modules() -> None:
     """Quita de la caché global de Astroid los módulos de código de usuario.
 
@@ -772,6 +790,9 @@ def _init_worker(setup: _WorkerSetup) -> None:
     """
     global _worker_analyzer
     atexit.register(gc.freeze)
+    root_str = str(setup.project_root.resolve())
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
     config = get_config()
     config.update_from_dict(setup.config)
     configure_logging(log_file=config.get("log_file"))
