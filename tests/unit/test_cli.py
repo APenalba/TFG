@@ -293,6 +293,16 @@ class TestValidateMetricsList:
         assert "cyclomatic_complexity" in result
         assert "cognitive_complexity" in result
 
+    @patch("pypex.cli.get_registry")
+    def test_validate_metrics_follow_registry_order(self, mock_get_registry, mock_registry):
+        """El orden de las métricas es el del registro, no el de un conjunto ni el pedido."""
+        mock_get_registry.return_value = mock_registry
+        registry_order = mock_registry.get_available_metrics()
+
+        assert validate_metrics_list([], []) == registry_order
+        assert validate_metrics_list(registry_order[::-1], []) == registry_order
+        assert validate_metrics_list([], [registry_order[0]]) == registry_order[1:]
+
 
 class TestMainCommand:
     """Tests para el comando principal main."""
