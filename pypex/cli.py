@@ -5,7 +5,7 @@ PyPex es un analizador estático de código Python que calcula métricas de comp
 y genera reportes detallados sobre la calidad y mantenibilidad del código.
 
 Características principales:
-- 17 métricas de complejidad diferentes
+- 18 métricas de complejidad diferentes
 - Múltiples formatos de reporte (HTML, JSON, SARIF, JUnit XML, Markdown y consola)
 - Análisis a nivel de función, clase, módulo y proyecto
 - Configuración flexible con perfiles de umbrales
@@ -331,7 +331,7 @@ def main(verbose: bool, log_file: str | None = None):
 
     \b
     🎯 CARACTERÍSTICAS PRINCIPALES:
-    • 17 métricas de complejidad diferentes (ciclomática, cognitiva, etc.)
+    • 18 métricas de complejidad diferentes (ciclomática, cognitiva, etc.)
     • Análisis multi-nivel: función, clase, módulo y proyecto
     • Múltiples formatos de salida: HTML, JSON, SARIF, JUnit XML, Markdown y consola
     • Configuración flexible con archivos YAML/JSON o pyproject.toml ([tool.pypex])
