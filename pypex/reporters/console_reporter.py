@@ -33,6 +33,48 @@ logger = get_logger(__name__)
 
 QualityReports = tuple[dict | None, dict | None]
 
+# Textos en español para los identificadores internos que se muestran en el reporte
+QUALITY_LEVEL_LABELS = {
+    "excellent": "Excelente",
+    "good": "Bueno",
+    "fair": "Aceptable",
+    "poor": "Deficiente",
+    "critical": "Crítico",
+}
+METRIC_LABELS = {
+    "advanced_coupling": "Acoplamiento avanzado",
+    "cognitive_complexity": "Complejidad cognitiva",
+    "comprehension_complexity": "Complejidad de comprehensions",
+    "cyclomatic_complexity": "Complejidad ciclomática",
+    "design_complexity": "Complejidad de diseño",
+    "essential_complexity": "Complejidad esencial",
+    "exception_handling_complexity": "Complejidad de manejo de excepciones",
+    "fan_in_out": "Fan-in / Fan-out",
+    "generator_complexity": "Complejidad de generadores",
+    "halstead": "Halstead",
+    "lcom4": "Cohesión (LCOM4)",
+    "lines_of_code": "Líneas de código",
+    "logical_complexity": "Complejidad lógica",
+    "nested_comprehension_depth": "Anidamiento de comprehensions",
+    "nesting_depth": "Profundidad de anidamiento",
+    "parameter_count": "Número de parámetros",
+}
+LEVEL_LABELS = {"low": "Baja", "medium": "Media", "high": "Alta"}
+SEVERITY_LABELS = {
+    "critical": "Críticos",
+    "error": "Errores",
+    "warning": "Advertencias",
+    "info": "Informativos",
+}
+
+
+def _metric_label(metric_name: str) -> str:
+    return METRIC_LABELS.get(metric_name, metric_name)
+
+
+def _plural(count: int, singular: str, plural: str) -> str:
+    return f"{count} {singular if count == 1 else plural}"
+
 
 class Colors:
     """Constantes para códigos de color ANSI."""
@@ -218,7 +260,7 @@ class ConsoleReporter:
                 self._generate_normal_report(analysis_results, show_files, reports)
 
         except Exception as e:
-            self.print_error(f"Failed to generate console report: {e}")
+            self.print_error(f"No se pudo generar el reporte de consola: {e}")
             raise
 
     def _generate_quiet_report(
@@ -236,9 +278,9 @@ class ConsoleReporter:
 
         self.print(
             f"{status_icon} {results.project_name}: "
-            f"{stats['successful_files']}/{stats['total_files']} files, "
+            f"{stats['successful_files']}/{stats['total_files']} archivos, "
             f"{stats['total_lines_of_code']} LOC, "
-            f"Quality: {self.colorize(f'{score:.1f}/100', quality_color)}"
+            f"Calidad: {self.colorize(f'{score:.1f}/100', quality_color)}"
         )
 
     def _resolve_quality_report(self, results: ProjectAnalysisResult):
@@ -327,7 +369,7 @@ class ConsoleReporter:
     def _print_header(self, results: ProjectAnalysisResult) -> None:
         """Imprime el encabezado del reporte."""
         separator = "═" * self.width
-        title = f"🔍 PyPex Analysis Report - {results.project_name}"
+        title = f"🔍 Reporte de análisis PyPex - {results.project_name}"
 
         self.print(self.colorize(separator, Colors.CYAN))
         self.print(self.colorize(title.center(self.width), Colors.BRIGHT_CYAN + Colors.BOLD))
@@ -338,7 +380,7 @@ class ConsoleReporter:
         """Imprime estadísticas de resumen."""
         stats = results.get_summary_stats()
 
-        self.print(self.colorize("📊 Summary:", Colors.BOLD))
+        self.print(self.colorize("📊 Resumen:", Colors.BOLD))
 
         # Primera fila de estadísticas
         success_color = (
@@ -350,16 +392,16 @@ class ConsoleReporter:
         )
 
         self.print(
-            f"   Files analyzed: {self.colorize(str(stats['total_files']), Colors.CYAN)} "
-            f"| Success: {self.colorize(str(stats['successful_files']), Colors.GREEN)} "
-            f"| Failed: {self.colorize(str(stats['failed_files']), Colors.RED if stats['failed_files'] > 0 else Colors.GREEN)} "
-            f"| Rate: {self.colorize(f'{stats["success_rate"]:.1f}%', success_color)}"
+            f"   Archivos analizados: {self.colorize(str(stats['total_files']), Colors.CYAN)} "
+            f"| Correctos: {self.colorize(str(stats['successful_files']), Colors.GREEN)} "
+            f"| Fallidos: {self.colorize(str(stats['failed_files']), Colors.RED if stats['failed_files'] > 0 else Colors.GREEN)} "
+            f"| Tasa de éxito: {self.colorize(f'{stats["success_rate"]:.1f}%', success_color)}"
         )
 
         # Segunda fila
         self.print(
             f"   Total LOC: {self.colorize(f'{stats["total_lines_of_code"]:,}', Colors.CYAN)} "
-            f"| Analysis time: {self.colorize(f'{stats["analysis_time_seconds"]:,.2f}s', Colors.YELLOW)}"
+            f"| Tiempo de análisis: {self.colorize(f'{stats["analysis_time_seconds"]:,.2f}s', Colors.YELLOW)}"
         )
 
         self.print()
@@ -384,7 +426,7 @@ class ConsoleReporter:
 
         self.print(
             self.colorize(
-                f"{Icons.QUALITY} Quality Score: {score:.1f}/100 ({quality_level})",
+                f"{Icons.QUALITY} Puntuación de calidad: {score:.1f}/100 ({quality_level})",
                 Colors.BOLD + quality_color,
             )
         )
@@ -394,7 +436,7 @@ class ConsoleReporter:
             if quality_report is not None and advanced_quality_report is not None:
                 critical_score = advanced_quality_report.get("overall_score")
                 if critical_score is not None:
-                    breakdown_lines.append(f"   ├─ Critical score: {critical_score:.1f}/100")
+                    breakdown_lines.append(f"   ├─ Puntuación crítica: {critical_score:.1f}/100")
             if advanced_quality_report is not None:
                 metrics = advanced_quality_report.get("metrics_analysis", {})
                 for metric, values in metrics.items():
@@ -404,7 +446,8 @@ class ConsoleReporter:
                     medium = values.get("medium_complexity_entities", 0)
                     if high or medium:
                         breakdown_lines.append(
-                            f"   ├─ {metric}: {high} high, {medium} medium complexity entities"
+                            f"   ├─ {_metric_label(metric)}: "
+                            f"{high} en nivel alto, {medium} en nivel medio"
                         )
             if quality_report is not None:
                 problematic = quality_report.get("problematic_entities", {})
@@ -413,9 +456,14 @@ class ConsoleReporter:
                         if isinstance(count, dict):
                             count = count.get("count", 0)
                         if isinstance(count, (int, float)) and count > 0:
-                            breakdown_lines.append(f"   ├─ {metric}: {count} problematic entities")
+                            breakdown_lines.append(
+                                f"   ├─ {_metric_label(metric)}: "
+                                + _plural(
+                                    int(count), "entidad problemática", "entidades problemáticas"
+                                )
+                            )
             if breakdown_lines:
-                self.print("   Breakdown:")
+                self.print("   Desglose:")
                 for line in breakdown_lines:
                     self.print(line)
 
@@ -423,7 +471,7 @@ class ConsoleReporter:
 
     def _print_project_overview(self, results: ProjectAnalysisResult) -> None:
         """Imprime una vista general del proyecto (para modo normal)."""
-        self.print(self.colorize(f"{Icons.CHART} Project Overview:", Colors.BOLD))
+        self.print(self.colorize(f"{Icons.CHART} Vista general del proyecto:", Colors.BOLD))
 
         # Estadísticas básicas de distribución
         try:
@@ -436,9 +484,9 @@ class ConsoleReporter:
                 medium = size_distribution.get("medium", 0)
                 large = size_distribution.get("large", 0)
                 self.print(
-                    f"   📏 File sizes: {self.colorize(str(small), Colors.GREEN)} small, "
-                    f"{self.colorize(str(medium), Colors.YELLOW)} medium, "
-                    f"{self.colorize(str(large), Colors.RED)} large"
+                    f"   📏 Tamaño de archivos: {self.colorize(str(small), Colors.GREEN)} pequeños, "
+                    f"{self.colorize(str(medium), Colors.YELLOW)} medianos, "
+                    f"{self.colorize(str(large), Colors.RED)} grandes"
                 )
 
             # Totales del proyecto
@@ -453,10 +501,12 @@ class ConsoleReporter:
             )
 
             self.print(
-                f"   🔄 Total Complexity: CC {self.colorize(f'{cc_total:.0f}', cc_color)}, "
-                f"Cognitive {self.colorize(f'{cog_total:.0f}', cog_color)}"
+                f"   🔄 Complejidad total: CC {self.colorize(f'{cc_total:.0f}', cc_color)}, "
+                f"Cognitiva {self.colorize(f'{cog_total:.0f}', cog_color)}"
             )
-            self.print(f"   📊 Code Volume: {self.colorize(f'{loc_total:,}', Colors.CYAN)} lines")
+            self.print(
+                f"   📊 Volumen de código: {self.colorize(f'{loc_total:,}', Colors.CYAN)} líneas"
+            )
 
         except Exception as e:
             logger.debug(f"Error en project overview: {e}")
@@ -465,7 +515,7 @@ class ConsoleReporter:
 
     def _print_project_statistics(self, results: ProjectAnalysisResult) -> None:
         """Imprime estadísticas detalladas del proyecto (para modo verbose)."""
-        self.print(self.colorize(f"{Icons.STATS} Project Statistics:", Colors.BOLD))
+        self.print(self.colorize(f"{Icons.STATS} Estadísticas del proyecto:", Colors.BOLD))
 
         try:
             project_report = self.processor.create_project_report(results)
@@ -473,34 +523,36 @@ class ConsoleReporter:
             # Distribución de archivos
             size_dist = project_report.get("file_size_distribution", {})
             if size_dist:
-                self.print("   📏 File Size Distribution:")
+                self.print("   📏 Distribución por tamaño de archivo:")
                 self.print(
-                    f"      Small (<100 LOC): {self.colorize(str(size_dist.get('small', 0)), Colors.GREEN)}"
+                    f"      Pequeños (<100 LOC): {self.colorize(str(size_dist.get('small', 0)), Colors.GREEN)}"
                 )
                 self.print(
-                    f"      Medium (100-500 LOC): {self.colorize(str(size_dist.get('medium', 0)), Colors.YELLOW)}"
+                    f"      Medianos (100-500 LOC): {self.colorize(str(size_dist.get('medium', 0)), Colors.YELLOW)}"
                 )
                 self.print(
-                    f"      Large (>500 LOC): {self.colorize(str(size_dist.get('large', 0)), Colors.RED)}"
+                    f"      Grandes (>500 LOC): {self.colorize(str(size_dist.get('large', 0)), Colors.RED)}"
                 )
 
             # Distribución de complejidad
             complexity_dist = project_report.get("complexity_distribution", {})
             if complexity_dist:
-                self.print("   🔄 Complexity Distribution:")
+                self.print("   🔄 Distribución de complejidad:")
                 for level, count in complexity_dist.items():
                     color = {
                         "low": Colors.GREEN,
                         "medium": Colors.YELLOW,
                         "high": Colors.RED,
                     }.get(level, Colors.GRAY)
-                    self.print(f"      {level.title()}: {self.colorize(str(count), color)}")
+                    self.print(
+                        f"      {LEVEL_LABELS.get(level, level)}: {self.colorize(str(count), color)}"
+                    )
 
             # Totales del proyecto
-            self.print("   📊 Key Metrics:")
+            self.print("   📊 Métricas clave:")
             for metric_name, value in project_report.get("totals", {}).items():
                 self.print(
-                    f"      {metric_name.replace('_', ' ').title()}: "
+                    f"      {_metric_label(metric_name)}: "
                     f"{self.colorize(f'{value:,}', Colors.CYAN)}"
                 )
 
@@ -550,16 +602,16 @@ class ConsoleReporter:
         if not results.project_metrics:
             return
 
-        self.print(self.colorize("📈 Metrics Overview:", Colors.BOLD))
+        self.print(self.colorize("📈 Resumen de métricas:", Colors.BOLD))
 
         # Métricas principales para mostrar
         key_metrics = {
-            "cyclomatic_complexity": (Icons.COMPLEXITY, "Complexity"),
-            "cognitive_complexity": (Icons.COMPLEXITY, "Cognitive"),
-            "lines_of_code": (Icons.SIZE, "Lines of Code"),
-            "parameter_count": (Icons.SIZE, "Parameters"),
-            "fan_in_out": (Icons.COUPLING, "Coupling"),
-            "lcom4": (Icons.COHESION, "Cohesion"),
+            "cyclomatic_complexity": (Icons.COMPLEXITY, "Complejidad ciclomática"),
+            "cognitive_complexity": (Icons.COMPLEXITY, "Complejidad cognitiva"),
+            "lines_of_code": (Icons.SIZE, "Líneas de código"),
+            "parameter_count": (Icons.SIZE, "Parámetros"),
+            "fan_in_out": (Icons.COUPLING, "Acoplamiento"),
+            "lcom4": (Icons.COHESION, "Cohesión"),
         }
 
         for metric_name, (icon, display_name) in key_metrics.items():
@@ -571,7 +623,7 @@ class ConsoleReporter:
                     display_value = f"{scalar:.1f}"
                     status = self._get_metric_status(metric_name, scalar)
                 elif isinstance(value, dict):
-                    display_value = "Complex"
+                    display_value = "Compuesto"
                     status = "unknown"
                 else:
                     display_value = str(value)
@@ -598,7 +650,7 @@ class ConsoleReporter:
 
             self.print(
                 self.colorize(
-                    f"{Icons.HOT_SPOT} Hot Spots (Top {len(hot_spots)}):",
+                    f"{Icons.HOT_SPOT} Puntos críticos (Top {len(hot_spots)}):",
                     Colors.BOLD,
                 )
             )
@@ -611,7 +663,7 @@ class ConsoleReporter:
                     )
                     for metric_name, value in spot["metrics"].items()
                 )
-                file_display = Path(spot["file_path"]).name if spot["file_path"] else "unknown"
+                file_display = Path(spot["file_path"]).name if spot["file_path"] else "desconocido"
                 line_info = f":{spot['line_start']}" if spot.get("line_start") else ""
                 location_info = f"📍 {file_display}{line_info}"
 
@@ -641,7 +693,7 @@ class ConsoleReporter:
         if not results.files:
             return
 
-        self.print(self.colorize("📁 Files Summary:", Colors.BOLD))
+        self.print(self.colorize("📁 Resumen de archivos:", Colors.BOLD))
         root = results.root_path
 
         # Categorizar archivos por estado
@@ -661,7 +713,7 @@ class ConsoleReporter:
 
         # Mostrar archivos problemáticos primero
         if files_with_issues:
-            self.print(f"   ⚠️ Files with issues ({len(files_with_issues)}):")
+            self.print(f"   ⚠️ Archivos con problemas ({len(files_with_issues)}):")
             for file_result, issues in files_with_issues[:3]:  # Mostrar solo los primeros 3
                 issue_text = ", ".join(issues)
                 self.print(
@@ -669,28 +721,33 @@ class ConsoleReporter:
                 )
 
             if len(files_with_issues) > 3:
-                self.print(f"     ... and {len(files_with_issues) - 3} more with issues")
+                self.print(f"     ... y {len(files_with_issues) - 3} más con problemas")
 
         # Mostrar algunos archivos buenos
         if good_files:
-            self.print(f"   ✅ Good files ({len(good_files)}):")
+            self.print(f"   ✅ Archivos sin problemas ({len(good_files)}):")
             for file_result in good_files[:3]:  # Mostrar solo los primeros 3
                 entities_count = len(file_result.entities)
                 complexity_info = self._get_file_complexity_summary(file_result)
 
                 self.print(
                     f"     • {self._display_path(file_result, root)} "
-                    f"({file_result.line_count} LOC, {entities_count} entities{complexity_info})"
+                    f"({file_result.line_count} LOC, "
+                    f"{_plural(entities_count, 'entidad', 'entidades')}{complexity_info})"
                 )
 
             if len(good_files) > 3:
-                self.print(f"     ... and {len(good_files) - 3} more good files")
+                self.print(f"     ... y {len(good_files) - 3} más sin problemas")
 
         # Mostrar archivos fallidos
         if failed_files:
-            self.print(f"   ❌ Failed files ({len(failed_files)}):")
+            self.print(f"   ❌ Archivos fallidos ({len(failed_files)}):")
             for file_result in failed_files:
-                error_info = f" ({len(file_result.errors)} errors)" if file_result.errors else ""
+                error_info = (
+                    f" ({_plural(len(file_result.errors), 'error', 'errores')})"
+                    if file_result.errors
+                    else ""
+                )
                 self.print(
                     f"     • {self.colorize(self._display_path(file_result, root) + error_info, Colors.RED)}"
                 )
@@ -707,7 +764,7 @@ class ConsoleReporter:
         if not results.files:
             return
 
-        self.print(self.colorize("📄 Detailed File Analysis:", Colors.BOLD))
+        self.print(self.colorize("📄 Análisis detallado de archivos:", Colors.BOLD))
 
         for file_path, file_result in results.files.items():
             # Determinar estado del archivo
@@ -726,25 +783,27 @@ class ConsoleReporter:
             file_name = Path(file_path).name
 
             self.print(f"   {status_icon} {self.colorize(file_name, status_color)}")
-            self.print(f"      Path: {self.colorize(str(file_result.file_path), Colors.GRAY)}")
+            self.print(f"      Ruta: {self.colorize(str(file_result.file_path), Colors.GRAY)}")
             self.print(
-                f"      Size: {file_result.file_size:,} bytes | Lines: {file_result.line_count}"
+                f"      Tamaño: {file_result.file_size:,} bytes | Líneas: {file_result.line_count}"
             )
 
             if file_result.was_successful:
                 # Mostrar problemas específicos si los hay
                 issues = self._analyze_file_issues(file_result)
                 if issues:
-                    self.print(f"      Issues: {self.colorize(', '.join(issues), Colors.YELLOW)}")
+                    self.print(
+                        f"      Problemas: {self.colorize(', '.join(issues), Colors.YELLOW)}"
+                    )
 
                 # Mostrar métricas principales del archivo
                 if file_result.module_metrics:
                     complexity_summary = self._get_file_metrics_summary(file_result)
                     if complexity_summary:
-                        self.print(f"      Metrics: {complexity_summary}")
+                        self.print(f"      Métricas: {complexity_summary}")
 
                 if file_result.entities and show_entities:
-                    self.print(f"      Entities ({len(file_result.entities)}):")
+                    self.print(f"      Entidades ({len(file_result.entities)}):")
                     for entity in file_result.entities[:3]:  # Mostrar solo las primeras 3
                         entity_icon = (
                             Icons.CLASS if entity.entity_type == "class" else Icons.FUNCTION
@@ -762,15 +821,15 @@ class ConsoleReporter:
                         self.print(f"        {entity_icon} {entity.name}{colored_complexity}")
 
                     if len(file_result.entities) > 3:
-                        self.print(f"        ... and {len(file_result.entities) - 3} more")
+                        self.print(f"        ... y {len(file_result.entities) - 3} más")
             else:
                 if file_result.errors:
-                    self.print("      Errors:")
+                    self.print("      Errores:")
                     for error in file_result.errors:
                         self.print(f"        {Icons.ERROR} {error.message}")
 
             if debug:
-                self.print(f"      Analysis time: {file_result.analysis_time_ms:.1f}ms")
+                self.print(f"      Tiempo de análisis: {file_result.analysis_time_ms:.1f}ms")
 
             self.print()
 
@@ -780,7 +839,9 @@ class ConsoleReporter:
         if not all_errors:
             return
 
-        self.print(self.colorize(f"⚠️ Error Analysis ({len(all_errors)} total):", Colors.BOLD))
+        self.print(
+            self.colorize(f"⚠️ Análisis de errores ({len(all_errors)} en total):", Colors.BOLD)
+        )
 
         # Agrupar por severidad
         by_severity: dict[str, list[AnalysisError]] = {}
@@ -803,17 +864,16 @@ class ConsoleReporter:
                 "warning": Icons.WARNING,
             }.get(severity, Icons.INFO)
 
-            self.print(
-                f"   {icon} {self.colorize(f'{severity.title()}: {len(errors)}', severity_color)}"
-            )
+            label = SEVERITY_LABELS.get(severity, severity)
+            self.print(f"   {icon} {self.colorize(f'{label}: {len(errors)}', severity_color)}")
 
             if detailed:
                 for error in errors[:3]:  # Mostrar solo los primeros 3
-                    file_info = f" in {Path(error.file_path).name}" if error.file_path else ""
+                    file_info = f" en {Path(error.file_path).name}" if error.file_path else ""
                     self.print(f"      • {error.message}{file_info}")
 
                 if len(errors) > 3:
-                    self.print(f"      ... and {len(errors) - 3} more")
+                    self.print(f"      ... y {len(errors) - 3} más")
 
         self.print()
 
@@ -829,7 +889,7 @@ class ConsoleReporter:
         if not unique_recommendations:
             self.print(
                 self.colorize(
-                    f"{Icons.SUCCESS} Excellent! No recommendations needed.",
+                    f"{Icons.SUCCESS} ¡Excelente! No hay recomendaciones.",
                     Colors.GREEN + Colors.BOLD,
                 )
             )
@@ -837,14 +897,14 @@ class ConsoleReporter:
             return
 
         # Mostrar solo las top 3 en modo normal
-        self.print(self.colorize("💡 Top Recommendations:", Colors.BOLD))
+        self.print(self.colorize("💡 Principales recomendaciones:", Colors.BOLD))
 
         for i, rec in enumerate(unique_recommendations[:3], 1):
             self.print(f"   {i}. {rec}")
 
         if len(unique_recommendations) > 3:
             self.print(
-                f"   ... and {len(unique_recommendations) - 3} more (use --verbosity verbose for details)"
+                f"   ... y {len(unique_recommendations) - 3} más (use --verbosity verbose para ver el detalle)"
             )
 
         self.print()
@@ -861,20 +921,20 @@ class ConsoleReporter:
         if not unique_recommendations:
             self.print(
                 self.colorize(
-                    f"{Icons.SUCCESS} Excellent! No recommendations.",
+                    f"{Icons.SUCCESS} ¡Excelente! No hay recomendaciones.",
                     Colors.GREEN + Colors.BOLD,
                 )
             )
             self.print()
             return
 
-        self.print(self.colorize("💡 Recommendations:", Colors.BOLD))
+        self.print(self.colorize("💡 Recomendaciones:", Colors.BOLD))
 
         for i, rec in enumerate(unique_recommendations[:5], 1):  # Mostrar solo las primeras 5
             self.print(f"   {i}. {rec}")
 
         if len(unique_recommendations) > 5:
-            self.print(f"   ... and {len(unique_recommendations) - 5} more")
+            self.print(f"   ... y {len(unique_recommendations) - 5} más")
 
         self.print()
 
@@ -885,7 +945,7 @@ class ConsoleReporter:
         try:
             performance_report = self.processor.create_performance_report(results)
 
-            self.print(self.colorize(f"{Icons.ROCKET} Performance:", Colors.BOLD))
+            self.print(self.colorize(f"{Icons.ROCKET} Rendimiento:", Colors.BOLD))
 
             perf = performance_report.get("analysis_performance", {})
             file_stats = performance_report.get("file_statistics", {})
@@ -899,24 +959,26 @@ class ConsoleReporter:
             )
 
             self.print(
-                f"   {Icons.CLOCK} Analysis time: {self.colorize(f'{analysis_time:.2f}s', Colors.CYAN)}"
+                f"   {Icons.CLOCK} Tiempo de análisis: {self.colorize(f'{analysis_time:.2f}s', Colors.CYAN)}"
             )
             self.print(
-                f"   {Icons.TREND_UP} Speed: {self.colorize(f'{files_per_second:.1f} files/sec', Colors.CYAN)}"
+                f"   {Icons.TREND_UP} Velocidad: {self.colorize(f'{files_per_second:.1f} archivos/s', Colors.CYAN)}"
             )
 
             if detailed:
                 self.print(
-                    f"   ⚡ Avg. file time: {self.colorize(f'{avg_file_time:.1f}ms', Colors.CYAN)}"
+                    f"   ⚡ Tiempo medio por archivo: {self.colorize(f'{avg_file_time:.1f}ms', Colors.CYAN)}"
                 )
                 total_lines = perf.get("total_lines_processed", results.total_lines_of_code)
                 throughput = total_lines / analysis_time if analysis_time > 0 else 0.0
                 self.print(
-                    f"   📈 Throughput: {self.colorize(f'{throughput:.1f} LOC/sec', Colors.CYAN)}"
+                    f"   📈 Procesamiento: {self.colorize(f'{throughput:.1f} LOC/s', Colors.CYAN)}"
                 )
-                self.print(f"   📄 Largest file: {file_stats.get('largest_file_lines', 0)} lines")
                 self.print(
-                    f"   📏 Avg. file size: {file_stats.get('average_file_size_lines', 0):.1f} lines"
+                    f"   📄 Archivo más grande: {file_stats.get('largest_file_lines', 0)} líneas"
+                )
+                self.print(
+                    f"   📏 Tamaño medio de archivo: {file_stats.get('average_file_size_lines', 0):.1f} líneas"
                 )
 
             self.print()
@@ -933,7 +995,7 @@ class ConsoleReporter:
 
     def _print_project_metrics_detailed(self, project_metrics: MetricsResult) -> None:
         """Imprime métricas de proyecto detalladas."""
-        self.print(self.colorize("🔬 Project Metrics (Detailed):", Colors.BOLD))
+        self.print(self.colorize("🔬 Métricas del proyecto (detalle):", Colors.BOLD))
 
         for metric_name, value in project_metrics.metrics.items():
             if isinstance(value, dict):
@@ -949,10 +1011,10 @@ class ConsoleReporter:
 
     def _print_configuration_info(self, results: ProjectAnalysisResult) -> None:
         """Imprime información de configuración (solo en modo debug)."""
-        self.print(self.colorize("⚙️ Configuration:", Colors.BOLD))
-        self.print(f"   Project root: {self.colorize(str(results.root_path), Colors.GRAY)}")
+        self.print(self.colorize("⚙️ Configuración:", Colors.BOLD))
+        self.print(f"   Raíz del proyecto: {self.colorize(str(results.root_path), Colors.GRAY)}")
         self.print(
-            f"   Analysis timestamp: {self.colorize(results.analysis_timestamp, Colors.GRAY)}"
+            f"   Fecha del análisis: {self.colorize(results.analysis_timestamp, Colors.GRAY)}"
         )
 
         # Información de thresholds si está disponible
@@ -960,8 +1022,8 @@ class ConsoleReporter:
             from pypex.metrics.thresholds import get_threshold_config
 
             threshold_config = get_threshold_config()
-            profile = getattr(threshold_config, "_active_profile", "unknown")
-            self.print(f"   Threshold profile: {self.colorize(profile, Colors.GRAY)}")
+            profile = getattr(threshold_config, "_active_profile", "desconocido")
+            self.print(f"   Perfil de umbrales: {self.colorize(profile, Colors.GRAY)}")
         except Exception:
             pass
 
@@ -971,7 +1033,7 @@ class ConsoleReporter:
         """Imprime el pie del reporte."""
         separator = "═" * self.width
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        footer_text = f"Generated by PyPex © {datetime.now().year} | {timestamp}"
+        footer_text = f"Generado por PyPex © {datetime.now().year} | {timestamp}"
 
         self.print(self.colorize(separator, Colors.CYAN))
         self.print(self.colorize(footer_text.center(self.width), Colors.GRAY))
@@ -994,7 +1056,7 @@ class ConsoleReporter:
                     "lines_of_code", file_result.module_metrics.metrics.get("lines_of_code")
                 )
                 if loc is not None and loc > 500:
-                    issues.append("large file")
+                    issues.append("archivo grande")
 
                 # Complejidad ciclomática total
                 cc_thresholds = threshold_config.get_thresholds("cyclomatic_complexity")
@@ -1002,7 +1064,7 @@ class ConsoleReporter:
                 lcom_thresholds = threshold_config.get_thresholds("lcom4")
                 cc = file_result.module_metrics.get_metric_value("cyclomatic_complexity")
                 if cc is not None and cc > cc_thresholds["high"]:
-                    issues.append("high complexity")
+                    issues.append("alta complejidad")
 
                 # Acoplamiento
                 fan_out = self._extract_scalar_from_metric(
@@ -1017,12 +1079,12 @@ class ConsoleReporter:
                     ),
                 )
                 if fan_out is not None and fan_out > coupling_thresholds["high"]:
-                    issues.append("high coupling")
+                    issues.append("alto acoplamiento")
 
                 # LCOM4 para cohesión
                 lcom4 = file_result.module_metrics.get_metric_value("lcom4")
                 if lcom4 is not None and lcom4 > lcom_thresholds["high"]:
-                    issues.append("low cohesion")
+                    issues.append("baja cohesión")
 
             # Verificar entidades problemáticas
             high_complexity_entities = 0
@@ -1032,12 +1094,9 @@ class ConsoleReporter:
                 if entity_cc is not None and entity_cc > entity_cc_threshold:
                     high_complexity_entities += 1
 
-            if high_complexity_entities > 3:
-                issues.append(f"{high_complexity_entities} complex functions")
-            elif high_complexity_entities > 0:
+            if high_complexity_entities > 0:
                 issues.append(
-                    f"{high_complexity_entities} complex function"
-                    + ("s" if high_complexity_entities > 1 else "")
+                    _plural(high_complexity_entities, "función compleja", "funciones complejas")
                 )
 
         except Exception as e:
@@ -1079,7 +1138,9 @@ class ConsoleReporter:
             )
             if fan_out is not None:
                 coupling_color = self._get_complexity_color(fan_out, metric_name="fan_in_out")
-                summary_parts.append(f"Coupling: {self.colorize(f'{fan_out:.0f}', coupling_color)}")
+                summary_parts.append(
+                    f"Acoplamiento: {self.colorize(f'{fan_out:.0f}', coupling_color)}"
+                )
 
         except Exception as e:
             logger.debug(f"Error obteniendo resumen de métricas: {e}")
@@ -1147,7 +1208,7 @@ class ConsoleReporter:
 
     def _get_quality_level(self, score: float) -> str:
         """Convierte un score numérico a nivel de calidad."""
-        return get_quality_level(score).capitalize()
+        return QUALITY_LEVEL_LABELS[get_quality_level(score)]
 
     def _get_quality_color(self, score: float) -> str:
         """Obtiene el color apropiado para un score de calidad."""
@@ -1182,7 +1243,7 @@ class ConsoleReporter:
         if complexities:
             avg_complexity = sum(complexities) / len(complexities)
             max_complexity = max(complexities)
-            return f", avg CC: {avg_complexity:.1f}, max CC: {max_complexity:.0f}"
+            return f", CC media: {avg_complexity:.1f}, CC máx.: {max_complexity:.0f}"
 
         return ""
 
@@ -1216,8 +1277,8 @@ class ConsoleReporter:
         score = self._get_overall_quality_score(results)
 
         return (
-            f"{results.project_name}: {stats['successful_files']}/{stats['total_files']} files, "
-            f"{stats['total_lines_of_code']} LOC, Quality: {score:.1f}/100"
+            f"{results.project_name}: {stats['successful_files']}/{stats['total_files']} archivos, "
+            f"{stats['total_lines_of_code']} LOC, Calidad: {score:.1f}/100"
         )
 
     def print_separator(self, char: str = "─", color: str = Colors.GRAY) -> None:

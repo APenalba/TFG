@@ -136,15 +136,15 @@ def test_console_verbosity_levels_use_real_analysis(project: Path) -> None:
     for level in ("quiet", "normal", "verbose", "debug"):
         result = invoke(str(project), "--verbosity", level)
         assert result.exit_code == 0, result.output
-        assert "Quality" in result.output or "Quality:" in result.output
+        assert "Calidad" in result.output or "calidad" in result.output
         assert "LOC" in result.output
         assert re.search(r"[\d.]+/100", click.unstyle(result.output))
 
     normal = invoke(str(project), "--verbosity", "normal")
-    assert "Files analyzed: 7" in click.unstyle(normal.output)
+    assert "Archivos analizados: 7" in click.unstyle(normal.output)
     assert "archivos Python" not in normal.output  # logs INFO no se intercalan
-    assert "Hot" in normal.output or "hot" in normal.output
-    assert "Speed:" in normal.output and "files/sec" in normal.output
+    assert "Puntos críticos" in normal.output
+    assert "Velocidad:" in normal.output and "archivos/s" in normal.output
 
 
 def test_console_output_creates_parent_directories(project: Path, tmp_path: Path) -> None:
@@ -153,8 +153,8 @@ def test_console_output_creates_parent_directories(project: Path, tmp_path: Path
     assert result.exit_code == 0, result.output
     assert report.is_file()
     contents = report.read_text(encoding="utf-8")
-    assert "LOC" in contents and "Quality" in contents
-    assert "Speed:" in contents
+    assert "LOC" in contents and "calidad" in contents
+    assert "Velocidad:" in contents
 
 
 def test_json_report_schema_and_calculated_metrics(project: Path, tmp_path: Path) -> None:
@@ -348,11 +348,11 @@ def test_console_profiles_and_strict_quiet_uses_advanced_score(project: Path) ->
     for profile in ("strict", "normal", "permissive"):
         result = invoke(str(project), "--thresholds-profile", profile, "--verbosity", "normal")
         assert result.exit_code == 0, result.output
-        assert "Quality" in result.output
+        assert "calidad" in result.output
     strict_quiet = invoke(str(project), "--thresholds-profile", "strict", "--verbosity", "quiet")
     assert strict_quiet.exit_code == 0, strict_quiet.output
-    assert "Quality" in strict_quiet.output
-    score = re.search(r"Quality: ([\d.]+)/100", click.unstyle(strict_quiet.output))
+    assert "Calidad" in strict_quiet.output
+    score = re.search(r"Calidad: ([\d.]+)/100", click.unstyle(strict_quiet.output))
     assert score is not None and float(score.group(1)) > 0
 
 
@@ -419,7 +419,7 @@ def test_real_python_module_subprocess_runs_cli(project: Path) -> None:
         text=True,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert "Quality" in completed.stdout
+    assert "Calidad" in completed.stdout
     assert "LOC" in completed.stdout
 
 
@@ -473,7 +473,7 @@ class TestConsoleColorDetection:
 
     def test_non_tty_output_has_no_ansi_codes(self, project):
         out = self._run(project, {"NO_COLOR": "", "FORCE_COLOR": ""})
-        assert "Quality Score" in out
+        assert "Puntuación de calidad" in out
         assert not self.SGR.search(out)
 
     def test_force_color_enables_ansi_codes(self, project):

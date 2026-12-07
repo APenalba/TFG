@@ -27,6 +27,7 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Reporte de consola**: todos los textos están en español, como el resto de PyPex.
 - **Experiencia de usuario de los reporters**: mejoras de UX en el reporte HTML, incluida la
   barra lateral en móvil, y uso seguro del almacenamiento del navegador.
 - **Iconos SVG**: `SVGIconManager` carga los iconos desde el paquete `pypex.assets` con
