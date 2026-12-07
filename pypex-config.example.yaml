@@ -7,7 +7,7 @@
 #   pypex analyze --config pypex-config.example.yaml ./src
 #
 # Precedencia: opción explícita de la CLI > este archivo > valor por defecto.
-# Documentación: https://github.com/APenalba/TFG
+# Documentación: https://github.com/APenalba/pypex
 
 # ──────────────────────────────────────────────────────────────────────────────
 # General

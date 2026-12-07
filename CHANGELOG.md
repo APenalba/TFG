@@ -7,6 +7,11 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido
+
+- **Documentación bilingüe**: `README.md` en inglés y `README.es.md` en español con selector de idioma y vista previa del reporte HTML.
+- **Clasificador de alertas por entidad**: `ResultsProcessor` expone la clasificación de alertas por entidad para reutilizarla en los reportes.
+
 ### Cambiado
 
 - **Reporte HTML**: nuevo diseño con vistas de *Análisis* y *Metodología*, tema claro por defecto y
@@ -14,6 +19,7 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
   lateral en móvil. Las alertas por entidad usan la misma clasificación que la puntuación. Se
   eliminan los iconos SVG de `pypex/assets` y los atajos de teclado anteriores; queda `/` para
   buscar archivos.
+- **Repositorio**: renombrado de `APenalba/TFG` a `APenalba/pypex` con URLs y metadatos actualizados.
 
 ## [1.1.0] - 2026-12-07
 
@@ -85,6 +91,6 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 - Configuración mediante fichero YAML o JSON.
 - Suite de tests unitarios, de integración y de referencia (golden).
 
-[Unreleased]: https://github.com/APenalba/TFG/compare/v1.1.0...HEAD
-[1.1.0]: https://github.com/APenalba/TFG/compare/9dd7a48...v1.1.0
-[1.0.0]: https://github.com/APenalba/TFG/tree/9dd7a48
+[Unreleased]: https://github.com/APenalba/pypex/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/APenalba/pypex/compare/9dd7a48...v1.1.0
+[1.0.0]: https://github.com/APenalba/pypex/tree/9dd7a48

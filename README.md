@@ -1,83 +1,89 @@
-# PyPex: analizador de métricas de complejidad y calidad para Python
+# PyPex: Static Complexity & Code Quality Analyzer for Python
 
 <div align="center">
 
+**English** | [Español](README.es.md)
+
 [![Python Version](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://python.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Status](https://img.shields.io/badge/status-stable-green.svg)](https://github.com/APenalba/TFG)
-[![CI](https://github.com/APenalba/TFG/actions/workflows/ci.yml/badge.svg)](https://github.com/APenalba/TFG/actions/workflows/ci.yml)
+[![Status](https://img.shields.io/badge/status-stable-green.svg)](https://github.com/APenalba/pypex)
+[![CI](https://github.com/APenalba/pypex/actions/workflows/ci.yml/badge.svg)](https://github.com/APenalba/pypex/actions/workflows/ci.yml)
 
-[Reporte de PyPex sobre su propio código](https://apenalba.github.io/TFG)
+[Live interactive report of PyPex analyzing its own codebase](https://apenalba.github.io/pypex)
+
+<a href="https://apenalba.github.io/pypex">
+  <img src="docs/assets/html-report-preview.png" alt="PyPex HTML report preview" width="900" />
+</a>
 
 </div>
 
 ---
 
-## Índice
+## Table of Contents
 
-- [Qué es PyPex](#qué-es-pypex)
-- [Características](#características)
-- [Instalación](#instalación)
-- [Uso rápido](#uso-rápido)
-- [Métricas disponibles](#métricas-disponibles)
-- [Metodología de las métricas](#metodología-de-las-métricas)
-- [Comandos CLI](#comandos-cli)
-- [Configuración](#configuración)
-- [Formatos de salida](#formatos-de-salida)
-- [Perfiles de umbrales](#perfiles-de-umbrales)
-- [Arquitectura](#arquitectura)
+- [What is PyPex](#what-is-pypex)
+- [Features](#features)
+- [Installation](#installation)
+- [Quick Start](#quick-start)
+- [Available Metrics](#available-metrics)
+- [Metrics Methodology](#metrics-methodology)
+- [CLI Commands](#cli-commands)
+- [Configuration](#configuration)
+- [Output Formats](#output-formats)
+- [Threshold Profiles](#threshold-profiles)
+- [Architecture](#architecture)
 - [Testing](#testing)
-- [Contribuir](#contribuir)
-- [Contacto](#contacto)
-- [Licencia](#licencia)
+- [Contributing](#contributing)
+- [Contact](#contact)
+- [License](#license)
 
 ---
 
-## Qué es PyPex
+## What is PyPex
 
-PyPex es un analizador estático de código Python que calcula 16 métricas de complejidad, tamaño, acoplamiento,
-cohesión y diseño sobre el AST de [astroid](https://github.com/pylint-dev/astroid), y las presenta en consola,
-JSON o un informe HTML autocontenido. Nació como Trabajo de Fin de Grado (TFG) y se usa como herramienta de
-línea de comandos o como librería.
+PyPex is a static code analyzer for Python that computes 16 complexity, size, coupling, cohesion, and design
+metrics over the [astroid](https://github.com/pylint-dev/astroid) AST, and presents them in the console, as
+JSON, or as a self-contained HTML report. Originally created as a Bachelor's Thesis (TFG) at the University of
+Barcelona, it can be used both as a command-line tool and as a Python library.
 
-Casos de uso:
+Use cases:
 
-- Localizar funciones, clases y módulos candidatos a refactorización.
-- Comparar la complejidad de un proyecto frente a umbrales configurables.
-- Generar datos estructurados (JSON) para integrarlos en CI u otras herramientas.
-
----
-
-## Características
-
-- **16 métricas** agrupadas en complejidad estructural, específicas de Python, tamaño, acoplamiento y cohesión, y diseño. Cada una documenta qué cuenta y en qué difiere de otras herramientas (ver [Metodología](#metodología-de-las-métricas)).
-- **Cuatro niveles de análisis**: función/método, clase, módulo y proyecto. No todas las métricas se calculan en todos los niveles; la tabla de [métricas](#métricas-disponibles) lo indica.
-- **Tres formatos de salida**: consola (con colores ANSI y cuatro niveles de verbosidad), JSON e informe HTML autocontenido.
-- **Umbrales configurables** por métrica (`low`/`medium`/`high`) y tres perfiles (`strict`, `normal`, `permissive`).
-- **Configuración por archivo** YAML o JSON y por opciones de línea de comandos (estas últimas tienen precedencia).
-- **Filtros**: patrones glob de exclusión, selección y exclusión de métricas, y límite de tamaño de archivo.
-- **API de Python** para integrarlo como librería (ver [`examples/`](examples/README.md)).
+- Pinpoint functions, classes, and modules that are good candidates for refactoring.
+- Check project complexity against configurable thresholds.
+- Export structured JSON data for CI pipelines or external tooling.
 
 ---
 
-## Instalación
+## Features
 
-Requiere **Python 3.12 o superior** y [uv](https://docs.astral.sh/uv/).
+- **16 metrics** grouped into structural complexity, Python-specific constructs, size, coupling & cohesion, and design. Each metric documents exactly what it counts and how it differs from other tools (see [Metrics Methodology](#metrics-methodology)).
+- **Four analysis levels**: function/method, class, module, and project. Not every metric applies at every level; the [Available Metrics](#available-metrics) tables specify each one.
+- **Three output formats**: console (ANSI colors and four verbosity levels), JSON, and a self-contained HTML report.
+- **Configurable thresholds** per metric (`low`/`medium`/`high`) and three built-in profiles (`strict`, `normal`, `permissive`).
+- **Flexible configuration** via YAML or JSON files and CLI flags (CLI flags take precedence).
+- **Filtering**: glob ignore patterns, metric include/exclude lists, and maximum file size limits.
+- **Python API** for library integration (see [`examples/`](examples/README.md)).
+
+---
+
+## Installation
+
+Requires **Python 3.12 or higher** and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone https://github.com/APenalba/TFG.git
-cd TFG
+git clone https://github.com/APenalba/pypex.git
+cd pypex
 
-# Crea el entorno e instala las dependencias (incluido el grupo de desarrollo)
+# Create the virtual environment and install dependencies (including dev tools)
 uv sync
 
-# Verifica la instalación
+# Verify installation
 uv run pypex --help
 ```
 
-También se puede invocar como módulo: `uv run python -m pypex --help`.
+You can also run it as a module: `uv run python -m pypex --help`.
 
-Para desarrollo, instala además los hooks de pre-commit:
+For development, install the pre-commit hooks as well:
 
 ```bash
 uv run pre-commit install
@@ -85,370 +91,363 @@ uv run pre-commit install
 
 ---
 
-## Uso rápido
+## Quick Start
 
-Los ejemplos usan `pypex` directamente. Con `uv`, antepón `uv run` o activa el entorno virtual del proyecto.
+The examples invoke `pypex` directly. With `uv`, prefix with `uv run` or activate the project's virtual environment.
 
 ```bash
-# Analizar un directorio (salida de consola) o un archivo
+# Analyze a directory (console output) or a single file
 pypex analyze ./src
-pypex analyze mi_script.py
+pypex analyze my_script.py
 
-# Más o menos detalle en consola: quiet, normal, verbose, debug
+# Adjust console verbosity: quiet, normal, verbose, debug
 pypex analyze --verbosity verbose ./src
 
-# Informe HTML y datos JSON
-pypex analyze --format html --output reporte.html ./src
-pypex analyze --format json --output datos.json ./src
+# Self-contained HTML report and JSON output
+pypex analyze --format html --output report.html ./src
+pypex analyze --format json --output metrics.json ./src
 
-# Solo algunas métricas
+# Run a subset of metrics
 pypex analyze -m cyclomatic_complexity -m cognitive_complexity ./src
 
-# Configuración desde archivo, perfil estricto y exclusiones
+# Config file, strict profile, and ignore patterns
 pypex analyze --config pypex-config.example.yaml ./src
 pypex analyze --thresholds-profile strict ./src
 pypex analyze --ignore "**/tests/**" --ignore "**/migrations/**" ./src
 
-# Mostrar las métricas y sus umbrales vigentes
+# Display all metrics and their active thresholds
 pypex thresholds
 ```
 
-Salida de `pypex analyze --verbosity quiet pypex` sobre este repositorio:
+Output of `pypex analyze --verbosity quiet pypex` on this repository:
 
 ```text
-✅ pypex: 59/59 archivos, 19812 LOC, Calidad: 84.9/100
+✅ pypex: 61/61 archivos, 19549 LOC, Calidad: 86.5/100
 ```
 
 ---
 
-## Métricas disponibles
+## Available Metrics
 
-PyPex implementa **16 métricas** en cinco categorías. En las tablas, «estadísticas en clase» indica que en una clase se informan la media, el máximo, el mínimo y el número de métodos, no un valor agregado.
+PyPex implements **16 metrics** across five categories. In the tables below, "class stats" means a class reports the average, maximum, minimum, and method count rather than an aggregated sum.
 
-### Complejidad estructural
+### Structural Complexity
 
-| Métrica (`nombre`) | Qué mide | Niveles |
-|--------------------|----------|---------|
-| Complejidad Ciclomática (`cyclomatic_complexity`) | 1 + puntos de decisión (McCabe) | Función (estadísticas en clase) |
-| Complejidad Cognitiva (`cognitive_complexity`) | Estructuras de control penalizadas por su anidamiento | Función (estadísticas en clase) |
-| Profundidad de Anidamiento (`nesting_depth`) | Máximo de bloques anidados | Función (estadísticas en clase) |
-| Complejidad Esencial (`essential_complexity`) | 1 + salidas no estructuradas (`break`, `continue`, `raise`, `yield`, `return` anticipado) | Función (estadísticas en clase) |
-| Complejidad Lógica (`logical_complexity`) | 1 + operadores `and`/`or` | Función (estadísticas en clase) |
+| Metric (`name`) | What it measures | Levels |
+|-----------------|------------------|--------|
+| Cyclomatic Complexity (`cyclomatic_complexity`) | 1 + decision points (McCabe) | Function (class stats) |
+| Cognitive Complexity (`cognitive_complexity`) | Control-flow structures penalized by nesting depth | Function (class stats) |
+| Nesting Depth (`nesting_depth`) | Maximum depth of nested blocks | Function (class stats) |
+| Essential Complexity (`essential_complexity`) | 1 + unstructured exits (`break`, `continue`, `raise`, `yield`, early `return`) | Function (class stats) |
+| Logical Complexity (`logical_complexity`) | 1 + boolean `and`/`or` operators | Function (class stats) |
 
-### Específicas de Python
+### Python-Specific
 
-| Métrica (`nombre`) | Qué mide | Niveles |
-|--------------------|----------|---------|
-| Complejidad de Comprensiones (`comprehension_complexity`) | Nº de cláusulas `if` y de `for` adicionales en comprensiones y expresiones generadoras | Función (estadísticas en clase) |
-| Profundidad de Comprensiones Anidadas (`nested_comprehension_depth`) | Máximo anidamiento de cláusulas `for` en comprensiones | Función (estadísticas en clase) |
-| Manejo de Excepciones (`exception_handling_complexity`) | Bloques `try` + cláusulas `except` / `except*` | Función (estadísticas en clase) |
-| Complejidad de Generadores (`generator_complexity`) | Nº de `yield` / `yield from` | Función (estadísticas en clase) |
+| Metric (`name`) | What it measures | Levels |
+|-----------------|------------------|--------|
+| Comprehension Complexity (`comprehension_complexity`) | Number of `if` clauses and extra `for` clauses in comprehensions and generator expressions | Function (class stats) |
+| Nested Comprehension Depth (`nested_comprehension_depth`) | Maximum nesting depth of `for` clauses in comprehensions | Function (class stats) |
+| Exception Handling Complexity (`exception_handling_complexity`) | `try` blocks + `except` / `except*` handlers | Function (class stats) |
+| Generator Complexity (`generator_complexity`) | Number of `yield` / `yield from` expressions | Function (class stats) |
 
-### Tamaño
+### Size
 
-| Métrica (`nombre`) | Qué mide | Niveles |
-|--------------------|----------|---------|
-| Líneas de Código (`lines_of_code`) | SLOC: líneas que no están en blanco, no son solo comentario y no son docstring | Función, clase, módulo, proyecto |
-| Conteo de Parámetros (`parameter_count`) | Nº de parámetros (incluye `*args`, `**kwargs`; excluye `self`/`cls` en métodos, salvo `@staticmethod`) | Función y método; media por método en clase; no aplica a módulo ni proyecto |
+| Metric (`name`) | What it measures | Levels |
+|-----------------|------------------|--------|
+| Lines of Code (`lines_of_code`) | SLOC: non-blank, non-comment-only, non-docstring lines | Function, class, module, project |
+| Parameter Count (`parameter_count`) | Number of parameters (includes `*args`, `**kwargs`; excludes `self`/`cls` on methods, except `@staticmethod`) | Function & method; average per method on class; not applicable to module/project |
 
-### Acoplamiento y cohesión
+### Coupling & Cohesion
 
-| Métrica (`nombre`) | Qué mide | Niveles |
-|--------------------|----------|---------|
-| Fan-In/Fan-Out (`fan_in_out`) | Fan-out: nº de destinos de llamada distintos. Fan-in: nº de funciones/métodos que llaman a cada entidad (grafo de llamadas del módulo o proyecto) | Función (fan-out), clase, módulo, proyecto (con fan-in) |
-| LCOM4 (`lcom4`) | Componentes conexos del grafo de métodos concretos (sin `@staticmethod` ni métodos abstractos) | Clase |
-| Acoplamiento Avanzado (`advanced_coupling`) | CBO, RFC, MPC (clase, sin contar llamadas a la propia clase); Ce, Ca, inestabilidad, abstracción, distancia a la secuencia principal (módulo y proyecto) | Clase, módulo, proyecto |
+| Metric (`name`) | What it measures | Levels |
+|-----------------|------------------|--------|
+| Fan-In / Fan-Out (`fan_in_out`) | Fan-out: distinct call targets. Fan-in: number of functions/methods calling each entity (module or project call graph) | Function (fan-out), class, module, project (with fan-in) |
+| LCOM4 (`lcom4`) | Connected components of the concrete method graph (excluding `@staticmethod` and abstract methods) | Class |
+| Advanced Coupling (`advanced_coupling`) | CBO, RFC, MPC (class, excluding self-class calls); Ce, Ca, instability, abstractness, distance from main sequence (module & project) | Class, module, project |
 
-### Diseño
+### Design
 
-| Métrica (`nombre`) | Qué mide | Niveles |
-|--------------------|----------|---------|
-| Complejidad de Diseño (`design_complexity`) | iv(G) de McCabe: 1 + decisiones que contienen o gobiernan una llamada (1 ≤ iv(G) ≤ v(G)) | Función (estadísticas en clase) |
-| Halstead (`halstead`) | η1, η2, N1, N2, vocabulario, longitud, volumen, dificultad, esfuerzo, tiempo, bugs | Función, clase, módulo, proyecto |
+| Metric (`name`) | What it measures | Levels |
+|-----------------|------------------|--------|
+| Design Complexity (`design_complexity`) | McCabe's iv(G): 1 + decisions that contain or govern a call (1 ≤ iv(G) ≤ v(G)) | Function (class stats) |
+| Halstead (`halstead`) | η1, η2, N1, N2, vocabulary, length, volume, difficulty, effort, time, bugs | Function, class, module, project |
 
-El cálculo exacto de cada una se detalla en [Metodología de las métricas](#metodología-de-las-métricas).
+The exact calculation rules for every metric are detailed in [Metrics Methodology](#metrics-methodology).
 
-## Metodología de las métricas
+## Metrics Methodology
 
-PyPex calcula las métricas sobre el AST de [astroid](https://github.com/pylint-dev/astroid). Esta sección
-describe exactamente qué cuenta cada métrica y en qué se diferencia de otras herramientas como
+PyPex computes metrics over the [astroid](https://github.com/pylint-dev/astroid) AST. This section documents
+exactly what each metric counts and where it intentionally differs from tools like
 [radon](https://radon.readthedocs.io/).
 
-### Entidades analizadas
+### Analyzed Entities
 
-- **Funciones**: funciones y funciones asíncronas, incluidas las lambdas asignadas a una variable.
-- **Métodos**: funciones definidas dentro de clases.
-- **Clases**: clases detectadas en el código.
-- **Funciones anidadas** (closures y funciones internas) **no** son entidades propias.
+- **Functions**: regular and `async` functions, including lambdas assigned to a variable.
+- **Methods**: functions defined inside classes.
+- **Classes**: classes defined in the module.
+- **Nested functions** (closures and inner functions) are **not** reported as separate entities.
 
-Las métricas de complejidad (incluida Halstead) recorren el cuerpo de la función sin entrar en sus
-funciones ni clases anidadas, que por tanto no suman a la función que las contiene; las lambdas en
-línea sí forman parte de la expresión donde aparecen. El código suelto a nivel de módulo (fuera de
-funciones y clases) no se mide con métricas de función.
+Complexity metrics (including Halstead) traverse a function's body without descending into nested functions or
+classes, so nested definitions do not inflate their enclosing function; inline lambdas are counted as part of
+the expression in which they appear. Top-level module code outside functions and classes is not measured with
+function-level metrics.
 
-### Niveles de cálculo
+### Calculation Levels
 
-- **Función / método**: valor numérico de cada métrica (Halstead devuelve un diccionario).
-- **Clase**: estadísticas sobre sus métodos (media, máximo, mínimo, nº de métodos y nº de métodos por
-  encima de un límite), además de LCOM4 y CBO/RFC/MPC. Para la complejidad no se suma el total de la clase.
-- **Módulo**: solo líneas de código, Halstead, Fan-Out (media) y acoplamiento avanzado (Ce, inestabilidad,
-  abstracción, distancia).
-- **Proyecto**: agregados de líneas de código, Halstead, Fan-Out y acoplamiento avanzado (incluido Ca).
-- La complejidad ciclomática, la cognitiva y el resto de métricas de función **no** se agregan a nivel de
-  módulo ni de proyecto.
+- **Function / method**: numeric value for each metric (Halstead returns a dictionary).
+- **Class**: statistics over its methods (mean, max, min, method count, and count above threshold), plus
+  LCOM4 and CBO/RFC/MPC. Complexity metrics are not summed across methods.
+- **Module**: lines of code, Halstead, Fan-Out (average), and advanced coupling (Ce, instability,
+  abstractness, distance).
+- **Project**: aggregates of lines of code, Halstead, Fan-Out, and advanced coupling (including Ca).
+- Cyclomatic complexity, cognitive complexity, and other function-level metrics are **not** aggregated at
+  module or project level.
 
-### Complejidad ciclomática (`cyclomatic_complexity`)
+### Cyclomatic Complexity (`cyclomatic_complexity`)
 
-`CC = 1 + puntos de decisión`. Suman:
+`CC = 1 + decision points`. Increments:
 
-| Construcción | Incremento |
+| Construct | Increment |
 |---|---|
-| `if`, cada `elif` | +1 |
-| expresión condicional (`x if c else y`) | +1 |
+| `if`, each `elif` | +1 |
+| conditional expression (`x if c else y`) | +1 |
 | `for`, `async for`, `while` | +1 |
-| cada `if` de una comprensión o expresión generadora | +1 |
-| cada `except` o `except*` de un `try` | +1 |
-| cada `case` refutable de un `match` | +1 |
-| cada guarda `case … if …` | +1 |
-| expresión booleana con *n* operandos (`a and b and c`) | +(n − 1) |
+| each `if` in a comprehension or generator expression | +1 |
+| each `except` or `except*` handler in a `try` | +1 |
+| each refutable `case` in a `match` | +1 |
+| each guard `case … if …` | +1 |
+| boolean expression with *n* operands (`a and b and c`) | +(n − 1) |
 
-No suman: `else` (de `if`, bucles o `try`), `finally`, `with`, `assert`, los `for` de las comprensiones
-ni los `case` irrefutables sin guarda (`case _`, `case nombre`).
+Not counted: `else` (on `if`, loops, or `try`), `finally`, `with`, `assert`, comprehension `for` clauses,
+and irrefutable unguarded `case` patterns (`case _`, `case name`).
 
-**Decisiones que difieren de radon:**
+**Intentional differences from radon:**
 
-1. **Cláusulas `for` de las comprensiones.** PyPex suma sus `if` pero no sus `for`; radon suma ambos.
-   La iteración de las comprensiones se mide aparte con `comprehension_complexity`,
-   `nested_comprehension_depth` y `nesting_depth`.
-2. **`else` de bucles y de `try`, y `assert`** no suman en PyPex; en radon sí.
-3. **Funciones anidadas.** Ninguna de las dos herramientas las suma a la función contenedora, pero radon
-   las reporta por separado como closures y PyPex no.
+1. **Comprehension `for` clauses.** PyPex counts their `if` filters but not their `for` clauses; radon counts
+   both. Comprehension iteration is measured separately by `comprehension_complexity`,
+   `nested_comprehension_depth`, and `nesting_depth`.
+2. **Loop/`try` `else` and `assert`** do not increment CC in PyPex; radon counts them.
+3. **Nested functions.** Neither tool adds nested functions to their enclosing function, but radon reports
+   closures separately whereas PyPex does not.
 
-Ejemplo (verificado con PyPex y radon 6.0.1):
+Examples (verified against PyPex and radon 6.0.1):
 
-| Función | PyPex | radon |
+| Function | PyPex | radon |
 |---|---:|---:|
 | `return [x for x in xs if x > 0]` | 2 | 3 |
-| función con un closure que contiene un `if` | 1 | 1 (closure aparte con 2) |
+| function containing a closure with an `if` | 1 | 1 (separate closure with 2) |
 | `if / elif / else` | 3 | 3 |
 | `return 1 if x else 0` | 2 | 2 |
-| `match` con `case 1` y `case _` | 2 | 2 |
+| `match` with `case 1` and `case _` | 2 | 2 |
 | `for … if … break … else` | 3 | 4 |
 | `try / except / else` | 2 | 3 |
 | `assert x` | 1 | 2 |
 
-Sobre el código de click 8.5, el 92 % de las funciones obtiene la misma CC en ambas herramientas;
-el resto de diferencias se explica por las reglas anteriores.
+On click 8.5's codebase, 92% of functions receive the exact same CC in both tools; the remaining differences
+come from the rules above.
 
-### Complejidad cognitiva (`cognitive_complexity`)
+### Cognitive Complexity (`cognitive_complexity`)
 
-Sigue la especificación de SonarSource (G. Ann Campbell, 2018). El recorrido empieza en el cuerpo de la
-función con nivel de anidamiento 0:
+Follows the SonarSource specification (G. Ann Campbell, 2018). Traversal starts at the function body with
+nesting level 0:
 
-- **Incremento estructural** (+1 más el nivel de anidamiento): `if`, expresión condicional, `for`,
-  `async for`, `while`, cada `except` / `except*` y `match` (una sola vez; los `case` suman 0).
-- **Incremento híbrido** (+1 sin penalización): cada `elif`, el `else` de un `if` y el `else` de un bucle
-  o de un `try`.
-- **Operadores booleanos**: +1 por cada secuencia de operadores iguales leída de izquierda a derecha
+- **Structural increment** (+1 plus current nesting level): `if`, conditional expression, `for`, `async for`,
+  `while`, each `except` / `except*`, and `match` (once; individual `case` branches add 0).
+- **Hybrid increment** (+1 without nesting penalty): each `elif`, `else` on an `if`, and `else` on a loop or
+  `try`.
+- **Boolean operators**: +1 per sequence of identical operators read left-to-right
   (`a and b and c` → +1, `a and b or c` → +2, `a and not (b and c)` → +2).
-- **Anidamiento**: los cuerpos de `if`/`elif`/`else`, bucles, `except`, `else` de `try`, cada `case` de un
-  `match`, la expresión condicional completa y las lambdas en línea quedan un nivel más adentro. El
-  cuerpo de `try` y el de `finally` no anidan, y las condiciones de `if`, `elif` y bucles se evalúan al
-  nivel de la propia estructura.
-- No suman: `try`, `finally`, `with`, comprensiones, `break`/`continue` ni recursión.
+- **Nesting**: bodies of `if`/`elif`/`else`, loops, `except`, `try`'s `else`, each `match` `case`, the full
+  conditional expression, and inline lambdas increase nesting by 1. The `try` and `finally` bodies do not
+  nest, and conditions of `if`, `elif`, and loops are evaluated at the structure's own level.
+- Not counted: `try`, `finally`, `with`, comprehensions, `break`/`continue`, and recursion.
 
-### Profundidad de anidamiento (`nesting_depth`)
+### Nesting Depth (`nesting_depth`)
 
-Máximo de bloques anidados dentro del cuerpo. Añaden un nivel: el cuerpo y el `else` de un `if`, `for`,
-`while`, `try` (sus `except` no añaden otro), `with`, `match` (sus `case` no añaden otro) y cada
-comprensión o expresión generadora. Un `elif` es una rama hermana del `if` y queda a su mismo nivel:
-`if / elif / elif / else` tiene profundidad 1, mientras que un `if` dentro de un `else:` tiene
-profundidad 2. Un `try/except` tiene profundidad 1.
+Maximum nested block depth inside the body. Adding one level: the body and `else` of `if`, `for`, `while`,
+`try` (its `except` handlers do not add another), `with`, `match` (its `case` branches do not add another),
+and each comprehension or generator expression. An `elif` is a sibling of `if` at the same level:
+`if / elif / elif / else` has depth 1, whereas an `if` inside an `else:` has depth 2. A `try/except` has
+depth 1.
 
-### Complejidad esencial (`essential_complexity`)
+### Essential Complexity (`essential_complexity`)
 
-No es la complejidad esencial de McCabe (reducibilidad del grafo), sino una aproximación:
-`1 + nº de break + continue + raise + yield/yield from + return anticipados`. Un `return` no cuenta si
-está en posición final: es la última sentencia del cuerpo o la última de una rama de la última sentencia
-(`if`/`else`, `match`, `with` o `try`), aplicado de forma recursiva. Un `return` dentro de un bucle
-nunca está en posición final.
+Rather than McCabe's graph-reducibility definition, PyPex uses an unstructured-exit approximation:
+`1 + count(break, continue, raise, yield, yield from, early return)`. A `return` does not count if it is in
+tail position: the last statement of the body or the last statement of a branch of the last statement
+(`if`/`else`, `match`, `with`, or `try`), applied recursively. A `return` inside a loop is never in tail
+position.
 
-### Métricas específicas de Python
+### Python-Specific Metrics
 
-- `logical_complexity`: `1 + Σ(n − 1)` sobre todas las expresiones `and`/`or`.
-- `comprehension_complexity`: por cada comprensión (`list`, `set`, `dict`) o expresión generadora, nº de
-  cláusulas `if` más las cláusulas `for` adicionales a la primera (`[x for r in m for x in r]` suma 1).
-- `nested_comprehension_depth`: máxima profundidad de iteración en comprensiones; cada cláusula `for` es
-  un nivel, también dentro de comprensiones anidadas (1 = un único `for`).
-- `exception_handling_complexity`: nº de bloques `try` (incluidos los de `except*`) + nº de cláusulas
-  `except` / `except*`.
-- `generator_complexity`: nº de expresiones `yield` y `yield from` (las expresiones generadoras no cuentan).
+- `logical_complexity`: `1 + Σ(n − 1)` over all `and`/`or` expressions.
+- `comprehension_complexity`: for each comprehension (`list`, `set`, `dict`) or generator expression, count
+  of `if` clauses plus any `for` clauses beyond the first (`[x for r in m for x in r]` adds 1).
+- `nested_comprehension_depth`: maximum iteration depth in comprehensions; each `for` clause is one level,
+  including nested comprehensions (1 = a single `for`).
+- `exception_handling_complexity`: number of `try` blocks (including `except*`) + number of `except` /
+  `except*` handlers.
+- `generator_complexity`: number of `yield` and `yield from` expressions (generator expressions are not
+  counted).
 
-### Tamaño
+### Size
 
-- `lines_of_code`: SLOC = líneas que no están en blanco, no son solo un comentario y no forman parte del
-  docstring. En clases, módulos y proyecto el resultado incluye además líneas de documentación, comentarios,
-  ratios de documentación y comentarios, y nº de imports. El SLOC de una clase ya incluye el de sus métodos
-  (`class_sloc` es la parte propia de la clase), de modo que no se cuenta dos veces al agregar.
-- `parameter_count`: parámetros de la firma (posicionales, solo-posicionales, solo-keyword, `*args`,
-  `**kwargs`). En métodos no se cuenta el primer parámetro `self` o `cls`; en funciones libres y
-  `@staticmethod` se cuentan todos. En una clase se informa la media por método con el mismo criterio.
-  No se calcula para módulos ni para el proyecto (el resultado es `None` y no aparece en el informe).
+- `lines_of_code`: SLOC = lines that are neither blank, comment-only, nor part of a docstring. For classes,
+  modules, and projects, the result also includes docstring lines, comment lines, documentation/comment ratios,
+  and import counts. A class's SLOC already includes its methods (`class_sloc` tracks the class's own lines)
+  so nothing is double-counted when aggregating.
+- `parameter_count`: signature parameters (positional, positional-only, keyword-only, `*args`, `**kwargs`).
+  Methods exclude their first `self` or `cls` parameter; free functions and `@staticmethod` count all
+  parameters. Classes report the average per method using the same rule. Not computed for modules or the
+  project (returns `None` and is omitted from reports).
 
-### Acoplamiento, cohesión y diseño
+### Coupling, Cohesion & Design
 
-- **Llamadas de una función**: destinos distintos que astroid consigue inferir (por ejemplo `builtins.len`).
-  Si la inferencia falla con error se usa el texto de la llamada; las llamadas no inferibles se descartan.
-  No incluye las llamadas hechas en decoradores ni en funciones anidadas.
-- `fan_in_out`: en función es el fan-out, el nº de llamadas distintas. El fan-in se calcula con un grafo
-  de llamadas del módulo (`calculate_module`, solo llamadas internas) o del proyecto (`calculate_project`)
-  y se informa como `avg_fan_in`, `max_fan_in` y `total_fan_in` (junto a `avg_fan_out` y `max_fan_out`).
-  Cada llamada se resuelve, por este orden, por qname exacto de astroid, `self.<m>`/`cls.<m>` en la misma
-  clase, nombre calificado (`Clase.método`, `módulo.función`) y nombre simple de función. Las llamadas
-  ambiguas o externas y las autollamadas no crean aristas. En clase, módulo y proyecto añade además la
-  media de llamadas y el acoplamiento por herencia e imports.
-- `design_complexity`: complejidad de diseño iv(G) de McCabe, 1 + nº de puntos de decisión que contienen
-  o gobiernan una llamada. Cuentan `if`/`elif`, `x if c else y`, `for`, `while`, cada `except` (si el
-  `try` o el `except` llaman a algo), cada `case` (y su guarda), los `if` de una comprensión y los
-  operandos `and`/`or`, siempre que contengan una llamada. No entra en funciones ni clases anidadas.
-  Una función sin decisiones que gobiernen llamadas vale 1 aunque llame a muchas funciones, y siempre
-  se cumple 1 ≤ iv(G) ≤ v(G). Los umbrales (5/10/20) siguen la escala de McCabe para v(G), con 10 como
-  límite por función: orquestar unas pocas llamadas (iv(G) de 5 a 9) es normal, y con el antiguo
-  `medium` de 5 se marcaba en torno al 23 % de las funciones del propio PyPex (con 10, el 6 %).
-- `lcom4`: grafo cuyos nodos son los métodos de la clase, sin contar los `@staticmethod`. Hay arista si dos
-  métodos acceden al mismo atributo a través de su primer parámetro (`self.x`, también al escribirlo o
-  borrarlo; no se mira dentro de funciones o clases anidadas) o si uno llama al otro con `self.m()`,
-  `cls.m()` o `Clase.m()`. Las llamadas `self.m()` no cuentan como acceso a atributo, y llamadas como
-  `dict.get` u `obj.get` no se confunden con un método propio `get`. El valor es el nº de componentes
-  conexos (1 = clase cohesionada). Los métodos abstractos (`@abstractmethod` y, en clases abstractas o
-  `Protocol`, los que solo tienen `...`, `pass`, docstring o `raise NotImplementedError`) siguen en el
-  grafo para unir a los métodos que los llaman, pero solo cuentan los componentes con algún método
-  concreto: una interfaz sin métodos concretos vale 0, como una clase sin métodos.
-- `advanced_coupling`: en clase, CBO = clases base (sin `object`) + clases externas usadas; RFC = métodos
-  propios + métodos externos llamados; MPC = nº de llamadas externas. Las llamadas a la propia clase
-  (`self.m()`, `cls.m()`, `Clase.m()`) no cuentan en ninguna, y CBO ignora además los builtins, los
-  receptores que son variables locales y las clases base ya contadas. En módulo, Ce = nº de dependencias
-  distintas, inestabilidad I = Ce/(Ca+Ce), abstracción A = clases abstractas/clases y distancia
-  D = |A + I − 1|. Ca solo se calcula a nivel de proyecto, contando cuántos módulos importan a cada uno
-  (una vez por módulo importador). La distancia D (0–1) se interpreta con sus propios umbrales
-  (0,2 / 0,4 / 0,7), no con los de CBO.
+- **Function calls**: distinct targets inferred by astroid (e.g. `builtins.len`). If inference raises an
+  error, the call text is used as fallback; uninferable calls are skipped. Calls inside decorators or nested
+  functions are excluded.
+- `fan_in_out`: on a function, returns fan-out (number of distinct calls). Fan-in is computed from a module
+  (`calculate_module`, internal calls only) or project (`calculate_project`) call graph and reported as
+  `avg_fan_in`, `max_fan_in`, and `total_fan_in` (alongside `avg_fan_out` and `max_fan_out`). Each call is
+  resolved in order by exact astroid qname, `self.<m>`/`cls.<m>` on the same class, qualified name
+  (`Class.method`, `module.func`), and simple function name. Ambiguous, external, and self-calls do not add
+  edges. At class, module, and project levels, average calls and inheritance/import coupling are also included.
+- `design_complexity`: McCabe's design complexity iv(G), `1 + decision points that contain or govern a call`.
+  Counts `if`/`elif`, `x if c else y`, `for`, `while`, each `except` (if the `try` or `except` makes a call),
+  each `case` (and its guard), comprehension `if` filters, and `and`/`or` operands whenever they contain a
+  call. Does not descend into nested functions or classes. A function with no decisions governing calls scores
+  1 regardless of how many calls it makes, and `1 ≤ iv(G) ≤ v(G)` always holds. Thresholds (`5/10/20`) follow
+  McCabe's v(G) scale with 10 as the per-function limit.
+- `lcom4`: graph whose nodes are the class's methods (excluding `@staticmethod`). An edge connects two methods
+  if they access the same attribute via their first parameter (`self.x`, including writes and deletes; nested
+  functions/classes are ignored) or if one calls the other via `self.m()`, `cls.m()`, or `Class.m()`. Calls
+  like `self.m()` do not count as attribute accesses, and `dict.get` / `obj.get` are not confused with a local
+  method `get`. The value is the number of connected components (1 = cohesive class). Abstract methods
+  (`@abstractmethod`, and in abstract classes or `Protocol` those whose body is only `...`, `pass`, a
+  docstring, or `raise NotImplementedError`) remain in the graph to bridge callers, but only components
+  containing at least one concrete method are counted: an interface with no concrete methods scores 0, just
+  like an empty class.
+- `advanced_coupling`: for classes, CBO = base classes (excluding `object`) + external classes used; RFC = own
+  methods + external methods called; MPC = number of external calls. Self-class calls (`self.m()`, `cls.m()`,
+  `Class.m()`) are excluded from all three, and CBO also ignores builtins, local-variable receivers, and
+  already-counted base classes. For modules, Ce = distinct dependencies, instability `I = Ce / (Ca + Ce)`,
+  abstractness `A = abstract_classes / classes`, and distance `D = |A + I − 1|`. Ca is computed at project
+  level by counting how many distinct modules import each module. Distance D (0–1) uses its own thresholds
+  (`0.2 / 0.4 / 0.7`), not CBO's.
 
 ### Halstead (`halstead`)
 
-Aproximación sobre el AST en la que cada nodo cuenta solo sus propios símbolos, así que nada se cuenta dos
-veces. Operadores: aritméticos, unarios, booleanos (`and`/`or` cuentan *n − 1* veces) y cada operador de
-una comparación encadenada; asignaciones (`=`, `+=`…, `:`, `:=`); llamada `()`, subíndice `[]` y acceso a
-atributo `.`; y las palabras clave de control (`if`, `elif`, `else`, `for`, `while`, `try`, `except`,
-`finally`, `with`, `match`, `case`, `return`, `yield`, `raise`, `break`, `continue`, `assert`, `await`,
-`del`, también los `for`/`if` de las comprensiones). Operandos: nombres leídos o asignados, nombres de
-atributo y constantes (distinguidas por tipo: `1`, `1.0`, `"1"` y `True` son operandos distintos). Con
-η1/η2 (únicos) y N1/N2 (totales): vocabulario η = η1 + η2, longitud N = N1 + N2, volumen V = N·log2 η,
-dificultad D = (η1/2)·(N2/η2), esfuerzo E = D·V, tiempo T = E/18 s y bugs B = V/3000. Los valores no son
-comparables con los de otras herramientas, porque cada una clasifica operadores y operandos de forma
-distinta.
+AST-based approximation where each node counts only its own tokens so nothing is double-counted. Operators:
+arithmetic, unary, boolean (`and`/`or` counted *n − 1* times), each operator in chained comparisons,
+assignments (`=`, `+=`…, `:`, `:=`), call `()`, subscript `[]`, attribute access `.`, and control keywords
+(`if`, `elif`, `else`, `for`, `while`, `try`, `except`, `finally`, `with`, `match`, `case`, `return`, `yield`,
+`raise`, `break`, `continue`, `assert`, `await`, `del`, plus comprehension `for`/`if`). Operands: read or
+assigned names, attribute names, and typed constants (`1`, `1.0`, `"1"`, and `True` are distinct operands).
+From unique η1/η2 and total N1/N2: vocabulary `η = η1 + η2`, length `N = N1 + N2`, volume `V = N·log2(η)`,
+difficulty `D = (η1/2)·(N2/η2)`, effort `E = D·V`, time `T = E/18` s, and estimated bugs `B = V/3000`.
+Values are not directly comparable across different tools due to differing operator/operand classifications.
 
-### Limitaciones conocidas
+### Known Limitations
 
-- Las funciones anidadas no se reportan como entidades ni suman a la función contenedora, así que su
-  complejidad no aparece en ningún resultado.
-
+- Nested functions are neither reported as standalone entities nor added to their enclosing function, so their
+  complexity does not appear in analysis results.
 
 ---
 
-## Comandos CLI
+## CLI Commands
 
 ### `pypex analyze`
 
 ```text
-pypex analyze [OPCIONES] RUTA
+pypex analyze [OPTIONS] PATH
 ```
 
-`RUTA` es un archivo o un directorio.
+`PATH` can be a single file or a directory.
 
-| Opción | Descripción |
+| Option | Description |
 |--------|-------------|
-| `-o`, `--output ARCHIVO` | Archivo de salida del reporte. Obligatorio con `html` y `json`; con `console` escribe el reporte (sin colores) en el archivo en lugar de imprimirlo |
-| `-f`, `--format` | `console` (por defecto), `html` o `json` |
-| `-c`, `--config ARCHIVO` | Archivo de configuración YAML o JSON |
-| `--verbosity` | `quiet`, `normal` (por defecto), `verbose` o `debug`. Solo aplica al formato `console` |
-| `-m`, `--metrics MÉTRICA` | Métricas a calcular (repetible). Por defecto, todas |
-| `-x`, `--exclude-metrics MÉTRICA` | Métricas a excluir (repetible) |
-| `-i`, `--ignore PATRÓN` | Patrón glob a ignorar (repetible). Sustituye a los patrones por defecto |
-| `-s`, `--max-file-size BYTES` | Tamaño máximo de archivo (por defecto, 1 MiB) |
-| `-t`, `--thresholds-profile` | `strict`, `normal` (por defecto) o `permissive` |
+| `-o`, `--output FILE` | Output file path. Required for `html` and `json`; with `console`, writes plain text (no ANSI colors) to the file instead of stdout |
+| `-f`, `--format` | `console` (default), `html`, or `json` |
+| `-c`, `--config FILE` | YAML or JSON configuration file |
+| `--verbosity` | `quiet`, `normal` (default), `verbose`, or `debug` (applies to `console` only) |
+| `-m`, `--metrics METRIC` | Metrics to compute (repeatable). Defaults to all 16 |
+| `-x`, `--exclude-metrics METRIC` | Metrics to exclude (repeatable) |
+| `-i`, `--ignore PATTERN` | Glob pattern to ignore (repeatable). Replaces default ignore patterns |
+| `-s`, `--max-file-size BYTES` | Maximum file size in bytes (default: 1 MiB) |
+| `-t`, `--thresholds-profile` | `strict`, `normal` (default), or `permissive` |
 
-Las opciones explícitas tienen precedencia sobre el archivo de configuración, y este sobre los valores por defecto.
+Explicit CLI flags override the config file, which in turn overrides defaults.
 
-Niveles de `--verbosity`:
+`--verbosity` levels:
 
-- `quiet`: una línea de resumen.
-- `normal`: resumen, métricas agregadas y puntos de mayor complejidad.
-- `verbose`: añade detalle por archivo y entidad, y recomendaciones.
-- `debug`: añade configuración, procesamiento, tiempos y errores.
+- `quiet`: single summary line.
+- `normal`: summary, aggregated metrics, and top complexity hot spots.
+- `verbose`: adds per-file and per-entity breakdown plus recommendations.
+- `debug`: adds active config, processing details, timings, and errors.
 
-Ejemplos:
+Examples:
 
 ```bash
-# Informe HTML con métricas concretas
-pypex analyze --format html --output reporte.html \
+# HTML report with specific metrics
+pypex analyze --format html --output report.html \
   -m cyclomatic_complexity -m cognitive_complexity -m nesting_depth ./src
 
-# JSON con perfil estricto, excluyendo tests
+# Strict-profile JSON report excluding tests
 pypex analyze --thresholds-profile strict \
-  --ignore "**/tests/**" --format json --output calidad.json ./proyecto
+  --ignore "**/tests/**" --format json --output quality.json ./project
 ```
 
 ### `pypex thresholds`
 
-Muestra una tabla con las 16 métricas, sus umbrales vigentes (`low`/`medium`/`high`), su descripción y el perfil activo.
+Displays a table with all 16 metrics, their active thresholds (`low`/`medium`/`high`), descriptions, and the active profile.
 
-### Opciones globales
+### Global Options
 
-Se indican antes del subcomando (`pypex -v analyze ...`).
+Placed before the subcommand (`pypex -v analyze ...`).
 
-| Opción | Descripción |
+| Option | Description |
 |--------|-------------|
-| `-v`, `--verbose` | Registro detallado (nivel DEBUG) |
-| `--log-file ARCHIVO` | Escribe el registro en un archivo |
-| `--version` | Muestra la versión |
-| `--help` | Muestra la ayuda |
+| `-v`, `--verbose` | Detailed logging (DEBUG level) |
+| `--log-file FILE` | Write logs to a file |
+| `--version` | Show version |
+| `--help` | Show help |
 
 ---
 
-## Configuración
+## Configuration
 
-[`pypex-config.example.yaml`](pypex-config.example.yaml) contiene todas las opciones reconocidas con sus valores por defecto y se puede usar tal cual:
+[`pypex-config.example.yaml`](pypex-config.example.yaml) lists every supported option with its default value and can be used as-is:
 
 ```bash
 pypex analyze --config pypex-config.example.yaml ./src
 ```
 
-Resumen de su contenido (el archivo completo incluye además los umbrales de las 16 métricas):
+Summary (the full file also includes thresholds for all 16 metrics):
 
 ```yaml
-# Formato: console, html, json (equivale a --format)
+# Format: console, html, json (same as --format)
 output_format: "console"
 
-# Ruta del reporte (equivale a --output; obligatoria con html y json)
-# output_path: "reporte.html"
+# Report path (same as --output; required for html and json)
+# output_path: "report.html"
 
-# Detalle en consola: quiet, normal, verbose, debug (equivale a --verbosity)
+# Console verbosity: quiet, normal, verbose, debug (same as --verbosity)
 verbosity: "normal"
 
-# Tamaño máximo de archivo en bytes (equivale a --max-file-size)
+# Maximum file size in bytes (same as --max-file-size)
 max_file_size: 1048576
 
-# strict, normal, permissive (equivale a --thresholds-profile)
+# strict, normal, permissive (same as --thresholds-profile)
 thresholds_profile: "normal"
 
-# Sin `metrics` se calculan las 16 métricas
+# Without `metrics`, all 16 metrics are computed
 # metrics:
 #   - "cyclomatic_complexity"
 #   - "cognitive_complexity"
 # exclude_metrics:
 #   - "halstead"
 
-# Patrones glob a ignorar (sustituyen a los patrones por defecto)
+# Glob patterns to ignore (replaces default patterns)
 ignore_patterns:
   - "**/__pycache__/**"
   - "**/.git/**"
@@ -466,54 +465,54 @@ logging:
   format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
   date_format: "%Y-%m-%d %H:%M:%S"
 
-# Umbrales por métrica; si se omite una, usa su umbral por defecto
+# Per-metric thresholds; omitted metrics fall back to their defaults
 thresholds:
   cyclomatic_complexity: {low: 10, medium: 20, high: 50}
-  # ... resto de métricas en pypex-config.example.yaml
+  # ... remaining metrics in pypex-config.example.yaml
 ```
 
-Con la opción `--metrics`/`--exclude-metrics` en la CLI se sustituye lo definido en `metrics`/`exclude_metrics` del archivo.
+Passing `--metrics` / `--exclude-metrics` on the CLI overrides `metrics` / `exclude_metrics` from the config file.
 
 ---
 
-## Formatos de salida
+## Output Formats
 
-### Consola (`console`, por defecto)
+### Console (`console`, default)
 
-Salida en texto con colores ANSI e iconos, y cuatro niveles de verbosidad (ver [`pypex analyze`](#pypex-analyze)). No usa tablas de Rich; las tablas y paneles de Rich solo aparecen en `pypex thresholds`. Con `--verbosity quiet`:
+ANSI-colored text output with icons and four verbosity levels (see [`pypex analyze`](#pypex-analyze)). Rich tables and panels are used only in `pypex thresholds`. With `--verbosity quiet`:
 
 ```text
-✅ pypex: 59/59 archivos, 19812 LOC, Calidad: 84.9/100
+✅ pypex: 61/61 archivos, 19549 LOC, Calidad: 86.5/100
 ```
 
 ### HTML (`html`)
 
 ```bash
-pypex analyze --format html --output reporte.html ./proyecto
+pypex analyze --format html --output report.html ./project
 ```
 
-Genera un único archivo `.html` autocontenido (requiere `--output` o `output_path`; estilos, scripts e iconos incrustados; no carga recursos externos). Contenido:
+Generates a single self-contained `.html` file (requires `--output` or `output_path`; styles, scripts, and icons are inlined with zero external requests). Includes:
 
-- **Barra superior** con el proyecto, el selector entre *Análisis* y *Metodología*, el perfil de umbrales activo, la puntuación y el cambio de tema (claro por defecto; el oscuro se recuerda en el navegador).
-- **Barra lateral** con la navegación de la vista activa y el árbol de paquetes y módulos con búsqueda (`/` la enfoca). Por debajo de 960 px se convierte en un cajón que se abre con el botón de menú y se cierra con `Esc`.
-- **Resumen**: archivos analizados y fallidos, líneas de código, entidades, entidades con problemas, errores críticos y métricas del proyecto, con una explicación desplegable de cómo se calcula la puntuación según el perfil (ver [Perfiles](#perfiles-de-umbrales)).
-  La puntuación básica es el porcentaje de funciones, métodos y clases sin ninguna métrica en nivel alto (valor ≥ umbral `medium` del perfil, con la escala propia de clases y módulos en `lines_of_code`); una entidad con varias métricas altas cuenta una vez. Cada error crítico resta 10 puntos (máximo 50).
-  La puntuación avanzada (score crítico) tiene la misma base, pero pondera cada entidad por su peor nivel: 1 si alguna métrica llega al umbral `high` y 0.5 si solo llega al `medium`. Con los mismos umbrales nunca es menor que la básica y coincide con ella cuando todos los problemas son muy altos.
-  Las funciones y métodos se evalúan con todas las métricas; las clases, solo con las de clase (`lcom4`, `advanced_coupling` y `lines_of_code`), porque el resto solo resumen sus métodos y señalarían dos veces el mismo problema.
-- **Puntos críticos**: las entidades con peores valores, que enlazan con su archivo, y las alertas por métrica.
-- **Archivos**: tabla filtrable por estado (todos, con problemas, sin problemas, fallidos) y por ruta, y ordenable por nombre, SLOC, entidades, complejidad máxima y alertas. Cada archivo se despliega con el detalle de sus clases, métodos y funciones; los valores en nivel alto o muy alto se marcan en la propia celda.
-- **Recomendaciones** agrupadas por prioridad.
-- **Metodología**: las 16 métricas por categoría, con su cálculo, los umbrales del perfil activo y ejemplos verificados.
+- **Top bar** with project name, switcher between *Analysis* and *Methodology* views, active threshold profile, quality score, and theme toggle (light by default; dark mode preference is persisted in the browser).
+- **Sidebar** with section navigation and a searchable package/module tree (`/` focuses search). Below 960 px it collapses into a drawer toggled via the menu button and dismissed with `Esc`.
+- **Overview**: analyzed and failed files, SLOC, entities, entities with alerts, critical errors, project-level metrics, and a collapsible explanation of how the score is computed under the active profile (see [Threshold Profiles](#threshold-profiles)).
+  The basic score is the percentage of functions, methods, and classes with no metric at high level (value ≥ profile's `medium` threshold, using class/module scaling for `lines_of_code`); an entity with multiple high metrics counts once. Each critical error deducts 10 points (capped at 50).
+  The advanced (critical) score uses the same base, weighting each entity by its worst level: 1 if any metric reaches `high`, 0.5 if it only reaches `medium`. With the same thresholds it is never lower than the basic score and equals it when all issues are `high`.
+  Functions and methods are evaluated on all metrics; classes are evaluated only on class-level metrics (`lcom4`, `advanced_coupling`, and `lines_of_code`) so a complex method does not double-penalize its enclosing class.
+- **Hot Spots**: entities with the highest metric values, linking directly to their file, alongside per-metric alert counts.
+- **Files**: table filterable by status (all, with issues, clean, failed) and path, and sortable by name, SLOC, entities, max complexity, and alerts. Each file expands to show its classes, methods, and functions, with high/very-high cells highlighted inline.
+- **Recommendations** grouped by priority.
+- **Methodology**: all 16 metrics organized by category with calculation rules, active profile thresholds, and verified examples.
 
-El [reporte del propio PyPex](https://apenalba.github.io/TFG) se genera con este formato mediante el workflow `.github/workflows/pages.yml`.
+The [self-analysis report for PyPex](https://apenalba.github.io/pypex) is generated in this format by `.github/workflows/pages.yml`.
 
 ### JSON (`json`)
 
 ```bash
-pypex analyze --format json --output datos.json ./proyecto
+pypex analyze --format json --output metrics.json ./project
 ```
 
-Datos estructurados para procesarlos con otras herramientas (requiere `--output` o `output_path`). El siguiente extracto es real (de `pypex analyze --format json --output datos.json pypex/metrics/thresholds.py`): muestra las claves de primer nivel y una función completa.
+Structured data ready for downstream processing (requires `--output` or `output_path`). The snippet below is real output from `pypex analyze --format json --output metrics.json pypex/metrics/thresholds.py`, showing top-level keys and a full function entry:
 
 ```json
 {
@@ -575,17 +574,17 @@ Datos estructurados para procesarlos con otras herramientas (requiere `--output`
 }
 ```
 
-Desde Python, `JSONReporter` ofrece además los niveles `summary`, `detailed` y `full` y la salida solo de métricas ([ejemplos](examples/README.md)).
+From Python, `JSONReporter` also supports `summary`, `detailed`, and `full` detail levels as well as metrics-only export ([examples](examples/README.md)).
 
 ---
 
-## Perfiles de umbrales
+## Threshold Profiles
 
-Cada métrica define tres umbrales (`low`, `medium`, `high`) que clasifican un valor en cuatro niveles: **Baja** (< low), **Media** (< medium), **Alta** (< high) y **Muy Alta** (≥ high).
+Each metric defines three thresholds (`low`, `medium`, `high`) classifying values into four levels: **Low** (< low), **Medium** (< medium), **High** (< high), and **Very High** (≥ high).
 
-Umbrales por defecto (`pypex thresholds`):
+Default thresholds (`pypex thresholds`):
 
-| Métrica | low | medium | high |
+| Metric | low | medium | high |
 |---|---:|---:|---:|
 | advanced_coupling | 5 | 10 | 20 |
 | cognitive_complexity | 15 | 25 | 50 |
@@ -604,9 +603,9 @@ Umbrales por defecto (`pypex thresholds`):
 | nesting_depth | 3 | 6 | 9 |
 | parameter_count | 3 | 5 | 7 |
 
-### Umbrales personalizados
+### Custom Thresholds
 
-Se definen en la sección `thresholds:` del archivo de configuración con los tres valores (`low <= medium <= high`). Una métrica sin entrada usa su umbral por defecto.
+Defined under the `thresholds:` section of the config file with all three values (`low <= medium <= high`). Metrics without an entry keep their default thresholds.
 
 ```yaml
 thresholds:
@@ -616,130 +615,130 @@ thresholds:
     high: 20
 ```
 
-### Perfil (`--thresholds-profile`)
+### Profile (`--thresholds-profile`)
 
-El perfil actúa en dos puntos:
+The profile affects two things:
 
-1. **Escala de los umbrales por defecto**: `ThresholdConfig` multiplica los umbrales por defecto de cada métrica por el factor del perfil. Por ejemplo, el umbral `high` de `cyclomatic_complexity` (50) pasa a 35 con `strict` y a 75 con `permissive`. Los umbrales personalizados definidos en `thresholds:` **no** se escalan.
+1. **Scaling of default thresholds**: `ThresholdConfig` multiplies each metric's default thresholds by the profile factor. For instance, `cyclomatic_complexity`'s `high` threshold (50) becomes 35 under `strict` and 75 under `permissive`. Custom thresholds defined under `thresholds:` are **not** scaled.
 
-2. **Qué informes de calidad se generan** (`quality_reports` en JSON; bloques de calidad en HTML):
+2. **Which quality reports are generated** (`quality_reports` in JSON; quality blocks in HTML):
 
-   | Perfil | Factor | Informe básico | Informe avanzado |
+   | Profile | Factor | Basic report | Advanced report |
    |---|---|---|---|
-   | `strict` (más exigente) | `0.7` | no | sí |
-   | `normal` (por defecto) | `1.0` | sí | sí |
-   | `permissive` (menos exigente) | `1.5` | sí | no |
+   | `strict` (stricter) | `0.7` | no | yes |
+   | `normal` (default) | `1.0` | yes | yes |
+   | `permissive` (more relaxed) | `1.5` | yes | no |
 
-   - **Básico**: una entidad es problemática si alguna métrica alcanza el umbral `medium` (`valor >= medium`).
-   - **Avanzado**: cada entidad pesa 1 si alguna métrica alcanza el umbral `high` y 0.5 si solo alcanza el `medium`; los problemas críticos que lista son los de nivel `high`.
+   - **Basic**: an entity is flagged if any metric reaches the `medium` threshold (`value >= medium`).
+   - **Advanced**: each entity weighs 1 if any metric reaches `high` and 0.5 if it only reaches `medium`; listed critical issues are those at `high`.
 
-El perfil se indica con `--thresholds-profile` o con `thresholds_profile` en el archivo de configuración.
+Set the profile via `--thresholds-profile` or `thresholds_profile` in the configuration file.
 
 ---
 
-## Arquitectura
+## Architecture
 
 ```text
 pypex/
-├── core/                    # Orquestación del análisis
-│   ├── analyzer.py          # Coordinador principal
-│   ├── project.py           # Modelo de proyecto
-│   ├── file_processor.py    # Descubrimiento y lectura de archivos
-│   ├── results.py           # Modelos de resultados
-│   ├── results_processor.py # Calidad, hot spots y recomendaciones
-│   └── interfaces.py        # Interfaces y contratos
+├── core/                    # Analysis orchestration
+│   ├── analyzer.py          # Main coordinator
+│   ├── project.py           # Project model
+│   ├── file_processor.py    # File discovery and reading
+│   ├── results.py           # Result data models
+│   ├── results_processor.py # Quality scores, hot spots, recommendations
+│   └── interfaces.py        # Interfaces and contracts
 │
-├── parser/                  # AST y entidades de código
+├── parser/                  # AST and code entities
 │   ├── ast_parser.py
 │   ├── astroid_visitor.py
 │   ├── code_entities.py
 │   └── node_visitor.py
 │
-├── metrics/                 # Sistema de métricas
-│   ├── base.py              # Interfaz base
-│   ├── registry.py          # Registro de métricas
-│   ├── engine.py            # Motor de cálculo
-│   ├── thresholds.py        # Umbrales y perfiles
-│   ├── complexity/          # Complejidad estructural y específicas de Python, Halstead
+├── metrics/                 # Metric system
+│   ├── base.py              # Base metric interface
+│   ├── registry.py          # Metric registry
+│   ├── engine.py            # Calculation engine
+│   ├── thresholds.py        # Thresholds and profiles
+│   ├── complexity/          # Structural, Python-specific, and Halstead metrics
 │   ├── coupling/            # fan_in_out, advanced_coupling
 │   ├── cohesion/            # lcom4
 │   ├── design/              # design_complexity
 │   └── size/                # lines_of_code, parameter_count
 │
 ├── reporters/
-│   ├── console_reporter.py  # Salida en consola
-│   ├── json_reporter.py     # Exportación JSON
-│   └── html/                # Informe HTML
-│       ├── html_reporter.py           # Punto de entrada: modelo → página
-│       ├── view_model.py              # Datos ya clasificados para la vista
-│       ├── page_layout.py             # Barra superior, barra lateral y vistas
+│   ├── console_reporter.py  # Console output
+│   ├── json_reporter.py     # JSON export
+│   └── html/                # HTML report
+│       ├── html_reporter.py           # Entry point: model → page
+│       ├── view_model.py              # Pre-classified view data
+│       ├── page_layout.py             # Top bar, sidebar, and views
 │       ├── html_renderer.py, html_formatter.py, icons.py
-│       ├── package_organizer.py       # Árbol jerárquico de paquetes
-│       ├── metrics_documentation.py   # Vista de metodología
+│       ├── package_organizer.py       # Hierarchical package tree
+│       ├── metrics_documentation.py   # Methodology view
 │       ├── static_assets.py
-│       └── static/                    # styles.css y scripts.js incrustados en el informe
+│       └── static/                    # Inlined styles.css and scripts.js
 │
 ├── services/
-│   ├── config_service.py    # Configuración (singleton)
+│   ├── config_service.py    # Configuration (singleton)
 │   └── logging_service.py   # Logging
 │
 ├── __main__.py              # python -m pypex
-└── cli.py                   # Interfaz de línea de comandos
+└── cli.py                   # Command-line interface
 ```
 
-Flujo de ejecución: la CLI procesa argumentos y configuración; `Analyzer` coordina el análisis; `FileProcessor` localiza y lee los archivos; el parser genera el AST y las entidades; el motor calcula las métricas registradas sobre cada entidad; y un reporter genera la salida.
+Execution flow: the CLI parses arguments and configuration; `Analyzer` orchestrates the run; `FileProcessor` discovers and reads files; the parser builds the AST and code entities; the engine computes registered metrics per entity; and the selected reporter renders the output.
 
-Los componentes `MetricsRegistry`, `ThresholdConfig` y `ConfigService` son singletons.
+`MetricsRegistry`, `ThresholdConfig`, and `ConfigService` are singletons.
 
 ---
 
 ## Testing
 
 ```bash
-uv run pytest                          # toda la suite, con cobertura (--cov=pypex)
-uv run pytest tests/unit/metrics/      # un subconjunto
-uv run pytest -m golden                # solo los tests de referencia
+uv run pytest                          # full suite with coverage (--cov=pypex)
+uv run pytest tests/unit/metrics/      # subset
+uv run pytest -m golden                # golden snapshot tests only
 ```
 
-`pyproject.toml` activa la cobertura por defecto y convierte las advertencias en errores (`filterwarnings = ["error"]`). La cobertura de líneas actual es del 96 %.
+`pyproject.toml` enables coverage by default and treats warnings as errors (`filterwarnings = ["error"]`). Current line coverage is 96%.
 
 ```text
 tests/
-├── conftest.py     # Restaura el MetricsRegistry global entre tests
-├── unit/           # Tests unitarios: core, metrics, parser, reporters, services, CLI
-├── integration/    # Tests end-to-end del CLI sobre el pipeline real
-└── golden/         # Tests de referencia sobre un corpus fijo
-    ├── corpus/     #   Código Python de entrada
-    ├── expected/   #   Snapshots de métricas esperadas
-    └── README.md   #   Cómo regenerarlos y diferencias conocidas con radon
+├── conftest.py     # Resets the global MetricsRegistry between tests
+├── unit/           # Unit tests: core, metrics, parser, reporters, services, CLI
+├── integration/    # End-to-end CLI tests against the full pipeline
+└── golden/         # Reference snapshot tests on a fixed corpus
+    ├── corpus/     #   Input Python files
+    ├── expected/   #   Expected metric snapshots
+    └── README.md   #   How to regenerate and known differences from radon
 ```
 
-Los tests `golden` fijan los resultados del pipeline completo y comparan la complejidad ciclomática con [radon](https://radon.readthedocs.io/); ver [`tests/golden/README.md`](tests/golden/README.md).
+Golden tests lock down the full pipeline output and cross-check cyclomatic complexity against [radon](https://radon.readthedocs.io/); see [`tests/golden/README.md`](tests/golden/README.md).
 
-### Calidad del código
+### Code Quality
 
 ```bash
-uv run ruff check .          # lint (incluye orden de imports)
-uv run ruff format --check . # formato
-uv run mypy pypex            # tipos
+uv run ruff check .          # lint (including import sorting)
+uv run ruff format --check . # formatting
+uv run mypy pypex            # type checking
 uv run pre-commit run --all-files
 ```
 
-La CI (`.github/workflows/ci.yml`) ejecuta lint, formato, mypy y la suite de tests en Python 3.12, 3.13 y 3.14.
+CI (`.github/workflows/ci.yml`) runs lint, formatting, mypy, build + wheel smoke tests, and the test suite on Python 3.12, 3.13, and 3.14.
 
 ---
 
-## Contribuir
+## Contributing
 
-1. Haz un fork del repositorio y crea una rama (`git checkout -b feature/nueva-metrica`).
-2. Desarrolla siguiendo las convenciones del proyecto: Ruff (formato y lint), docstrings estilo Google y tipos validados por mypy.
-3. Añade tests para el código nuevo.
-4. Ejecuta los tests y las validaciones de [Calidad del código](#calidad-del-código).
-5. Abre un Pull Request con una descripción clara del cambio. Si modifica snapshots `golden`, explica el motivo.
+1. Fork the repository and create a branch (`git checkout -b feature/new-metric`).
+2. Follow project conventions: Ruff (lint & format), Google-style docstrings, and mypy-clean type annotations.
+3. Add tests for new code.
+4. Run the test suite and [Code Quality](#code-quality) checks.
+5. Open a Pull Request with a clear description. If golden snapshots change, explain why.
 
-### Añadir una métrica
+### Adding a Metric
 
-Una métrica hereda de `BaseMetric`, calcula su valor por entidad, define sus umbrales por defecto y se registra en el `MetricsRegistry`:
+Subclass `BaseMetric`, compute its value per entity, define default thresholds, and register it in `MetricsRegistry`:
 
 ```python
 from pypex.metrics.base import BaseMetric
@@ -747,9 +746,9 @@ from pypex.metrics.registry import get_registry
 from pypex.parser.code_entities import Function
 
 
-class MiMetrica(BaseMetric):
+class MyMetric(BaseMetric):
     def __init__(self) -> None:
-        super().__init__("mi_metrica", "Descripción de mi métrica")
+        super().__init__("my_metric", "Description of my metric")
 
     def calculate_function(self, function: Function) -> float:
         return float(len(function.parameters))
@@ -758,24 +757,24 @@ class MiMetrica(BaseMetric):
         return {"low": 3.0, "medium": 5.0, "high": 7.0}
 
 
-get_registry().register_metric(MiMetrica())
+get_registry().register_metric(MyMetric())
 ```
 
-### Ideas futuras
+### Future Ideas
 
-- Sistema de plugins para métricas externas.
-- Integración con editores (VS Code, PyCharm).
-
----
-
-## Contacto
-
-**Alejandro Penalba Tarrida** · TFG, Universidad de Barcelona · [LinkedIn](https://www.linkedin.com/in/apentar/)
-
-Para informar de un error, abre una [issue](https://github.com/APenalba/TFG/issues) con la versión de PyPex y de Python, el comando completo, la salida de error y, si es posible, un fragmento de código que lo reproduzca.
+- Plugin system for external metrics.
+- Editor integrations (VS Code, PyCharm).
 
 ---
 
-## Licencia
+## Contact
 
-Distribuido bajo la licencia MIT; ver [LICENSE](LICENSE).
+**Alejandro Penalba Tarrida** · B.Sc. Thesis (TFG), University of Barcelona · [LinkedIn](https://www.linkedin.com/in/apentar/)
+
+To report a bug, open an [issue](https://github.com/APenalba/pypex/issues) with your PyPex and Python versions, the full command, the error output, and a minimal reproducible snippet if possible.
+
+---
+
+## License
+
+Distributed under the MIT License; see [LICENSE](LICENSE).
