@@ -751,11 +751,11 @@ class TestLinesOfCodeIntegration:
         self.factory = TestEntityFactory()
 
     def test_thresholds_configuration(self):
-        """Verifica que los umbrales están correctamente configurados."""
+        """Los umbrales por defecto son los documentados y crecientes."""
         thresholds = self.metric.get_thresholds()
 
-        assert isinstance(thresholds, dict)
-        # Verificar que hay umbrales para diferentes niveles
+        assert thresholds == {"low": 30.0, "medium": 75.0, "high": 150.0}
+        assert thresholds["low"] < thresholds["medium"] < thresholds["high"]
 
     def test_entity_threshold_scales(self):
         assert self.metric.get_thresholds_for_entity("class") == {
@@ -769,7 +769,11 @@ class TestLinesOfCodeIntegration:
             "high": 3000.0,
         }
         assert self.metric.interpret(201.0, entity_type="class") == "Media"
-        assert self.metric.interpret(501.0, entity_type="project") == "Media"
+        assert self.metric.interpret(501.0, entity_type="module") == "Media"
+        # El total de un proyecto no se compara con los umbrales de un módulo
+        assert self.metric.interpret(5001.0, entity_type="project") == "Baja"
+        # Sus componentes por módulo sí
+        assert self.metric.interpret(501.0, "avg_module_sloc", "project") == "Media"
 
     def test_function_entity_thresholds_honor_custom_config(self):
         from pypex.metrics.thresholds import get_threshold_config
@@ -788,17 +792,15 @@ class TestLinesOfCodeIntegration:
             get_config().reset_for_testing()
 
     def test_interpretation_with_known_values(self):
-        """Verifica interpretación con valores conocidos."""
-        test_values = [10.0, 50.0, 100.0, 500.0, 1000.0]
-
-        for value in test_values:
-            interpretation = self.metric.interpret(value)
-            assert isinstance(interpretation, str), (
-                f"Interpretación debe ser string para valor {value}"
-            )
-            assert len(interpretation) > 0, (
-                f"Interpretación no puede estar vacía para valor {value}"
-            )
+        """Cada valor cae en el nivel de su umbral (el umbral es el inicio del nivel)."""
+        assert self.metric.interpret(10.0) == "Baja"
+        assert self.metric.interpret(50.0) == "Media"
+        assert self.metric.interpret(100.0) == "Alta"
+        assert self.metric.interpret(150.0) == "Muy Alta"
+        assert self.metric.interpret(1000.0) == "Muy Alta"
+        # Las proporciones (0-1) no se comparan con umbrales de líneas
+        assert self.metric.interpret(0.9, "documentation_ratio", "module") == "Baja"
+        assert self.metric.interpret(0.9, "comment_ratio", "class") == "Baja"
 
     def test_realistic_project_analysis(self):
         """Test con análisis de proyecto realista."""

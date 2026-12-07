@@ -4,7 +4,7 @@ from collections.abc import Iterator
 
 from astroid import nodes as astroid_nodes
 
-from pypex.parser.code_entities import Function, Module
+from pypex.parser.code_entities import Class, Function, Module
 
 # Definiciones anidadas: los recorridos se detienen en ellas para no sumar su complejidad a la
 # función contenedora. Las lambdas en línea no se detienen porque forman parte de la expresión
@@ -170,3 +170,44 @@ def _is_stub_statement(statement: astroid_nodes.NodeNG) -> bool:
             return True
         case _:
             return False
+
+
+def is_interface_class(cls: Class) -> bool:
+    """Indica si la clase es una interfaz: abstracta (``ABC``, ``ABCMeta`` o con métodos
+    abstractos) o un ``Protocol`` explícito (``typing.Protocol`` o ``Protocol[T]``).
+
+    Args:
+        cls: Clase a comprobar.
+
+    Returns:
+        bool: ``True`` si la clase declara un contrato en vez de una implementación.
+    """
+    if getattr(cls, "is_abstract_class", False):
+        return True
+    bases = getattr(cls, "base_classes", None) or []
+    return any(_base_name(str(base)) == "Protocol" for base in bases)
+
+
+def _base_name(base: str) -> str:
+    """Nombre simple de una base, sin módulo ni parámetros genéricos (``Protocol[T]``)."""
+    return base.split("[", 1)[0].rsplit(".", 1)[-1]
+
+
+def is_irrefutable_pattern(pattern: astroid_nodes.NodeNG | None) -> bool:
+    """Indica si un patrón de ``case`` siempre coincide (no decide nada).
+
+    Son irrefutables ``_``, un nombre de captura (``case x``), su versión con ``as``
+    cuyo patrón interno es irrefutable (``case (_ as x)``) y un ``|`` con alguna
+    alternativa irrefutable (``case 1 | _``).
+
+    Args:
+        pattern: Patrón del ``case`` (``MatchCase.pattern``).
+
+    Returns:
+        bool: ``True`` si el patrón es irrefutable.
+    """
+    if isinstance(pattern, astroid_nodes.MatchAs):
+        return pattern.pattern is None or is_irrefutable_pattern(pattern.pattern)
+    if isinstance(pattern, astroid_nodes.MatchOr):
+        return any(is_irrefutable_pattern(alternative) for alternative in pattern.patterns)
+    return False

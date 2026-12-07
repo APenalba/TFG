@@ -8,6 +8,8 @@
       "abstractness": 0.0,
       "ca": 0.0,
       "ce": 1.0,
+      "ce_external": 1.0,
+      "ce_internal": 0.0,
       "distance_main_sequence": 0.0,
       "imports_count": 1.0,
       "instability": 1.0,

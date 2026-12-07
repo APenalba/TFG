@@ -481,24 +481,22 @@ class TestAdvancedCouplingIntegration:
         self.factory = TestEntityFactory()
 
     def test_thresholds_configuration(self):
-        """Verifica que los umbrales están correctamente configurados."""
+        """Los umbrales por defecto son los documentados y crecientes."""
         thresholds = self.metric.get_thresholds()
 
-        assert isinstance(thresholds, dict)
-        # Verificar que hay umbrales para diferentes niveles
+        assert thresholds == {"low": 5.0, "medium": 10.0, "high": 20.0}
+        assert thresholds["low"] < thresholds["medium"] < thresholds["high"]
 
     def test_interpretation_with_known_values(self):
-        """Verifica interpretación con valores conocidos."""
-        test_values = [0.0, 0.1, 0.3, 0.5, 0.7, 1.0]
-
-        for value in test_values:
-            interpretation = self.metric.interpret(value)
-            assert isinstance(interpretation, str), (
-                f"Interpretación debe ser string para valor {value}"
-            )
-            assert len(interpretation) > 0, (
-                f"Interpretación no puede estar vacía para valor {value}"
-            )
+        """Cada valor cae en el nivel de su umbral (el umbral es el inicio del nivel)."""
+        assert self.metric.interpret(3.0) == "Baja"
+        assert self.metric.interpret(5.0) == "Media"
+        assert self.metric.interpret(10.0) == "Alta"
+        assert self.metric.interpret(20.0) == "Muy Alta"
+        # La distancia a la secuencia principal (0-1) usa su propia escala
+        assert self.metric.interpret(0.1, "distance_main_sequence") == "Baja"
+        assert self.metric.interpret(0.5, "distance_main_sequence") == "Alta"
+        assert self.metric.interpret(0.8, entity_type="module") == "Muy Alta"
 
     def test_realistic_class_analysis(self):
         """Test con análisis de clase realista."""
@@ -674,13 +672,16 @@ class TestOwnClassCalls:
         assert result["external_classes_used"] == 2.0  # self.repo, cls.cache
         assert result["cbo"] == 2.0
 
-    def test_stdlib_calls_count_in_mpc_but_not_in_cbo(self):
+    def test_stdlib_calls_count_neither_in_mpc_nor_in_cbo(self):
         cls = Class(
             name="Svc",
             methods=[_method("a", {"logging.Logger.debug", "_io.open", "pathlib.Path.exists"})],
         )
         result = self.metric.calculate_class(cls)
-        assert result["mpc"] == 3.0
+        # La biblioteca estándar no es acoplamiento con otras clases (ni MPC ni CBO),
+        # aunque sí forma parte de la respuesta de la clase (RFC)
+        assert result["mpc"] == 0.0
+        assert result["rfc"] == 4.0
         assert result["external_classes_used"] == 0.0
         assert result["cbo"] == 0.0
 

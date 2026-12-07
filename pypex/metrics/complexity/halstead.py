@@ -25,6 +25,9 @@ from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
 
+# Tipos de entidad que informan el volumen de una sola función (los métodos también).
+_FUNCTION_ENTITY_TYPES = frozenset({"function", "method"})
+
 # Sentencias y expresiones cuyo único operador es su palabra clave
 _KEYWORD_OPERATORS: tuple[tuple[type[astroid_nodes.NodeNG], str], ...] = (
     (astroid_nodes.IfExp, "if-else"),
@@ -697,6 +700,12 @@ class HalsteadMetric(BaseMetric):
     def aggregate_result(
         result: float | dict[str, float] | None, entity_type: str | None = None
     ) -> float | None:
-        # Una función informa su volumen; clases, módulos y proyectos, el volumen medio
-        key = "volume" if entity_type == "function" else "avg_volume"
-        return aggregate_with_keys(result, (key,))
+        # Una función o método informa su volumen; clases, módulos y proyectos, el volumen
+        # medio. Sin la clave esperada no se suman los 11 componentes (volumen, esfuerzo,
+        # tiempo...): se usa el otro volumen disponible.
+        keys = (
+            ("volume", "avg_volume")
+            if entity_type in _FUNCTION_ENTITY_TYPES
+            else ("avg_volume", "volume")
+        )
+        return aggregate_with_keys(result, keys)

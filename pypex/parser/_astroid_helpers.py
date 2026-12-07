@@ -9,6 +9,7 @@ Classes:
     FunctionBodyStats: Recuentos y nombres del cuerpo de una función
 """
 
+import tokenize
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -68,6 +69,14 @@ _NON_INHERITED_LINE_ATTRIBUTES = ("tolineno", "end_lineno", "end_col_offset", "c
 # Decoradores que determinan el tipo de un método, en orden de prioridad.
 _METHOD_KIND_DECORATORS = ("staticmethod", "classmethod", "property")
 
+# Decoradores de ``abc`` que declaran un método abstracto.
+_ABSTRACT_DECORATORS = (
+    "abstractmethod",
+    "abstractproperty",
+    "abstractclassmethod",
+    "abstractstaticmethod",
+)
+
 
 def iter_scope_statements(
     statements: Iterable[astroid_nodes.NodeNG],
@@ -104,22 +113,51 @@ def infer_first(node: astroid_nodes.NodeNG) -> Any | None:
 # --- Líneas de código ---------------------------------------------------------------------
 
 
+def read_source_lines(path: Path) -> list[str]:
+    """Líneas del archivo respetando su codificación declarada (PEP 263, ``tokenize.open``).
+
+    Raises:
+        OSError, SyntaxError, UnicodeError o LookupError si no se puede leer o decodificar.
+    """
+    with tokenize.open(path) as file:
+        return file.readlines()
+
+
+def docstring_line_count(docstring_node: astroid_nodes.Const | None, lines: range) -> int:
+    """Líneas físicas que ocupa el docstring (con sus líneas en blanco internas).
+
+    Se usa el rango de líneas del nodo; si no es válido, el número de líneas de su valor.
+    """
+    if docstring_node is None or not isinstance(docstring_node.value, str):
+        return 0
+    if lines and lines.start > 0:
+        return len(lines)
+    return len(docstring_node.value.splitlines())
+
+
 def count_source_lines(lines: list[str], start_line: int, docstring_lines: range) -> dict[str, int]:
     """Clasifica ``lines`` en código, comentarios y líneas en blanco.
+
+    Las líneas del docstring (también las que están en blanco) no cuentan como código,
+    comentario ni línea en blanco: ya se cuentan en ``docstring_sloc``.
 
     Args:
         lines: Líneas de la entidad.
         start_line: Número de línea de la primera de ellas.
-        docstring_lines: Líneas que ocupa el docstring (no cuentan como código ni comentario).
+        docstring_lines: Líneas que ocupa el docstring.
     """
     counts = {"source_lines_of_code": 0, "comment_sloc": 0, "blank_lines_count": 0}
     for line_no, line in enumerate(lines, start_line):
+        if line_no in docstring_lines:
+            continue
         stripped = line.strip()
         if not stripped:
-            counts["blank_lines_count"] += 1
-        elif line_no not in docstring_lines:
-            key = "comment_sloc" if stripped.startswith("#") else "source_lines_of_code"
-            counts[key] += 1
+            key = "blank_lines_count"
+        elif stripped.startswith("#"):
+            key = "comment_sloc"
+        else:
+            key = "source_lines_of_code"
+        counts[key] += 1
     return counts
 
 
@@ -478,9 +516,15 @@ class CallResolver:
 def decorator_parts(
     expr_node: astroid_nodes.NodeNG,
 ) -> tuple[str, list[str], astroid_nodes.NodeNG]:
-    """Nombre, argumentos y nodo a inferir de la expresión de un decorador."""
+    """Nombre, argumentos y nodo a inferir de la expresión de un decorador.
+
+    Los argumentos se devuelven como texto en el orden de la llamada: primero los
+    posicionales (``*args`` incluido) y después los nombrados (``clave=valor`` y
+    ``**kwargs``).
+    """
     if isinstance(expr_node, astroid_nodes.Call):
         args = [arg_node.as_string() for arg_node in expr_node.args]
+        args.extend(keyword.as_string() for keyword in expr_node.keywords or ())
         return expr_node.func.as_string(), args, expr_node.func
     return expr_node.as_string(), [], expr_node
 
@@ -558,25 +602,18 @@ def _assigned_instance_attributes(
     method_node: astroid_nodes.FunctionDef | astroid_nodes.AsyncFunctionDef,
     instance_name: str,
 ) -> Iterator[str]:
-    """Atributos asignados como ``<instance_name>.attr = ...`` (o anotados) en el método.
+    """Atributos asignados como ``<instance_name>.attr`` en el método.
 
-    No se desciende en funciones ni clases anidadas: su primer parámetro no es la instancia.
+    Cubre cualquier destino de asignación: ``self.a = ...``, anotaciones (``self.a: int``),
+    desempaquetado (``self.a, self.b = ...``, también anidado o con ``*``), asignación
+    aumentada (``self.a += 1``) y destinos de ``for``/``with``. No se desciende en
+    funciones ni clases anidadas: su primer parámetro no es la instancia.
     """
-    for assign_node in method_node.nodes_of_class(
-        (astroid_nodes.Assign, astroid_nodes.AnnAssign), skip_klass=_NESTED_DEFINITION_NODES
+    for target in method_node.nodes_of_class(
+        astroid_nodes.AssignAttr, skip_klass=_NESTED_DEFINITION_NODES
     ):
-        targets = (
-            assign_node.targets
-            if isinstance(assign_node, astroid_nodes.Assign)
-            else [assign_node.target]
-        )
-        for target in targets:
-            if (
-                isinstance(target, astroid_nodes.AssignAttr)
-                and isinstance(target.expr, astroid_nodes.Name)
-                and target.expr.name == instance_name
-            ):
-                yield target.attrname
+        if isinstance(target.expr, astroid_nodes.Name) and target.expr.name == instance_name:
+            yield target.attrname
 
 
 def defined_instance_attributes(cls_node: astroid_nodes.ClassDef) -> set[str]:
@@ -633,26 +670,67 @@ def _mro_qnames(cls_node: astroid_nodes.ClassDef) -> list[str]:
     return mro_qnames
 
 
-def _decorator_matches(decorator: DecoratorEntity, name: str) -> bool:
-    """True si el decorador se llama ``name`` o su nombre cualificado termina en ``name``."""
-    return decorator.name == name or bool(
-        decorator.qualified_name and decorator.qualified_name.endswith(name)
-    )
+def _decorator_matches(decorator: DecoratorEntity, name: str, module: str = "builtins") -> bool:
+    """True si el decorador es ``name`` del módulo ``module``.
+
+    Coincide el nombre simple (``@property``), el nombre con el módulo (``@abc.abstractmethod``,
+    útil si la inferencia falla) o el nombre cualificado inferido (``builtins.property``).
+    No basta con que el nombre termine igual: ``functools.cached_property`` o
+    ``custom_property`` no son ``property``.
+    """
+    full_name = f"{module}.{name}"
+    return decorator.name in (name, full_name) or decorator.qualified_name == full_name
 
 
 def _is_dataclass(decorators: list[DecoratorEntity]) -> bool:
-    return any(
-        dec.name == "dataclass"
-        or bool(dec.qualified_name and "dataclasses.dataclass" in dec.qualified_name)
-        for dec in decorators
-    )
+    return any(_decorator_matches(dec, "dataclass", "dataclasses") for dec in decorators)
 
 
 def _is_abstract_method(method: Function) -> bool:
     return any(
-        dec.name == "abstractmethod"
-        or bool(dec.qualified_name and "abc.abstractmethod" in dec.qualified_name)
+        _decorator_matches(dec, name, "abc")
         for dec in method.decorators
+        for name in _ABSTRACT_DECORATORS
+    )
+
+
+def _is_abc_metaclass(expr_node: astroid_nodes.NodeNG) -> bool:
+    """True si la expresión de la metaclase es ``ABCMeta`` (por nombre o inferida)."""
+    if expr_node.as_string().rsplit(".", 1)[-1] == "ABCMeta":
+        return True
+    try:
+        inferred = infer_first(expr_node)
+    except astroid.InferenceError:
+        return False
+    return inferred is not None and getattr(inferred, "qname", lambda: "")() == "abc.ABCMeta"
+
+
+def _has_abc_metaclass(cls_node: astroid_nodes.ClassDef) -> bool:
+    """True si la clase declara ``metaclass=ABCMeta``.
+
+    Se mira el argumento ``metaclass`` de ``keywords`` y, como astroid lo retira de ahí
+    al construir el nodo, también la expresión que guarda aparte (``_metaclass``).
+    """
+    metaclass_exprs = [
+        keyword.value
+        for keyword in getattr(cls_node, "keywords", None) or ()
+        if keyword.arg == "metaclass"
+    ]
+    declared = getattr(cls_node, "_metaclass", None)
+    if isinstance(declared, astroid_nodes.NodeNG):
+        metaclass_exprs.append(declared)
+    return any(_is_abc_metaclass(expr) for expr in metaclass_exprs)
+
+
+def _is_abstract_class(
+    cls_node: astroid_nodes.ClassDef, base_qnames: list[str], abstract_methods: list[str]
+) -> bool:
+    """True si la clase tiene métodos abstractos, hereda de ``ABC`` o usa ``ABCMeta``."""
+    abc_bases = ("abc.ABC", "ABC", "abc.ABCMeta", "ABCMeta")
+    return (
+        bool(abstract_methods)
+        or any(base in abc_bases for base in base_qnames)
+        or _has_abc_metaclass(cls_node)
     )
 
 
@@ -669,7 +747,10 @@ def _is_exception_class(mro_qnames: list[str], base_qnames: list[str]) -> bool:
 
 
 def _method_kind(method: Function) -> str | None:
-    """Tipo de método según el primer decorador reconocido (static, class o property)."""
+    """Tipo de método según el primer decorador reconocido (static, class o property).
+
+    Solo cuentan los builtins: ``functools.cached_property`` no es una ``property``.
+    """
     for dec in method.decorators:
         for kind in _METHOD_KIND_DECORATORS:
             if _decorator_matches(dec, kind):
@@ -700,9 +781,7 @@ def class_trait_fields(
     abstract_methods = [m.name for m in methods if _is_abstract_method(m)]
     method_kinds = _count_method_kinds(methods)
     return {
-        # La comprobación de ABCMeta como metaclase es aproximada (solo mira las bases)
-        "is_abstract_class": bool(abstract_methods)
-        or ("abc.ABC" in base_qnames or "ABCMeta" in base_qnames),
+        "is_abstract_class": _is_abstract_class(cls_node, base_qnames, abstract_methods),
         "abstract_methods_list": abstract_methods,
         "is_dataclass": _is_dataclass(decorators),
         "is_exception_class": _is_exception_class(mro_qnames, base_qnames),

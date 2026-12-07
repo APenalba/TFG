@@ -439,24 +439,19 @@ class TestFanInOutIntegration:
         self.factory = TestEntityFactory()
 
     def test_thresholds_configuration(self):
-        """Verifica que los umbrales están correctamente configurados."""
+        """Los umbrales por defecto son los documentados y crecientes."""
         thresholds = self.metric.get_thresholds()
 
-        assert isinstance(thresholds, dict)
-        # Verificar que hay umbrales para diferentes niveles
+        assert thresholds == {"low": 5.0, "medium": 10.0, "high": 20.0}
+        assert thresholds["low"] < thresholds["medium"] < thresholds["high"]
 
     def test_interpretation_with_known_values(self):
-        """Verifica interpretación con valores conocidos."""
-        test_values = [0.0, 1.0, 3.0, 5.0, 10.0, 15.0, 20.0]
-
-        for value in test_values:
-            interpretation = self.metric.interpret(value)
-            assert isinstance(interpretation, str), (
-                f"Interpretación debe ser string para valor {value}"
-            )
-            assert len(interpretation) > 0, (
-                f"Interpretación no puede estar vacía para valor {value}"
-            )
+        """Cada valor cae en el nivel de su umbral (el umbral es el inicio del nivel)."""
+        assert self.metric.interpret(0.0) == "Baja"
+        assert self.metric.interpret(4.0) == "Baja"
+        assert self.metric.interpret(5.0) == "Media"
+        assert self.metric.interpret(15.0) == "Alta"
+        assert self.metric.interpret(20.0) == "Muy Alta"
 
     def test_realistic_function_analysis(self):
         """Test con análisis de función realista."""
