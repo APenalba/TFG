@@ -29,6 +29,46 @@ from pypex.services.logging_service import get_logger
 logger = get_logger(__name__)
 
 
+def _require_arguments(
+    path: str | Path, file_processor: IFileProcessor, ast_parser: IASTParser
+) -> None:
+    """Lanza ``ValueError`` si falta alguno de los argumentos obligatorios del proyecto."""
+    required = (
+        (path, "La ruta no puede estar vacía"),
+        (file_processor, "file_processor es requerido"),
+        (ast_parser, "ast_parser es requerido"),
+    )
+    for value, message in required:
+        if not value:
+            raise ValueError(message)
+
+
+def _validate_python_file(path: Path) -> None:
+    """Valida que ``path`` sea un archivo Python accesible (avisa si está vacío).
+
+    Raises:
+        ValueError: Si no es un archivo ``.py`` o no se puede acceder a él.
+    """
+    if path.suffix != ".py":
+        raise ValueError(f"El archivo {path} no es un archivo Python")
+    try:
+        is_empty = path.stat().st_size == 0
+    except OSError as e:
+        raise ValueError(f"No se puede acceder al archivo {path}: {e}") from e
+    if is_empty:
+        logger.warning(f"El archivo {path} está vacío")
+
+
+def _module_parts(relative_path: Path) -> list[str]:
+    """Partes del nombre de módulo de una ruta relativa (sin ``.py`` ni ``__init__``)."""
+    parts = list(relative_path.parts)
+    if parts[-1].endswith(".py"):
+        parts[-1] = parts[-1][:-3]
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    return parts
+
+
 class Project(IProject):
     """Clase que maneja la estructura y el análisis de un proyecto Python completo.
 
@@ -52,33 +92,24 @@ class Project(IProject):
         file_processor: IFileProcessor,
         ast_parser: IASTParser,
         name: str | None = None,
-        ignore_patterns: list[str] | None = None,
-        max_file_size: int = 1024 * 1024,  # 1MB por defecto
     ):
         """Inicializa un proyecto para análisis.
+
+        Los patrones de exclusión y el tamaño máximo de archivo los aplica el
+        ``file_processor`` recibido, que ya los tiene configurados.
 
         Args:
             path: Ruta al directorio raíz del proyecto o archivo individual.
             file_processor: Procesador de archivos a utilizar.
             ast_parser: Parser AST a utilizar.
             name: Nombre del proyecto. Si no se proporciona, se usa el nombre del directorio.
-            ignore_patterns: Lista de patrones glob para ignorar archivos/directorios.
-                            Se ignora si se pasa, el file_processor ya tiene sus patrones.
-            max_file_size: Tamaño máximo de archivo a procesar en bytes.
-                          Se ignora si se pasa, el file_processor ya tiene su límite.
 
         Raises:
+            ValueError: Si falta algún argumento o el archivo no es Python válido.
             FileNotFoundError: Si la ruta no existe.
-            ValueError: Si el archivo no es Python válido.
             InvalidProjectError: Si no se encuentran archivos Python válidos.
         """
-        # Validación de argumentos
-        if not path:
-            raise ValueError("La ruta no puede estar vacía")
-        if not file_processor:
-            raise ValueError("file_processor es requerido")
-        if not ast_parser:
-            raise ValueError("ast_parser es requerido")
+        _require_arguments(path, file_processor, ast_parser)
 
         self._path = Path(path).resolve()
         self._validate_path()
@@ -90,20 +121,22 @@ class Project(IProject):
         self.modules: dict[str, Module] = {}
         self.errors: list[AnalysisError] = []
 
-        # Cargar archivos del proyecto
+        self._initialize_files()
+        logger.info(f"Proyecto '{self._name}' inicializado con {len(self._python_files)} archivos")
+
+    def _initialize_files(self) -> None:
+        """Carga los archivos del proyecto; cualquier fallo se notifica como proyecto inválido.
+
+        Raises:
+            InvalidProjectError: Si no hay archivos Python o no se pudieron buscar.
+        """
         try:
             self._load_project_files()
-            if not self._python_files:
-                raise InvalidProjectError(
-                    f"No se encontraron archivos Python válidos en {self._path}"
-                )
+        except InvalidProjectError:
+            raise
         except Exception as e:
-            if isinstance(e, InvalidProjectError):
-                raise
-            logger.error(f"Error inicializando proyecto en {self._path}: {str(e)}")
-            raise InvalidProjectError(f"Error al inicializar proyecto: {str(e)}") from e
-
-        logger.info(f"Proyecto '{self._name}' inicializado con {len(self._python_files)} archivos")
+            logger.error(f"Error inicializando proyecto en {self._path}: {e}")
+            raise InvalidProjectError(f"Error al inicializar proyecto: {e}") from e
 
     def _validate_path(self) -> None:
         """Valida que la ruta sea válida y accesible.
@@ -116,21 +149,11 @@ class Project(IProject):
         if not self._path.exists():
             raise FileNotFoundError(f"La ruta {self._path} no existe")
 
-        # Verificar permisos de lectura
         if not os.access(self._path, os.R_OK):
             raise PermissionError(f"Sin permisos de lectura en {self._path}")
 
-        # Si es un archivo, verificar que sea Python
         if self._path.is_file():
-            if self._path.suffix != ".py":
-                raise ValueError(f"El archivo {self._path} no es un archivo Python")
-
-            # Verificar que el archivo no esté vacío o corrupto
-            try:
-                if self._path.stat().st_size == 0:
-                    logger.warning(f"El archivo {self._path} está vacío")
-            except OSError as e:
-                raise ValueError(f"No se puede acceder al archivo {self._path}: {e}") from e
+            _validate_python_file(self._path)
 
     def _generate_project_name(self) -> str:
         """Genera un nombre de proyecto basado en la ruta.
@@ -208,41 +231,34 @@ class Project(IProject):
         Raises:
             ValueError: Si file_path no es relativo al proyecto.
         """
-        if not isinstance(file_path, Path):
-            file_path = Path(file_path)
-
         # Si es un archivo individual, solo usar el nombre del archivo
         if self.path.is_file():
             return self.path.stem
 
-        # Verificar que el archivo esté dentro del proyecto
-        # self.path ya está resuelto: resolver también file_path para que rutas relativas
-        # (o con enlaces simbólicos) se comparen con la misma base. Si un enlace simbólico
-        # apunta fuera del proyecto, se recurre a la ruta léxica absoluta.
+        parts = _module_parts(self._relative_to_project(Path(file_path)))
+        # Si no quedan partes (``__init__.py`` en la raíz), usar el nombre del directorio
+        return ".".join(parts) if parts else self.path.name
+
+    def _relative_to_project(self, file_path: Path) -> Path:
+        """Ruta de ``file_path`` relativa a la raíz del proyecto.
+
+        ``self.path`` ya está resuelto: se resuelve también ``file_path`` para que rutas
+        relativas (o con enlaces simbólicos) se comparen con la misma base. Si un enlace
+        simbólico apunta fuera del proyecto, se recurre a la ruta léxica absoluta.
+
+        Raises:
+            ValueError: Si ``file_path`` no está dentro del proyecto.
+        """
         try:
-            rel_path = file_path.resolve().relative_to(self.path)
+            return file_path.resolve().relative_to(self.path)
         except ValueError:
-            try:
-                rel_path = Path(os.path.abspath(file_path)).relative_to(self.path)
-            except ValueError as e:
-                raise ValueError(
-                    f"El archivo {file_path} no está dentro del proyecto {self.path}"
-                ) from e
-
-        # Convertir path a notación de punto, excluyendo la extensión .py
-        parts = list(rel_path.parts)
-        if parts[-1].endswith(".py"):
-            parts[-1] = parts[-1][:-3]  # Quitar la extensión .py
-
-        # Ignorar __init__.py en el nombre del módulo
-        if parts[-1] == "__init__":
-            parts = parts[:-1]
-
-        # Si no quedan partes, usar el nombre del directorio padre
-        if not parts:
-            return self.path.name
-
-        return ".".join(parts)
+            pass
+        try:
+            return Path(os.path.abspath(file_path)).relative_to(self.path)
+        except ValueError as e:
+            raise ValueError(
+                f"El archivo {file_path} no está dentro del proyecto {self.path}"
+            ) from e
 
     def parse_file(self, file_path: Path) -> Module | None:
         """Parsea un archivo Python y crea un objeto Module completo.
@@ -262,34 +278,33 @@ class Project(IProject):
 
         try:
             source = self._read_module_source(file_path)
-            if source is None:
-                return None
-
-            module = Module(
-                name=self.get_module_name(file_path),
-                line_start=1,
-                line_end=len(source.splitlines()) if source else 0,
-                source_file=file_path,
-                path=file_path,
-            )
-            try:
-                module = self._analyze_with_astroid(module, file_path, source)
-            except Exception as e:
-                logger.warning(
-                    f"Error con Astroid en {file_path}: {str(e)}. Usando información básica."
-                )
-                self._add_parsing_error(
-                    file_path, f"Análisis avanzado falló: {str(e)}", ErrorSeverity.WARNING
-                )
-                self._apply_ast_fallback(module, file_path, source)
-
-            logger.debug(f"Archivo {file_path} parseado correctamente")
-            return module
-
+            module = None if source is None else self._build_module(file_path, source)
         except Exception as e:
-            logger.error(f"Error crítico parseando {file_path}: {str(e)}")
-            self._add_parsing_error(file_path, f"Error crítico: {str(e)}")
-            return None
+            logger.error(f"Error crítico parseando {file_path}: {e}")
+            self._add_parsing_error(file_path, f"Error crítico: {e}")
+            module = None
+        return module
+
+    def _build_module(self, file_path: Path, source: str) -> Module:
+        """Crea el módulo de ``file_path`` y lo completa con Astroid o, si falla, con AST."""
+        module = Module(
+            name=self.get_module_name(file_path),
+            line_start=1,
+            line_end=len(source.splitlines()) if source else 0,
+            source_file=file_path,
+            path=file_path,
+        )
+        try:
+            module = self._analyze_with_astroid(module, file_path, source)
+        except Exception as e:
+            logger.warning(f"Error con Astroid en {file_path}: {e}. Usando información básica.")
+            self._add_parsing_error(
+                file_path, f"Análisis avanzado falló: {e}", ErrorSeverity.WARNING
+            )
+            self._apply_ast_fallback(module, file_path, source)
+
+        logger.debug(f"Archivo {file_path} parseado correctamente")
+        return module
 
     def _read_module_source(self, file_path: Path) -> str | None:
         """Lee el código fuente del archivo; registra el error y devuelve None si no puede."""

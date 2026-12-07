@@ -78,17 +78,67 @@ def _translate_wildcard(pattern: str, i: int) -> tuple[str, int]:
     """
     ch = pattern[i]
     if ch == "*":
-        n = len(pattern)
-        while i < n and pattern[i] == "*":
-            i += 1
-        return "[^/]*", i
-    if ch == "?":
-        return "[^/]", i + 1
-    if ch == "[":
-        bracket = _translate_bracket(pattern, i)
-        if bracket is not None:
-            return bracket
-    return re.escape(ch), i + 1
+        translated = "[^/]*", _skip_stars(pattern, i)
+    elif ch == "?":
+        translated = "[^/]", i + 1
+    else:
+        bracket = _translate_bracket(pattern, i) if ch == "[" else None
+        translated = bracket if bracket is not None else (re.escape(ch), i + 1)
+    return translated
+
+
+def _skip_stars(pattern: str, i: int) -> int:
+    """Índice del primer carácter distinto de ``*`` desde ``i``."""
+    n = len(pattern)
+    while i < n and pattern[i] == "*":
+        i += 1
+    return i
+
+
+def _translate_segment(pattern: str) -> str:
+    """Traduce un patrón sin ``/`` (comodines y literales) a regex."""
+    pieces: list[str] = []
+    i = 0
+    while i < len(pattern):
+        piece, i = _translate_wildcard(pattern, i)
+        pieces.append(piece)
+    return "".join(pieces)
+
+
+def _translate_path(pattern: str) -> str:
+    """Traduce un patrón con ``/`` a regex, con la semántica de ``**`` de ``glob_to_regex``."""
+    out: list[str] = []
+    i = 0
+    n = len(pattern)
+    while i < n:
+        if i == 0 and pattern.startswith("**/"):
+            out.append("(?:.+/)?")
+            i += 3
+        elif pattern.startswith("/**/", i):
+            out.append("(?:/.+/|/)")
+            i += 4
+        elif pattern.startswith("/**", i) and i + 3 == n:
+            out.append("(?:/.*)?")
+            i += 3
+        else:
+            piece, i = _translate_wildcard(pattern, i)
+            out.append(piece)
+    return "".join(out)
+
+
+def _normalize_glob(pattern: str) -> tuple[str, bool, bool]:
+    """Normaliza un patrón glob a formato POSIX sin ``./``, ``/`` inicial ni final.
+
+    Returns:
+        Tupla (patrón normalizado, solo directorios, anclado a la raíz).
+    """
+    normalized = pattern.strip().replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    dir_only = normalized.endswith("/")
+    normalized = normalized.rstrip("/")
+    anchored = normalized.startswith("/")
+    return normalized.lstrip("/"), dir_only, anchored
 
 
 def glob_to_regex(pattern: str) -> str | None:
@@ -112,46 +162,45 @@ def glob_to_regex(pattern: str) -> str | None:
     Returns:
         str | None: Fuente de la regex, o None si el patrón está vacío.
     """
-    normalized = pattern.strip().replace("\\", "/")
-    while normalized.startswith("./"):
-        normalized = normalized[2:]
-    dir_only = normalized.endswith("/")
-    normalized = normalized.rstrip("/")
-    anchored = normalized.startswith("/")
-    normalized = normalized.lstrip("/")
+    normalized, dir_only, anchored = _normalize_glob(pattern)
     if not normalized:
-        return None
+        regex = None
+    elif "/" not in normalized and not anchored:
+        regex = f"(?:^|/){_translate_segment(normalized)}(?:/|$)"
+    elif normalized == "**":
+        regex = "^.*$"
+    else:
+        body = _translate_path(normalized)
+        regex = f"^{body}(?:/.*)?$" if dir_only else f"^{body}$"
+    return regex
 
-    if "/" not in normalized and not anchored:
-        segment: list[str] = []
-        i = 0
-        while i < len(normalized):
-            piece, i = _translate_wildcard(normalized, i)
-            segment.append(piece)
-        return f"(?:^|/){''.join(segment)}(?:/|$)"
 
-    if normalized == "**":
-        return "^.*$"
+def _ensure_existing_file(path: Path, file_path: str | Path) -> None:
+    """Lanza ``FileNotFoundError`` si ``path`` no existe o no es un archivo."""
+    if not path.exists() or not path.is_file():
+        logger.error(f"El archivo {file_path} no existe o no es un archivo")
+        raise FileNotFoundError(f"El archivo {file_path} no existe")
 
-    out: list[str] = []
-    i = 0
-    n = len(normalized)
-    while i < n:
-        if i == 0 and normalized.startswith("**/"):
-            out.append("(?:.+/)?")
-            i += 3
-        elif normalized.startswith("/**/", i):
-            out.append("(?:/.+/|/)")
-            i += 4
-        elif normalized.startswith("/**", i) and i + 3 == n:
-            out.append("(?:/.*)?")
-            i += 3
-        else:
-            piece, i = _translate_wildcard(normalized, i)
-            out.append(piece)
 
-    body = "".join(out)
-    return f"^{body}(?:/.*)?$" if dir_only else f"^{body}$"
+def _read_text(path: Path, encoding: str) -> str:
+    """Lee el archivo completo con ``encoding``."""
+    with open(path, encoding=encoding) as f:
+        content = f.read()
+    logger.debug(f"Archivo leído con {encoding}: {len(content)} caracteres")
+    return content
+
+
+def _read_latin1(path: Path, file_path: str | Path) -> str:
+    """Relee con latin-1 un archivo que no es UTF-8 válido.
+
+    Raises:
+        ValueError: Si tampoco se puede leer con latin-1.
+    """
+    try:
+        return _read_text(path, "latin-1")
+    except Exception as e:
+        logger.error(f"No se puede leer el archivo {file_path} con ninguna codificación: {e}")
+        raise ValueError(f"No se puede leer el archivo {file_path}: {e}") from e
 
 
 class FileProcessor(IFileProcessor):
@@ -283,9 +332,6 @@ class FileProcessor(IFileProcessor):
             FileNotFoundError: Si la ruta no existe.
         """
         path_obj = Path(path).resolve()
-        # Para un archivo suelto la raíz es su directorio, de modo que solo cuenta su nombre.
-        scan_root_abs = path_obj.parent if path_obj.is_file() else path_obj
-
         logger.debug(f"Iniciando búsqueda de archivos Python en: {path_obj}")
 
         if not path_obj.exists():
@@ -293,45 +339,52 @@ class FileProcessor(IFileProcessor):
             raise FileNotFoundError(f"La ruta {path} no existe")
 
         if path_obj.is_file():
-            if path_obj.suffix == ".py" and not self.should_ignore(path_obj, scan_root_abs):
-                logger.debug(f"Archivo Python individual encontrado: {path_obj}")
-                return [path_obj]
-            logger.debug(f"Archivo ignorado o no es Python: {path_obj}")
-            return []
+            python_files = self._single_python_file(path_obj)
+        else:
+            python_files = self._walk_python_files(path_obj)
+        return python_files
 
-        python_files = []
-        logger.debug(f"Explorando directorio recursivamente: {path_obj}")
+    def _single_python_file(self, file_path: Path) -> list[Path]:
+        """``[file_path]`` si es un archivo Python no ignorado; si no, lista vacía.
 
-        for root, dirs, files in os.walk(path_obj):
-            current_root_path = Path(root)
+        Para un archivo suelto la raíz del escaneo es su directorio, de modo que solo
+        cuenta su nombre.
+        """
+        if file_path.suffix == ".py" and not self.should_ignore(file_path, file_path.parent):
+            logger.debug(f"Archivo Python individual encontrado: {file_path}")
+            return [file_path]
+        logger.debug(f"Archivo ignorado o no es Python: {file_path}")
+        return []
 
-            # Filtrar directorios a ignorar
-            initial_dirs_count = len(dirs)
-            dirs[:] = [
-                d for d in dirs if not self.should_ignore(current_root_path / d, scan_root_abs)
-            ]
-            ignored_dirs_count = initial_dirs_count - len(dirs)
-            if ignored_dirs_count > 0:
-                logger.debug(f"Ignorados {ignored_dirs_count} directorios en {current_root_path}")
-
-            # Añadir archivos Python no ignorados
-            files_found_in_dir = 0
-            for file in files:
-                if file.endswith(".py"):
-                    file_path = current_root_path / file
-                    if not self.should_ignore(file_path, scan_root_abs):
-                        python_files.append(file_path)
-                        files_found_in_dir += 1
-
-            if files_found_in_dir > 0:
-                logger.debug(
-                    f"Encontrados {files_found_in_dir} archivos Python en {current_root_path}"
-                )
-
+    def _walk_python_files(self, scan_root: Path) -> list[Path]:
+        """Archivos Python no ignorados bajo ``scan_root``, sin entrar en directorios ignorados."""
+        logger.debug(f"Explorando directorio recursivamente: {scan_root}")
+        python_files: list[Path] = []
+        for root, dirs, files in os.walk(scan_root):
+            current_root = Path(root)
+            # Filtrar en sitio para que os.walk no descienda a los directorios ignorados
+            dirs[:] = self._kept_directories(current_root, dirs, scan_root)
+            python_files.extend(self._python_files_in(current_root, files, scan_root))
         logger.info(
             f"Búsqueda completada: {len(python_files)} archivos Python encontrados en total"
         )
         return python_files
+
+    def _kept_directories(self, current_root: Path, dirs: list[str], scan_root: Path) -> list[str]:
+        """Subdirectorios de ``current_root`` que no se ignoran."""
+        kept = [d for d in dirs if not self.should_ignore(current_root / d, scan_root)]
+        ignored_count = len(dirs) - len(kept)
+        if ignored_count > 0:
+            logger.debug(f"Ignorados {ignored_count} directorios en {current_root}")
+        return kept
+
+    def _python_files_in(self, current_root: Path, files: list[str], scan_root: Path) -> list[Path]:
+        """Archivos Python de ``current_root`` que no se ignoran."""
+        candidates = (current_root / name for name in files if name.endswith(".py"))
+        found = [path for path in candidates if not self.should_ignore(path, scan_root)]
+        if found:
+            logger.debug(f"Encontrados {len(found)} archivos Python en {current_root}")
+        return found
 
     def read_file(self, file_path: str | Path) -> str:
         """Lee el contenido de un archivo.
@@ -346,33 +399,17 @@ class FileProcessor(IFileProcessor):
             FileNotFoundError: Si el archivo no existe.
         """
         path = Path(file_path)
-
         logger.debug(f"Leyendo archivo: {path}")
-
-        if not path.exists() or not path.is_file():
-            logger.error(f"El archivo {file_path} no existe o no es un archivo")
-            raise FileNotFoundError(f"El archivo {file_path} no existe")
+        _ensure_existing_file(path, file_path)
 
         try:
-            with open(path, encoding="utf-8") as f:
-                content = f.read()
-            logger.debug(f"Archivo leído correctamente con UTF-8: {len(content)} caracteres")
-            return content
+            return _read_text(path, "utf-8")
         except UnicodeDecodeError as e:
             logger.warning(f"Error de codificación UTF-8 en {path}: {e}. Intentando con latin-1")
-            try:
-                with open(path, encoding="latin-1") as f:
-                    content = f.read()
-                logger.debug(f"Archivo leído con latin-1: {len(content)} caracteres")
-                return content
-            except Exception as e:
-                logger.error(
-                    f"No se puede leer el archivo {file_path} con ninguna codificación: {str(e)}"
-                )
-                raise ValueError(f"No se puede leer el archivo {file_path}: {str(e)}") from e
+            return _read_latin1(path, file_path)
         except Exception as e:
-            logger.error(f"Error inesperado leyendo {file_path}: {str(e)}")
-            raise ValueError(f"Error al leer el archivo {file_path}: {str(e)}") from e
+            logger.error(f"Error inesperado leyendo {file_path}: {e}")
+            raise ValueError(f"Error al leer el archivo {file_path}: {e}") from e
 
     def process_file(self, file_path: str | Path) -> dict[str, Any]:
         """Procesa un archivo Python y extrae su información estructural.
@@ -388,25 +425,18 @@ class FileProcessor(IFileProcessor):
             ParsingError: Si hay errores al parsear el archivo
         """
         path = Path(file_path)
-        if not path.exists() or not path.is_file():
-            raise FileNotFoundError(f"El archivo {file_path} no existe")
-
+        _ensure_existing_file(path, file_path)
         if path.suffix != ".py":
             raise ParsingError(f"El archivo {file_path} no es un archivo Python")
 
         try:
             content = self.read_file(file_path)
-            lines = content.splitlines()
-
-            # Información básica del archivo
-            file_info = {
+            return {
                 "path": str(path),
                 "name": path.name,
                 "size": path.stat().st_size,
-                "lines": len(lines),
+                "lines": len(content.splitlines()),
                 "content": content,
             }
-
-            return file_info
         except Exception as e:
-            raise ParsingError(f"Error al procesar el archivo {file_path}: {str(e)}") from e
+            raise ParsingError(f"Error al procesar el archivo {file_path}: {e}") from e

@@ -90,16 +90,10 @@ class MetricsResult:
         self, metric_name: str, component: str | None = None
     ) -> MetricValue | None:
         """Obtiene el valor de una métrica específica."""
-        if metric_name not in self.metrics:
-            return None
-
-        result = self.metrics[metric_name]
+        result = self.metrics.get(metric_name)
         if component is None:
             return result if isinstance(result, (int, float)) else None
-
-        if isinstance(result, dict):
-            return result.get(component)
-        return None
+        return result.get(component) if isinstance(result, dict) else None
 
     def has_errors(self, min_severity: ErrorSeverity = ErrorSeverity.WARNING) -> bool:
         """Verifica si hay errores de al menos cierta severidad."""
@@ -149,6 +143,17 @@ class FileAnalysisResult:
     def has_detailed_metrics(self) -> bool:
         """Indica si se pudieron calcular métricas detalladas."""
         return self.module_metrics is not None and len(self.entities) > 0
+
+
+def _file_error_lists(file_result: FileAnalysisResult) -> list[list[AnalysisError]]:
+    """Listas de errores de un archivo: las suyas, las de su módulo y las de sus entidades."""
+    error_lists = [file_result.errors, file_result.warnings]
+    if file_result.module_metrics:
+        error_lists.append(file_result.module_metrics.errors)
+    for entity in file_result.entities:
+        error_lists.append(entity.metrics.errors)
+        error_lists.extend(child.metrics.errors for child in entity.children)
+    return error_lists
 
 
 @dataclass
@@ -225,22 +230,12 @@ class ProjectAnalysisResult:
         self, min_severity: ErrorSeverity = ErrorSeverity.WARNING
     ) -> list[AnalysisError]:
         """Obtiene todos los errores del análisis filtrados por severidad."""
-        all_errors = [e for e in self.global_errors if e.severity >= min_severity]
-
+        error_lists = [self.global_errors]
         for file_result in self.files.values():
-            all_errors.extend([e for e in file_result.errors if e.severity >= min_severity])
-            all_errors.extend([e for e in file_result.warnings if e.severity >= min_severity])
-            if file_result.module_metrics:
-                all_errors.extend(
-                    [e for e in file_result.module_metrics.errors if e.severity >= min_severity]
-                )
-
-            for entity in file_result.entities:
-                all_errors.extend([e for e in entity.metrics.errors if e.severity >= min_severity])
-                for child in entity.children:
-                    all_errors.extend(
-                        [e for e in child.metrics.errors if e.severity >= min_severity]
-                    )
+            error_lists.extend(_file_error_lists(file_result))
+        all_errors = [
+            error for errors in error_lists for error in errors if error.severity >= min_severity
+        ]
 
         return sorted(
             all_errors,

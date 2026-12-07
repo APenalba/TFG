@@ -202,7 +202,7 @@ class TestAnalyzerConfiguration:
 class TestAnalyzeFile:
     """Tests para el método analyze_file."""
 
-    @patch("pypex.core.analyzer.AstroidNodeVisitor")
+    @patch("pypex.core._file_analysis.AstroidNodeVisitor")
     @patch("pypex.core.analyzer.logger")
     def test_analyze_file_success_with_astroid(
         self,
@@ -269,8 +269,8 @@ class TestAnalyzeFile:
         assert result.errors[0].severity == ErrorSeverity.CRITICAL
         assert "no es un archivo Python" in result.errors[0].message
 
-    @patch("pypex.core.analyzer.AstroidNodeVisitor")
-    @patch("pypex.core.analyzer.ASTNodeVisitor")
+    @patch("pypex.core._file_analysis.AstroidNodeVisitor")
+    @patch("pypex.core._file_analysis.ASTNodeVisitor")
     @patch("pypex.core.analyzer.logger")
     def test_analyze_file_astroid_fallback_to_ast(
         self,
@@ -317,7 +317,7 @@ class TestAnalyzeFile:
         mock_parser.parse_file.side_effect = Exception("AST also failed")
 
         # Mock del visitor de astroid para que también falle
-        with patch("pypex.core.analyzer.AstroidNodeVisitor") as mock_visitor_class:
+        with patch("pypex.core._file_analysis.AstroidNodeVisitor") as mock_visitor_class:
             mock_visitor_class.side_effect = Exception("Visitor failed")
 
             analyzer = Analyzer(mock_parser, mock_file_processor)
@@ -354,7 +354,7 @@ class TestAnalyzeProject:
         self.mock_progress_bar.__exit__ = Mock(return_value=None)
         self.mock_progress_manager.create_progress_bar.return_value = self.mock_progress_bar
 
-    @patch("pypex.core.analyzer.get_progress_manager")
+    @patch("pypex.core._project_analysis.get_progress_manager")
     @patch("pypex.core.analyzer.logger")
     def test_analyze_project_success(
         self,
@@ -439,7 +439,7 @@ class TestAnalyzeProject:
         assert result.global_errors[0].severity == ErrorSeverity.CRITICAL
         assert "No Python files found" in result.global_errors[0].message
 
-    @patch("pypex.core.analyzer.get_progress_manager")
+    @patch("pypex.core._project_analysis.get_progress_manager")
     def test_analyze_project_with_mixed_results(
         self,
         mock_get_progress_manager,
@@ -475,8 +475,8 @@ class TestAnalyzeProject:
         assert result.successful_files == 1
         assert result.failed_files == 1
 
-    @patch("pypex.core.analyzer.get_progress_manager")
-    @patch("pypex.core.analyzer.ProjectEntity")
+    @patch("pypex.core._project_analysis.get_progress_manager")
+    @patch("pypex.core._project_analysis.ProjectEntity")
     def test_analyze_project_with_project_metrics(
         self,
         mock_project_entity_class,
@@ -631,7 +631,7 @@ class TestAnalyzeMethod:
 class TestCollectModuleEntity:
     """Tests para el método _collect_module_entity."""
 
-    @patch("pypex.core.analyzer.AstroidNodeVisitor")
+    @patch("pypex.core._file_analysis.AstroidNodeVisitor")
     @patch("pypex.core.analyzer.logger")
     def test_collect_module_entity_success(
         self,
@@ -664,7 +664,7 @@ class TestCollectModuleEntity:
         assert module_entities[0] == mock_module_entity
         mock_parser.parse_with_astroid.assert_called_once_with(str(temp_python_file))
 
-    @patch("pypex.core.analyzer.logger")
+    @patch("pypex.core._file_analysis.logger")
     def test_collect_module_entity_failure(
         self, mock_logger, mock_file_processor, mock_parser, temp_python_file
     ):
@@ -730,7 +730,7 @@ class TestAnalyzerEdgeCases:
         assert result.line_count == 1000
         assert result.file_size > 0
 
-    @patch("pypex.core.analyzer.get_progress_manager")
+    @patch("pypex.core._project_analysis.get_progress_manager")
     def test_analyze_project_without_progress_bar(
         self,
         mock_get_progress_manager,
@@ -820,7 +820,7 @@ class TestAnalyzerEdgeCases:
         mock_parser.parse_file.side_effect = Exception("AST critical error")
 
         with patch(
-            "pypex.core.analyzer.AstroidNodeVisitor",
+            "pypex.core._file_analysis.AstroidNodeVisitor",
             side_effect=Exception("Visitor creation failed"),
         ):
             analyzer = Analyzer(mock_parser, mock_file_processor)
@@ -923,7 +923,7 @@ class TestAnalyzerEdgeCasesAdditional:
     ):
         """Prueba el caso donde astroid funciona pero no genera entidad detallada."""
         # Setup astroid to succeed but visitor returns None
-        with patch("pypex.core.analyzer.AstroidNodeVisitor") as mock_visitor_class:
+        with patch("pypex.core._file_analysis.AstroidNodeVisitor") as mock_visitor_class:
             mock_visitor = Mock()
             mock_visitor.analyze.return_value = None  # No detailed entity
             mock_visitor_class.return_value = mock_visitor
@@ -935,8 +935,8 @@ class TestAnalyzerEdgeCasesAdditional:
         assert result.module_metrics is None
         assert len(result.entities) == 0
 
-    @patch("pypex.core.analyzer.get_progress_manager")
-    @patch("pypex.core.analyzer.logger")
+    @patch("pypex.core._project_analysis.get_progress_manager")
+    @patch("pypex.core._project_analysis.logger")
     def test_analyze_project_with_logging_when_no_progress_bar(
         self,
         mock_logger,
@@ -989,7 +989,7 @@ class TestAnalyzerEdgeCasesAdditional:
         assert result.global_errors[0].severity == ErrorSeverity.CRITICAL
         assert "Error al inicializar el gestor de proyecto" in result.global_errors[0].message
 
-    @patch("pypex.core.analyzer.get_progress_manager")
+    @patch("pypex.core._project_analysis.get_progress_manager")
     def test_analyze_project_metrics_calculation_error(
         self,
         mock_get_progress_manager,
@@ -1141,7 +1141,7 @@ class TestAnalyzerEdgeCasesAdditional:
         self, mock_file_processor, mock_parser, temp_python_file
     ):
         """Prueba el caso donde astroid devuelve un módulo pero analyze() devuelve None."""
-        with patch("pypex.core.analyzer.AstroidNodeVisitor") as mock_visitor_class:
+        with patch("pypex.core._file_analysis.AstroidNodeVisitor") as mock_visitor_class:
             mock_visitor = Mock()
             mock_visitor.analyze.return_value = None  # Simulate empty analysis
             mock_visitor_class.return_value = mock_visitor
@@ -1238,7 +1238,7 @@ class TestAnalyzerConcurrencyAndPerformance:
         mock_parser.parse_file.side_effect = Exception("AST critical error")
 
         with patch(
-            "pypex.core.analyzer.AstroidNodeVisitor",
+            "pypex.core._file_analysis.AstroidNodeVisitor",
             side_effect=Exception("Visitor creation failed"),
         ):
             analyzer = Analyzer(mock_parser, mock_file_processor)
@@ -1468,7 +1468,7 @@ class TestSourceLineHelpers:
     """El conteo y la división de líneas solo cortan en ``\\n`` (como readlines)."""
 
     def test_count_lines_matches_file_iteration(self):
-        from pypex.core.analyzer import _count_lines
+        from pypex.core._file_analysis import count_lines as _count_lines
 
         assert _count_lines("") == 0
         assert _count_lines("a\n") == 1
@@ -1476,7 +1476,7 @@ class TestSourceLineHelpers:
         assert _count_lines("a\fb\x1cc\n") == 1
 
     def test_split_lines_keeps_form_feed_inside_line(self):
-        from pypex.core.analyzer import _split_lines
+        from pypex.core._file_analysis import _split_lines
 
         assert _split_lines("a\fb\nc") == ["a\fb\n", "c"]
 
