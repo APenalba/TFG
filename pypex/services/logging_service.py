@@ -347,10 +347,15 @@ class IPresentationService(Protocol):
 
 
 class RichPresentationService:
-    """Servicio de presentación usando Rich."""
+    """Servicio de presentación usando Rich.
 
-    def __init__(self, console: Console | None = None):
+    Los errores van a ``error_console`` (stderr por defecto) para que no se mezclen con
+    la salida normal cuando esta se redirige o se procesa con otras herramientas.
+    """
+
+    def __init__(self, console: Console | None = None, error_console: Console | None = None):
         self.console = console or Console()
+        self.error_console = error_console or Console(stderr=True)
 
     def print_success(self, message: str, **kwargs) -> None:
         """Imprime un mensaje de éxito."""
@@ -365,8 +370,8 @@ class RichPresentationService:
         self.console.print(f"⚠️ [yellow]{message}[/yellow]", **kwargs)
 
     def print_error(self, message: str, **kwargs) -> None:
-        """Imprime un mensaje de error."""
-        self.console.print(f"❌ [bold red]{message}[/bold red]", **kwargs)
+        """Imprime un mensaje de error en la consola de errores (stderr)."""
+        self.error_console.print(f"❌ [bold red]{message}[/bold red]", **kwargs)
 
     @staticmethod
     def create_table(title: str = "", **kwargs) -> Table:
@@ -411,8 +416,8 @@ class FallbackPresentationService:
 
     @staticmethod
     def print_error(message: str, **kwargs) -> None:
-        """Imprime un mensaje de error."""
-        print(f"❌ {message}")
+        """Imprime un mensaje de error en stderr."""
+        print(f"❌ {message}", file=sys.stderr)
 
     @staticmethod
     def create_table(title: str = "", **kwargs) -> dict:

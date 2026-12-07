@@ -1,6 +1,7 @@
 """Behavioral tests for the text console reporter."""
 
 import io
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -925,6 +926,40 @@ class TestErrorsAndUtilities:
             ConsoleReporter(output_stream=io.StringIO(), use_colors=False).quick_summary(project)
             == "demo: 2/2 archivos, 50 LOC, Calidad: 100.0/100"
         )
+
+
+class TestWidth:
+    def test_default_width_is_80(self):
+        assert ConsoleReporter(output_stream=io.StringIO(), use_colors=False).width == 80
+
+    def test_explicit_width_is_kept_without_clamping(self):
+        reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False, width=200)
+        assert reporter.width == 200
+
+    @pytest.mark.parametrize(
+        ("columns", "expected"),
+        [("100", 100), ("20", 60), ("60", 60), ("140", 140), ("500", 140)],
+    )
+    def test_none_detects_terminal_width_clamped(self, monkeypatch, columns, expected):
+        monkeypatch.setenv("COLUMNS", columns)
+        reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False, width=None)
+        assert reporter.width == expected
+
+    def test_none_without_terminal_falls_back_to_80(self, monkeypatch):
+        monkeypatch.delenv("COLUMNS", raising=False)
+        monkeypatch.setattr(
+            console_reporter.shutil,
+            "get_terminal_size",
+            lambda fallback: os.terminal_size(fallback),
+        )
+        assert console_reporter.detect_terminal_width() == 80
+
+    def test_detected_width_drives_separators(self, monkeypatch):
+        monkeypatch.setenv("COLUMNS", "100")
+        buf = io.StringIO()
+        reporter = ConsoleReporter(output_stream=buf, use_colors=False, width=None)
+        reporter.print_separator()
+        assert buf.getvalue() == "─" * 100 + "\n"
 
 
 class TestColorEnvironment:
