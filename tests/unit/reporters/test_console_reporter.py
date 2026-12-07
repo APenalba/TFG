@@ -813,6 +813,26 @@ class TestDebugMode:
         assert out.index("Configuración:") < out.index("Generado por PyPex")
 
 
+class TestGenerateReportFlags:
+    def test_flags_accept_position_or_name(self, fixed_now):
+        project = _project(_good(), project_metrics={"lcom4": 2.0})
+
+        def render(*args, **kwargs):
+            reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False)
+            reporter.generate_report(project, "debug", *args, **kwargs)
+            return reporter.output.getvalue()
+
+        by_position = render(True, True, True)
+        assert by_position == render(show_files=True, show_entities=True, show_metrics=True)
+        assert "Entidades (2):" in by_position and "(detalle):" in by_position
+        assert "Análisis detallado de archivos:" not in render(False)
+
+    def test_unknown_flag_is_rejected(self):
+        reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False)
+        with pytest.raises(TypeError):
+            reporter.generate_report(_project(), show_everything=True)
+
+
 class TestErrorsAndUtilities:
     def test_generate_report_prints_error_and_reraises(self, monkeypatch):
         reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False, width=WIDTH)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from pypex.services.logging_service import get_logger
@@ -16,6 +17,14 @@ HOT_SPOT_METRICS: dict[str, str] = {
     "cognitive_complexity": "CogC",
     "lines_of_code": "LOC",
 }
+
+# Puntuación mínima de cada nivel de calidad, de mejor a peor
+_QUALITY_FLOORS: tuple[tuple[int, str], ...] = (
+    (80, "excellent"),
+    (60, "good"),
+    (40, "fair"),
+    (20, "poor"),
+)
 
 
 def resolve_quality_reports(
@@ -57,15 +66,23 @@ def collect_unique_recommendations(
 
 def get_quality_level(score: float) -> str:
     """Convierte un score numérico a nivel de calidad (minúsculas)."""
-    if score >= 80:
-        return "excellent"
-    if score >= 60:
-        return "good"
-    if score >= 40:
-        return "fair"
-    if score >= 20:
-        return "poor"
-    return "critical"
+    return next((level for floor, level in _QUALITY_FLOORS if score >= floor), "critical")
+
+
+def threshold_band(value: float, thresholds: Mapping[str, float]) -> int:
+    """Banda de ``value``: 0 (< low), 1 (< medium), 2 (< high) o 3 (resto)."""
+    limits = ("low", "medium", "high")
+    return next((band for band, key in enumerate(limits) if value < thresholds[key]), len(limits))
+
+
+def metric_scalar(value: Any, keys: tuple[str, ...]) -> int | float | None:
+    """Escalar de una métrica: ella misma, o el primer componente numérico de ``keys``."""
+    candidates = [value.get(key) for key in keys] if isinstance(value, dict) else [value]
+    return next((item for item in candidates if _is_number(item)), None)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def rank_hot_spots(processor: Any, results: Any, limit: int = 5) -> list[dict[str, Any]]:
@@ -86,6 +103,28 @@ def rank_hot_spots(processor: Any, results: Any, limit: int = 5) -> list[dict[st
         Lista de dicts con ``entity_name``, ``entity_type``, ``file_path``,
         ``line_start``, ``metric``, ``value`` y ``metrics``.
     """
+    high = _high_thresholds()
+
+    def severity(item: tuple[str, float]) -> tuple[float, float]:
+        metric_name, value = item
+        return (value / high[metric_name], value)
+
+    ranked: list[tuple[tuple[float, float], dict[str, Any]]] = []
+    for spot in _group_hot_spots(processor, results, limit):
+        ordered = sorted(spot["metrics"].items(), key=severity, reverse=True)
+        metric_name, value = ordered[0]
+        ranked.append(
+            (
+                severity(ordered[0]),
+                {"metric": metric_name, "value": value, **spot, "metrics": dict(ordered)},
+            )
+        )
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return [spot for _, spot in ranked[:limit]]
+
+
+def _high_thresholds() -> dict[str, float]:
+    """Umbral ``high`` (mínimo 1) de cada métrica de hot spots en el perfil activo."""
     from pypex.metrics.thresholds import get_threshold_config
 
     threshold_config = get_threshold_config()
@@ -97,11 +136,11 @@ def rank_hot_spots(processor: Any, results: Any, limit: int = 5) -> list[dict[st
             )
         except Exception:
             high[metric_name] = 20.0
+    return high
 
-    def severity(item: tuple[str, float]) -> tuple[float, float]:
-        metric_name, value = item
-        return (value / high[metric_name], value)
 
+def _group_hot_spots(processor: Any, results: Any, limit: int) -> list[dict[str, Any]]:
+    """Reúne en una entrada por entidad los rankings de cada métrica de hot spots."""
     grouped: dict[tuple[Any, Any, str], dict[str, Any]] = {}
     for metric_name in HOT_SPOT_METRICS:
         try:
@@ -124,16 +163,4 @@ def rank_hot_spots(processor: Any, results: Any, limit: int = 5) -> list[dict[st
                 },
             )
             spot["metrics"][metric_name] = info["metric_value"]
-
-    ranked: list[tuple[tuple[float, float], dict[str, Any]]] = []
-    for spot in grouped.values():
-        ordered = sorted(spot["metrics"].items(), key=severity, reverse=True)
-        metric_name, value = ordered[0]
-        ranked.append(
-            (
-                severity(ordered[0]),
-                {"metric": metric_name, "value": value, **spot, "metrics": dict(ordered)},
-            )
-        )
-    ranked.sort(key=lambda item: item[0], reverse=True)
-    return [spot for _, spot in ranked[:limit]]
+    return list(grouped.values())

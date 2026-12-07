@@ -49,11 +49,16 @@ def _group_thousands(text: str) -> str:
     return text.replace(",", " ") if len(digits.replace(",", "")) > 4 else text.replace(",", "")
 
 
+def _is_finite_number(value: Any) -> bool:
+    """Número real utilizable: ni booleano, ni NaN, ni infinito."""
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def format_number(value: Any) -> str:
     """Formatea un número de forma compacta; el resto de valores como texto."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return str(value)
-    if isinstance(value, float) and not math.isfinite(value):
+    if not _is_finite_number(value):
         return str(value)
     if isinstance(value, int) or value.is_integer():
         return _group_thousands(f"{int(value):,}")
@@ -82,7 +87,8 @@ class HTMLFormatter:
     def __init__(self):
         self.metric_registry = get_registry()
 
-    def safe_id(self, text: str) -> str:
+    @staticmethod
+    def safe_id(text: str) -> str:
         """Convierte texto a un ID HTML seguro y sin colisiones.
 
         Se añade un sufijo hash determinista para que entradas distintas que se
@@ -93,11 +99,13 @@ class HTMLFormatter:
         digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
         return f"{slug}_{digest}" if slug else digest
 
-    def get_quality_class(self, score: float) -> str:
+    @staticmethod
+    def get_quality_class(score: float) -> str:
         """Clase CSS del nivel de calidad de un score 0-100."""
         return f"quality-{get_quality_level(score)}"
 
-    def get_quality_label(self, score: float) -> str:
+    @staticmethod
+    def get_quality_label(score: float) -> str:
         """Etiqueta visible del nivel de calidad de un score 0-100."""
         return QUALITY_LABELS[get_quality_level(score)]
 

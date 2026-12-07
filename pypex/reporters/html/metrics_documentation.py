@@ -19,6 +19,13 @@ _EMOJI_RE = re.compile("[\u2600-\u27bf\U0001f300-\U0001faff\ufe0f]\\s*")
 _BOLD_RE = re.compile(r"\*\*(\S(?:[^*]*\S)?)\*\*")
 # Pasos numerados (``1. Calcular...``): un párrafo por paso
 _STEP_RE = re.compile(r"^\d+\.\s")
+# Patrón con el que empieza cada tipo de línea; el resto es texto
+_LINE_KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("blank", re.compile(r"\Z")),
+    ("heading", re.compile("#")),
+    ("item", re.compile(r"[-*](?: |\Z)")),
+    ("step", _STEP_RE),
+)
 # Etiquetas en mayúsculas de los docstrings (``**FUNCIONES**``) -> «Funciones»
 _CAPS_LABEL_RE = re.compile(r"\*\*([A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ ]*(?: y [A-ZÁÉÍÓÚÑ ]+)?)\*\*")
 
@@ -119,13 +126,7 @@ def _inline(text: str) -> str:
 
 def _line_kind(stripped: str) -> str:
     """Tipo de línea de un docstring: blank, heading, item, step o text."""
-    if not stripped:
-        return "blank"
-    if stripped.startswith("#"):
-        return "heading"
-    if stripped.startswith(("- ", "* ")) or stripped in ("-", "*"):
-        return "item"
-    return "step" if _STEP_RE.match(stripped) else "text"
+    return next((kind for kind, pattern in _LINE_KINDS if pattern.match(stripped)), "text")
 
 
 def _category_of(metric_name: str) -> str | None:

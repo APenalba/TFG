@@ -221,6 +221,34 @@ def _file_sort_key(row: FileRow) -> tuple[str, int, str]:
     return (str(path.parent).lower(), 0 if path.name == "__init__.py" else 1, path.name.lower())
 
 
+def _run_fields(results: ProjectAnalysisResult) -> dict[str, Any]:
+    """Campos del ``ReportModel`` que salen directamente de los resultados."""
+    stats = results.get_summary_stats()
+    return {
+        "project_name": str(results.project_name),
+        "timestamp": format_timestamp(str(results.analysis_timestamp)),
+        "total_files": stats["total_files"],
+        "successful_files": stats["successful_files"],
+        "failed_files": stats["failed_files"],
+        "analysis_time_ms": float(results.analysis_time_ms),
+        "global_errors": [str(error) for error in results.global_errors],
+        "project_metrics": dict(results.project_metrics.metrics) if results.project_metrics else {},
+    }
+
+
+def _report_recommendations(
+    quality_report: dict[str, Any] | None, advanced_report: dict[str, Any] | None
+) -> dict[str, list[str]]:
+    """Recomendaciones agrupadas del reporte que da la puntuación.
+
+    Solo las de ese reporte: mezclar los dos repetía cada métrica con recuentos
+    distintos (umbral medium frente a high).
+    """
+    return group_recommendations(
+        collect_unique_recommendations(quality_report or advanced_report, None)
+    )
+
+
 class ReportModelBuilder:
     """Construye el ``ReportModel`` a partir de los resultados del análisis."""
 
@@ -237,28 +265,14 @@ class ReportModelBuilder:
         """Reúne en un ``ReportModel`` todo lo que se muestra en el reporte."""
         organizer = PackageOrganizer(results.root_path)
         files = self._build_files(results, organizer)
-        stats = results.get_summary_stats()
         return ReportModel(
-            project_name=str(results.project_name),
-            timestamp=format_timestamp(str(results.analysis_timestamp)),
+            **_run_fields(results),
             score=self._build_score(results, quality_report, advanced_report),
-            total_files=stats["total_files"],
-            successful_files=stats["successful_files"],
-            failed_files=stats["failed_files"],
             sloc=self._project_sloc(results, files),
-            analysis_time_ms=float(results.analysis_time_ms),
             files=files,
             tree=organizer.organize_files_hierarchically(results.files),
             hot_spots=self._build_hot_spots(results, files),
-            # Solo las del reporte que da la puntuación: mezclar los dos repetía cada
-            # métrica con recuentos distintos (umbral medium frente a high)
-            recommendations=group_recommendations(
-                collect_unique_recommendations(quality_report or advanced_report, None)
-            ),
-            global_errors=[str(error) for error in results.global_errors],
-            project_metrics=dict(results.project_metrics.metrics)
-            if results.project_metrics
-            else {},
+            recommendations=_report_recommendations(quality_report, advanced_report),
         )
 
     def _build_files(
