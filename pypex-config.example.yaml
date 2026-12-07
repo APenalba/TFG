@@ -98,19 +98,19 @@ strict_parse: false
 # ──────────────────────────────────────────────────────────────────────────────
 # Métricas
 # ──────────────────────────────────────────────────────────────────────────────
-# Sin `metrics` se calculan las 17 métricas disponibles. Descomenta para
+# Sin `metrics` se calculan las 18 métricas disponibles. Descomenta para
 # restringir el análisis; `exclude_metrics` se resta del resultado.
 #
 # Métricas disponibles:
-#   advanced_coupling            cognitive_complexity
-#   comprehension_complexity     cyclomatic_complexity
-#   design_complexity            essential_complexity
-#   exception_handling_complexity fan_in_out
-#   generator_complexity         halstead
-#   inheritance_depth            lcom4
-#   lines_of_code                logical_complexity
-#   nested_comprehension_depth   nesting_depth
-#   parameter_count
+#   abc_metric                   advanced_coupling
+#   cognitive_complexity         comprehension_complexity
+#   cyclomatic_complexity        design_complexity
+#   essential_complexity         exception_handling_complexity
+#   fan_in_out                   generator_complexity
+#   halstead                     inheritance_depth
+#   lcom4                        lines_of_code
+#   logical_complexity           nested_comprehension_depth
+#   nesting_depth                parameter_count
 
 # metrics:
 #   - "cyclomatic_complexity"
@@ -172,6 +172,7 @@ thresholds:
   inheritance_depth:             {low: 2,   medium: 4,    high: 6}
   lines_of_code:                 {low: 30,  medium: 75,   high: 150}
   parameter_count:               {low: 3,   medium: 5,    high: 7}
+  abc_metric:                    {low: 15,  medium: 30,   high: 60}
   fan_in_out:                    {low: 5,   medium: 10,   high: 20}
   advanced_coupling:             {low: 5,   medium: 10,   high: 20}
   lcom4:                         {low: 2,   medium: 3,    high: 4}

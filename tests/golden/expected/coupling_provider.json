@@ -70,6 +70,12 @@
       "line_start": 1,
       "line_end": 2,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 0.0,
+          "conditions": 0.0,
+          "magnitude": 0.0
+        },
         "cognitive_complexity": 0.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 1.0,

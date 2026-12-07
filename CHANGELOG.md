@@ -28,6 +28,12 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 - **Métrica `inheritance_depth` (DIT)**, registrada por defecto (17 métricas): camino de herencia más
   largo hasta `object`, con resúmenes de máximo y media por módulo y proyecto y umbrales `2/4/6`. Se
   evalúa como métrica de clase y aparece en todos los reportes y en la metodología del HTML.
+- **Métrica `abc_metric` (ABC de Fitzpatrick)**, registrada por defecto (18 métricas): vector de
+  asignaciones (A), ramas o llamadas (B) y condiciones (C) de cada función o método y su magnitud
+  `√(A² + B² + C²)`; en una clase, magnitud media, máxima y total de sus métodos, nº de métodos y
+  `high_abc_methods`. Umbrales `15/30/60`, nombre «Métrica ABC» (abreviatura `ABC`), categoría *Tamaño* en
+  la metodología del HTML con ejemplos verificados contra el cálculo real, y documentada en
+  `pypex-config.example.yaml` y en los README.
 - **Reporte HTML**: gráficos SVG en línea (indicador de puntuación, entidades por nivel y principales
   puntos críticos), botones *Expandir todo / Contraer todo* y exportación a CSV de la tabla de archivos.
 - **Empaquetado**: marcador PEP 561 `pypex/py.typed`.
@@ -102,6 +108,23 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
   módulos de código de usuario de análisis anteriores, así que un módulo homónimo de otro proyecto ya no
   altera la inferencia (acoplamiento, *fan-out*) en el mismo proceso. La biblioteca estándar y los paquetes
   instalados se conservan.
+- **`cognitive_complexity` y recursión**: la recursión directa suma +1 (incremento fundamental, una sola
+  vez por función), como indica la especificación de SonarSource: una llamada al propio nombre que se
+  resuelve a la función, o `self.<nombre>()`, `cls.<nombre>()` o `Clase.<nombre>()` en un método. Antes no
+  sumaba. La recursión indirecta no se detecta.
+- **`parameter_count`**: un `self`/`cls` solo-keyword (`def m(*, self=1)`) ya no se descarta como receptor.
+- **`fan_in_out`**: el Fan-Out de módulo y proyecto incluye los métodos de clases internas (las mismas
+  entidades que el grafo de llamadas), y los nombres repetidos (getter/setter de una propiedad,
+  redefiniciones) tienen cada uno su nodo, de modo que sus llamadas se resuelven a la primera definición en
+  lugar de perderse o quedar ambiguas.
+- **Parser con sintaxis de Python 3.10+**: `ASTNodeVisitor` trata `try/except*`, `match/case` (cada `case`
+  es una rama; las capturas de patrones son variables), el operador morsa y los destinos `as` de
+  `with`/`async with`; su grafo de llamadas usa el nombre calificado, de modo que los métodos homónimos
+  (varios `__init__`) ya no se sobrescriben. Los imports dentro de `match/case` son condicionales, una
+  reasignación sin anotación ya no borra la anotación anterior de un atributo o variable, y las lambdas con
+  nombre anotadas (`f: Callable[[int], int] = lambda x: x`) se detectan.
+- **Módulos analizados con el parser de respaldo**: su `line_end` usa el mismo conteo de líneas que el
+  analizador y sus líneas cuentan en los totales del proyecto.
 - **Analizador**: `analyze_file` valida la ruta antes de leerla; los paquetes de espacio de nombres
   (PEP 420) reciben nombres de módulo relativos a la raíz del proyecto; los resúmenes de complejidad omiten
   los archivos fallidos; `ASTParser.extract_functions` incluye las funciones `async`.

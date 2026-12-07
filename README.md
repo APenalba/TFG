@@ -41,7 +41,7 @@
 
 ## What is PyPex
 
-PyPex is a static code analyzer for Python that computes 17 complexity, size, coupling, cohesion, and design
+PyPex is a static code analyzer for Python that computes 18 complexity, size, coupling, cohesion, and design
 metrics over the [astroid](https://github.com/pylint-dev/astroid) AST, and presents them in the console, as
 JSON, SARIF, JUnit XML, or Markdown, or as a self-contained HTML report. Originally created as a Bachelor's Thesis (TFG) at the University of
 Barcelona, it can be used both as a command-line tool and as a Python library.
@@ -59,7 +59,7 @@ Use cases:
 
 ## Features
 
-- **17 metrics** grouped into structural complexity, Python-specific constructs, size, coupling & cohesion, and design. Each metric documents exactly what it counts and how it differs from other tools (see [Metrics Methodology](#metrics-methodology)).
+- **18 metrics** grouped into structural complexity, Python-specific constructs, size, coupling & cohesion, and design. Each metric documents exactly what it counts and how it differs from other tools (see [Metrics Methodology](#metrics-methodology)).
 - **Four analysis levels**: function/method, class, module, and project. Not every metric applies at every level; the [Available Metrics](#available-metrics) tables specify each one.
 - **Six output formats**: console (ANSI colors and four verbosity levels), JSON, SARIF 2.1.0 (GitHub code scanning), JUnit XML (Jenkins, GitLab CI, Azure DevOps), GitHub-flavored Markdown (PR comments and `$GITHUB_STEP_SUMMARY`), and a self-contained HTML report with inline SVG charts and CSV export.
 - **CI quality gates**: `--fail-on`, `--min-score`, and `--strict-parse` exit with code 1 after writing the report.
@@ -171,7 +171,7 @@ With `--verbosity quiet`:
 
 ## Available Metrics
 
-PyPex implements **17 metrics** across five categories. In the tables below, "class stats" means a class reports the average, maximum, minimum, and method count rather than an aggregated sum.
+PyPex implements **18 metrics** across five categories. In the tables below, "class stats" means a class reports the average, maximum, minimum, and method count rather than an aggregated sum.
 
 ### Structural Complexity
 
@@ -198,6 +198,7 @@ PyPex implements **17 metrics** across five categories. In the tables below, "cl
 |-----------------|------------------|--------|
 | Lines of Code (`lines_of_code`) | SLOC: non-blank, non-comment-only, non-docstring lines | Function, class, module, project |
 | Parameter Count (`parameter_count`) | Number of parameters (includes `*args`, `**kwargs`; excludes `self`/`cls` on methods, except `@staticmethod`) | Function & method; average per method on class; not applicable to module/project |
+| ABC Metric (`abc_metric`) | Fitzpatrick's Assignments, Branches (calls), and Conditions vector and its magnitude √(A² + B² + C²) | Function & method; on class, average/max/total magnitude, method count, and methods ≥ `medium` |
 
 ### Coupling & Cohesion
 
@@ -296,14 +297,17 @@ nesting level 0:
 
 - **Structural increment** (+1 plus current nesting level): `if`, conditional expression, `for`, `async for`,
   `while`, each `except` / `except*`, and `match` (once; individual `case` branches add 0).
-- **Hybrid increment** (+1 without nesting penalty): each `elif`, `else` on an `if`, and `else` on a loop or
-  `try`.
+- **Hybrid increment** (+1 without nesting penalty): each `elif`, `else` on an `if`, `else` on a loop or
+  `try`, and each `case` guard (`case x if cond:`).
+- **Recursion** (+1, once per function): direct recursion, i.e. a call to the function's own name that
+  resolves to the function itself, or `self.<name>()`, `cls.<name>()`, or `Class.<name>()` inside a method.
+  Indirect recursion (`a` → `b` → `a`) is not detected.
 - **Boolean operators**: +1 per sequence of identical operators read left-to-right
   (`a and b and c` → +1, `a and b or c` → +2, `a and not (b and c)` → +2).
 - **Nesting**: bodies of `if`/`elif`/`else`, loops, `except`, `try`'s `else`, each `match` `case`, the full
   conditional expression, and inline lambdas increase nesting by 1. The `try` and `finally` bodies do not
   nest, and conditions of `if`, `elif`, and loops are evaluated at the structure's own level.
-- Not counted: `try`, `finally`, `with`, comprehensions, `break`/`continue`, and recursion.
+- Not counted: `try`, `finally`, `with`, comprehensions, `break`/`continue`, and indirect recursion.
 
 ### Nesting Depth (`nesting_depth`)
 
@@ -342,7 +346,26 @@ position.
 - `parameter_count`: signature parameters (positional, positional-only, keyword-only, `*args`, `**kwargs`).
   Methods exclude their first `self` or `cls` parameter; free functions and `@staticmethod` count all
   parameters. Classes report the average per method using the same rule. Not computed for modules or the
-  project (returns `None` and is omitted from reports).
+  project (returns `None` and is omitted from reports). A keyword-only `self`/`cls` (`def m(*, self=1)`) is
+  never treated as the receiver.
+- `abc_metric`: Jerry Fitzpatrick's ABC metric (1997), a size measure less sensitive to formatting than SLOC.
+  **A**ssignments: each `=` target (`a = b = 0` counts 2), augmented assignments (`+=`…), annotated
+  assignments with a value (`x: int = 0`; a bare `x: int` does not count), and the walrus `:=`.
+  **B**ranches: each function/method call or class instantiation. **C**onditions: each comparison operator
+  (`a < b < c` counts 2), `if`/`elif`, conditional expression, `for`/`async for`/`while`, `try` and each
+  `except`/`except*`, `match`, each `case` and its guard, each extra `and`/`or` operand, and each comprehension
+  `if` filter. Functions report `assignments`, `branches`, `conditions`, and `magnitude`
+  (`√(A² + B² + C²)`, rounded to 2 decimals), and their level is judged on the magnitude. Classes report the
+  `average`, `max`, and `total` magnitude of their methods, `method_count`, and `high_abc_methods` (methods at
+  or above `medium`), summarized by `max`; like other per-method metrics, alerts are raised on the methods,
+  not on the class. Nested functions and classes are excluded; inline lambdas count. Not computed for modules or the project. Thresholds (`15 / 30 / 60`):
+
+  | Magnitude | Level | Reading |
+  |---|---|---|
+  | < 15 | Low | Small, easy-to-follow function |
+  | 15 – 30 | Medium | Acceptable; watch its growth |
+  | 30 – 60 | High | Consider splitting the function |
+  | ≥ 60 | Very High | Refactoring recommended |
 
 ### Coupling, Cohesion & Design
 
@@ -420,7 +443,7 @@ pypex analyze [OPTIONS] PATH
 | `-c`, `--config FILE` | YAML, JSON, or `pyproject.toml` (`[tool.pypex]`) configuration file. When omitted, one is discovered automatically (see [Configuration](#configuration)) |
 | `--no-config` | Disable automatic config file discovery |
 | `--verbosity` | `quiet`, `normal` (default), `verbose`, or `debug` (applies to `console` only) |
-| `-m`, `--metrics METRIC` | Metrics to compute (repeatable). Defaults to all 17 |
+| `-m`, `--metrics METRIC` | Metrics to compute (repeatable). Defaults to all 18 |
 | `-x`, `--exclude-metrics METRIC` | Metrics to exclude (repeatable) |
 | `-i`, `--ignore PATTERN` | Glob pattern to ignore (repeatable). Replaces default ignore patterns |
 | `-s`, `--max-file-size BYTES` | Maximum file size in bytes (default: 1 MiB) |
@@ -487,7 +510,7 @@ pypex analyze --format junit --junit-min-level medium --output pypex-junit.xml .
 
 ### `pypex thresholds`
 
-Displays a table with all 17 metrics, their active thresholds (`low`/`medium`/`high`), descriptions, and the active profile.
+Displays a table with all 18 metrics, their active thresholds (`low`/`medium`/`high`), descriptions, and the active profile.
 
 | Option | Description |
 |--------|-------------|
@@ -538,7 +561,7 @@ min_score = 80
 cyclomatic_complexity = { low = 8, medium = 15, high = 30 }
 ```
 
-Summary (the full file also includes thresholds for all 17 metrics):
+Summary (the full file also includes thresholds for all 18 metrics):
 
 ```yaml
 # Format: console, html, json, sarif, markdown, junit (same as --format)
@@ -574,7 +597,7 @@ thresholds_profile: "normal"
 # min_score: 80
 strict_parse: false
 
-# Without `metrics`, all 17 metrics are computed
+# Without `metrics`, all 18 metrics are computed
 # metrics:
 #   - "cyclomatic_complexity"
 #   - "cognitive_complexity"
@@ -636,7 +659,7 @@ Generates a single self-contained `.html` file (requires `--output` or `output_p
 - **Hot Spots**: entities with the highest metric values, linking directly to their file, alongside per-metric alert counts.
 - **Files**: table filterable by status (all, with issues, clean, failed) and path, and sortable by name, SLOC, entities, max complexity, and alerts. Each file expands to show its classes, methods, and functions, with high/very-high cells highlighted inline. *Expand all / Collapse all* buttons apply to the package tree and the file details, and *Export CSV* downloads the visible (filtered and sorted) rows.
 - **Recommendations** grouped by priority.
-- **Methodology**: all 17 metrics organized by category with calculation rules, active profile thresholds, and verified examples.
+- **Methodology**: all 18 metrics organized by category with calculation rules, active profile thresholds, and verified examples.
 
 The [self-analysis report for PyPex](https://apenalba.github.io/pypex) is generated in this format by `.github/workflows/pages.yml`.
 
@@ -785,6 +808,7 @@ Default thresholds (`pypex thresholds`):
 
 | Metric | low | medium | high |
 |---|---:|---:|---:|
+| abc_metric | 15 | 30 | 60 |
 | advanced_coupling | 5 | 10 | 20 |
 | cognitive_complexity | 15 | 25 | 50 |
 | comprehension_complexity | 2 | 5 | 8 |

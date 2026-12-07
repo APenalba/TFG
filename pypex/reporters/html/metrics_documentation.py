@@ -65,7 +65,7 @@ CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     ("Cohesión", ("cohesion", "lcom")),
     ("Acoplamiento", ("coupling", "fan_in_out")),
-    ("Tamaño", ("lines_of_code", "parameter_count")),
+    ("Tamaño", ("lines_of_code", "parameter_count", "abc_metric")),
 )
 # Categoría de las métricas cuyo nombre no encaja en ninguna otra (p. ej. personalizadas)
 FALLBACK_CATEGORY = "Otras"
@@ -96,8 +96,8 @@ CATEGORY_DESCRIPTIONS = {
         "y la profundidad de las jerarquías de herencia."
     ),
     "Tamaño": (
-        "Miden la magnitud del código en líneas y parámetros. Son indicadores básicos pero "
-        "fundamentales de su escala."
+        "Miden la magnitud del código en líneas, parámetros y vector ABC (asignaciones, "
+        "llamadas y condiciones). Son indicadores básicos pero fundamentales de su escala."
     ),
     FALLBACK_CATEGORY: (
         "Métricas registradas que no pertenecen a ninguna de las categorías anteriores, "
@@ -461,6 +461,37 @@ METRIC_EXAMPLES: dict[str, dict[str, dict[str, Any]]] = {
     return [[cell * 2 for cell in row] for row in matrix]""",
             "score": 2,
             "explanation": "Una comprensión dentro de otra: profundidad 2",
+        },
+    },
+    "abc_metric": {
+        "simple": {
+            "components": (
+                ("assignments", "A"),
+                ("branches", "B"),
+                ("conditions", "C"),
+                ("magnitude", "|ABC|"),
+            ),
+            "code": """def area(width, height):
+    result = width * height
+    return round(result, 2)""",
+            "score": "A=1, B=1, C=0, |ABC|=1.41",
+            "explanation": "Una asignación y una llamada: √(1 + 1 + 0) = 1.41",
+        },
+        "complex": {
+            "components": (
+                ("assignments", "A"),
+                ("branches", "B"),
+                ("conditions", "C"),
+                ("magnitude", "|ABC|"),
+            ),
+            "code": """def total_price(items):
+    total = 0
+    for item in items:
+        if item.price > 10:
+            total += item.price
+    return round(total, 2)""",
+            "score": "A=2, B=1, C=3, |ABC|=3.74",
+            "explanation": "= y += (A=2), round (B=1), for + if + > (C=3): √(4 + 1 + 9) = 3.74",
         },
     },
     "parameter_count": {

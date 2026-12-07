@@ -14,13 +14,9 @@ from tests.unit.metrics.test_utils import TestEntityFactory
 
 @pytest.fixture
 def metric() -> ABCMetric:
-    """Métrica ABC registrada para que sus umbrales por defecto se resuelvan.
-
-    Aún no está entre las métricas por defecto del registro; el fixture autouse de
-    ``tests/conftest.py`` restaura el registro tras cada test.
-    """
-    instance = ABCMetric()
-    get_registry().register_metric(instance)
+    """Instancia registrada por defecto, para que sus umbrales se resuelvan."""
+    instance = get_registry().get_metric("abc_metric")
+    assert isinstance(instance, ABCMetric)
     return instance
 
 
@@ -42,11 +38,11 @@ class TestABCMetricIdentity:
         assert ExportedABCMetric is ABCMetric
         assert PackageABCMetric is ABCMetric
 
-    def test_not_yet_a_default_metric(self):
-        # Se registrará en ``_DEFAULT_METRICS`` en un cambio aparte
+    def test_registered_by_default(self):
         from pypex.metrics.registry import _DEFAULT_METRICS
 
-        assert all(class_name != "ABCMetric" for _, class_name in _DEFAULT_METRICS)
+        assert ("pypex.metrics.complexity.abc_metric", "ABCMetric") in _DEFAULT_METRICS
+        assert isinstance(get_registry().get_metric("abc_metric"), ABCMetric)
 
     def test_registered_thresholds_drive_interpretation(self, metric):
         assert metric.get_thresholds() == {"low": 15.0, "medium": 30.0, "high": 60.0}

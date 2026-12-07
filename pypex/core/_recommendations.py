@@ -4,6 +4,7 @@ from typing import Any
 
 # Nombres en español de las métricas para los textos que ve el usuario
 METRIC_LABELS = {
+    "abc_metric": "Métrica ABC",
     "advanced_coupling": "Acoplamiento avanzado",
     "cognitive_complexity": "Complejidad cognitiva",
     "comprehension_complexity": "Complejidad de comprehensions",

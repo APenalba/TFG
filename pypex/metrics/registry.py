@@ -267,6 +267,7 @@ _DEFAULT_METRICS: tuple[tuple[str, str], ...] = (
     ("pypex.metrics.coupling.advanced_coupling", "AdvancedCouplingMetric"),
     ("pypex.metrics.size.lines_of_code", "LinesOfCodeMetric"),
     ("pypex.metrics.size.parameter_count", "ParameterCountMetric"),
+    ("pypex.metrics.complexity.abc_metric", "ABCMetric"),
 )
 
 

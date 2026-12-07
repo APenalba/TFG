@@ -40,12 +40,12 @@ def _ranges(html: str) -> list[str]:
 class TestCoverage:
     """Todas las métricas registradas se documentan en su categoría."""
 
-    def test_documents_all_17_metrics(self, generator):
+    def test_documents_all_18_metrics(self, generator):
         html = generator.generate_metrics_documentation()
 
-        assert html.count('<section class="doc-metric"') == 17
-        assert len(get_registry().get_all_metrics_instances()) == 17
-        assert "<strong>17 métricas</strong>" in html
+        assert html.count('<section class="doc-metric"') == 18
+        assert len(get_registry().get_all_metrics_instances()) == 18
+        assert "<strong>18 métricas</strong>" in html
 
     def test_design_category_contains_design_metrics(self, generator):
         categories = generator._organize_metrics_by_category()
@@ -54,6 +54,13 @@ class TestCoverage:
         complexity = [metric.name for metric in categories["Complejidad"]]
         assert design == ["design_complexity", "inheritance_depth"]
         assert "design_complexity" not in complexity
+
+    def test_size_category_contains_abc_metric(self, generator):
+        categories = generator._organize_metrics_by_category()
+
+        size = [metric.name for metric in categories["Tamaño"]]
+        assert size == ["lines_of_code", "parameter_count", "abc_metric"]
+        assert "abc_metric" in generator._METRIC_EXAMPLES
 
     def test_every_metric_has_what_is_section(self, generator):
         for metric in get_registry().get_all_metrics_instances():
@@ -349,7 +356,7 @@ class TestReadableDocumentation:
         ]
         assert navigation[1][1] == "category-cohesion"
         metric_ids = [metric_id for _, _, metrics in navigation for metric_id, _ in metrics]
-        assert len(metric_ids) == 17
+        assert len(metric_ids) == 18
         for metric_id in metric_ids:
             assert f'id="{metric_id}"' in html
 

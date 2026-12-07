@@ -18,10 +18,13 @@ METRIC_ABBREVIATIONS: dict[str, str] = {
     "parameter_count": "Parám.",
     "lcom4": "LCOM4",
     "inheritance_depth": "DIT",
+    "abc_metric": "ABC",
 }
 
 # Siglas que se muestran en mayúsculas al humanizar nombres de componentes
-_ACRONYMS = frozenset({"ca", "ce", "cbo", "rfc", "mpc", "loc", "sloc", "lcom4", "dit", "noc"})
+_ACRONYMS = frozenset(
+    {"ca", "ce", "cbo", "rfc", "mpc", "loc", "sloc", "lcom4", "dit", "noc", "abc"}
+)
 
 
 def humanize(name: Any) -> str:

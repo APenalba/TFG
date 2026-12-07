@@ -70,6 +70,12 @@
       "line_start": 4,
       "line_end": 5,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 0.0,
+          "conditions": 2.0,
+          "magnitude": 2.0
+        },
         "cognitive_complexity": 0.0,
         "comprehension_complexity": 1.0,
         "cyclomatic_complexity": 2.0,
@@ -105,6 +111,12 @@
       "line_start": 8,
       "line_end": 9,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 2.0,
+          "conditions": 3.0,
+          "magnitude": 3.61
+        },
         "cognitive_complexity": 1.0,
         "comprehension_complexity": 2.0,
         "cyclomatic_complexity": 3.0,
@@ -140,6 +152,12 @@
       "line_start": 12,
       "line_end": 13,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 0.0,
+          "conditions": 0.0,
+          "magnitude": 0.0
+        },
         "cognitive_complexity": 0.0,
         "comprehension_complexity": 1.0,
         "cyclomatic_complexity": 1.0,
@@ -175,6 +193,12 @@
       "line_start": 16,
       "line_end": 17,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 2.0,
+          "conditions": 2.0,
+          "magnitude": 2.83
+        },
         "cognitive_complexity": 0.0,
         "comprehension_complexity": 1.0,
         "cyclomatic_complexity": 2.0,
@@ -210,6 +234,12 @@
       "line_start": 20,
       "line_end": 21,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 1.0,
+          "conditions": 0.0,
+          "magnitude": 1.0
+        },
         "cognitive_complexity": 0.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 1.0,
@@ -245,6 +275,12 @@
       "line_start": 24,
       "line_end": 25,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 1.0,
+          "conditions": 2.0,
+          "magnitude": 2.24
+        },
         "cognitive_complexity": 0.0,
         "comprehension_complexity": 1.0,
         "cyclomatic_complexity": 2.0,
@@ -280,6 +316,12 @@
       "line_start": 28,
       "line_end": 31,
       "metrics": {
+        "abc_metric": {
+          "assignments": 1.0,
+          "branches": 0.0,
+          "conditions": 2.0,
+          "magnitude": 2.24
+        },
         "cognitive_complexity": 1.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 2.0,
@@ -315,6 +357,12 @@
       "line_start": 34,
       "line_end": 36,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 0.0,
+          "conditions": 1.0,
+          "magnitude": 1.0
+        },
         "cognitive_complexity": 1.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 2.0,

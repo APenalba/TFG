@@ -201,7 +201,7 @@ def test_html_report_is_self_contained_documented_and_escaped(
     assert "Métricas del proyecto" in html
     assert 'id="methodology"' in html
     assert "design_complexity" in html and "Diseño" in html
-    assert html.count('id="metric-') == 17
+    assert html.count('id="metric-') == 18
     assert "pkg_&lt;img&gt;" in html
     assert "pkg_<img>" not in html
 
@@ -447,9 +447,10 @@ def test_thresholds_lists_all_metrics_and_real_threshold_values() -> None:
     result = CliRunner().invoke(main, ["thresholds"])
     assert result.exit_code == 0, result.output
     available = get_registry().get_available_metrics()
-    assert len(available) == 17
+    assert len(available) == 18
     normalized_output = " ".join(click.unstyle(result.output).split())
     display_names = {
+        "abc_metric": "Abc Metric",
         "advanced_coupling": "Advanced Coupling",
         "cognitive_complexity": "Cognitive Complexity",
         "comprehension_complexity": "Comprehension Complexity",
