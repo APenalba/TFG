@@ -192,3 +192,45 @@ class TestASTParser:
         module_path = package / "consumer.py"
         module_path.write_text("def run(): pass\n", encoding="utf-8")
         assert ast_parser.parse_with_astroid(module_path).name == "pkg.consumer"
+
+    def test_parse_with_astroid_uses_project_root_for_namespace_packages(
+        self, ast_parser, tmp_path
+    ):
+        """Un módulo de un paquete PEP 420 (sin __init__.py) se nombra desde la raíz."""
+        module_path = tmp_path / "ns" / "sub" / "tools.py"
+        module_path.parent.mkdir(parents=True)
+        module_path.write_text("def use(): pass\n", encoding="utf-8")
+
+        assert ast_parser.parse_with_astroid(module_path).name == "tools"
+        named = ast_parser.parse_with_astroid(module_path, project_root=tmp_path)
+        assert named.name == "ns.sub.tools"
+        as_text = ast_parser.parse_with_astroid(str(module_path), project_root=str(tmp_path))
+        assert as_text.name == "ns.sub.tools"
+
+    def test_parse_with_astroid_project_root_keeps_classic_package_name(self, ast_parser, tmp_path):
+        package = tmp_path / "src" / "pkg"
+        package.mkdir(parents=True)
+        (package / "__init__.py").touch()
+        module_path = package / "consumer.py"
+        module_path.write_text("x = 1\n", encoding="utf-8")
+
+        tree = ast_parser.parse_with_astroid(module_path, project_root=tmp_path)
+
+        assert tree.name == "pkg.consumer"
+
+    def test_extract_functions_includes_async_functions(self, ast_parser, tmp_path):
+        file_path = tmp_path / "async_mod.py"
+        file_path.write_text(
+            "def sync_one():\n    pass\n\n"
+            "async def async_one():\n    pass\n\n"
+            "class Service:\n"
+            "    async def fetch(self):\n"
+            "        async def inner():\n"
+            "            pass\n",
+            encoding="utf-8",
+        )
+
+        functions = ast_parser.extract_functions(ast_parser.parse_file(file_path))
+
+        assert sorted(f.name for f in functions) == ["async_one", "fetch", "inner", "sync_one"]
+        assert sum(isinstance(f, ast.AsyncFunctionDef) for f in functions) == 3

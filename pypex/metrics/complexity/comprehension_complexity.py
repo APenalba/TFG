@@ -162,7 +162,7 @@ class ComprehensionComplexityMetric(BaseMetric):
             "average": sum(method_comprehensions) / len(method_comprehensions),
             "max": max(method_comprehensions),
             "method_count": float(len(cls.methods)),
-            "methods_with_comprehensions": len([c for c in method_comprehensions if c > 0]),
+            "methods_with_comprehensions": float(sum(1 for c in method_comprehensions if c > 0)),
         }
 
         return result

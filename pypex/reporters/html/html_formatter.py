@@ -6,11 +6,21 @@ considera no confiable y se escapa con :func:`esc` antes de interpolarlo.
 
 import hashlib
 import html
-import math
 from typing import Any
 
 from pypex.metrics import MetricNotFoundError, get_registry
-from pypex.reporters._quality import get_quality_level
+from pypex.reporters._labels import humanize
+from pypex.reporters._quality import get_quality_level, is_finite_number
+
+__all__ = [
+    "LEVEL_LABELS",
+    "QUALITY_LABELS",
+    "HTMLFormatter",
+    "esc",
+    "format_number",
+    "humanize",
+    "level_from_interpretation",
+]
 
 # Nivel de calidad (``get_quality_level``) -> etiqueta visible
 QUALITY_LABELS = {
@@ -19,6 +29,7 @@ QUALITY_LABELS = {
     "fair": "Aceptable",
     "poor": "Deficiente",
     "critical": "Crítico",
+    "unknown": "Sin datos",
 }
 
 # Nivel de una métrica -> etiqueta visible (misma escala que ``Metric.interpret``)
@@ -49,17 +60,18 @@ def _group_thousands(text: str) -> str:
     return text.replace(",", " ") if len(digits.replace(",", "")) > 4 else text.replace(",", "")
 
 
-def _is_finite_number(value: Any) -> bool:
-    """Número real utilizable: ni booleano, ni NaN, ni infinito."""
-    if isinstance(value, float):
-        return math.isfinite(value)
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def format_number(value: Any) -> str:
-    """Formatea un número de forma compacta; el resto de valores como texto."""
-    if not _is_finite_number(value):
-        return str(value)
+    """Formatea un número de forma compacta; el resto de valores como texto.
+
+    Los ``float`` no finitos (NaN, infinitos) se muestran como ``N/D``.
+    """
+    if not is_finite_number(value):
+        return "N/D" if isinstance(value, float) else str(value)
+    return _format_finite_number(value)
+
+
+def _format_finite_number(value: int | float) -> str:
+    """Entero con separador de miles; decimal con 3 cifras (< 1) o 2 (resto)."""
     if isinstance(value, int) or value.is_integer():
         return _group_thousands(f"{int(value):,}")
     return f"{value:.3f}" if abs(value) < 1 else _group_thousands(f"{value:,.2f}")
@@ -68,17 +80,6 @@ def format_number(value: Any) -> str:
 def level_from_interpretation(text: str) -> str | None:
     """Convierte el texto de ``Metric.interpret`` al nivel interno."""
     return _INTERPRETED_LEVELS.get(text)
-
-
-# Siglas que se muestran en mayúsculas al humanizar nombres de componentes
-_ACRONYMS = frozenset({"ca", "ce", "cbo", "rfc", "mpc", "loc", "sloc", "lcom4", "dit", "noc"})
-
-
-def humanize(name: Any) -> str:
-    """``snake_case`` -> texto legible con mayúscula inicial y siglas en mayúsculas."""
-    words = [w.upper() if w in _ACRONYMS else w for w in str(name).replace("_", " ").split()]
-    text = " ".join(words)
-    return text[:1].upper() + text[1:]
 
 
 class HTMLFormatter:
@@ -112,7 +113,12 @@ class HTMLFormatter:
     def interpret_level(
         self, metric_name: str, value: float, entity_type: str | None
     ) -> str | None:
-        """Nivel (``low``...``very_high``) de un valor según los umbrales del perfil activo."""
+        """Nivel (``low``...``very_high``) de un valor según los umbrales del perfil activo.
+
+        Devuelve None para NaN, infinitos y booleanos (nunca ``very_high``).
+        """
+        if not is_finite_number(value):
+            return None
         try:
             metric = self.metric_registry.get_metric(metric_name)
             return level_from_interpretation(metric.interpret(float(value), None, entity_type))

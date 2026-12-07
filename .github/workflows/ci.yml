@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.3
         with:
+          python-version: "3.12"
           enable-cache: true
       - run: uv sync --locked
       - run: uv run ruff check --output-format=github .
@@ -40,15 +41,16 @@ jobs:
           python-version: ${{ matrix.python }}
           enable-cache: true
       - run: uv sync --locked
-      - run: uv run pytest
+      - run: uv run pytest --cov-fail-under=95
 
   build:
-    name: Build & Wheel Smoke Test
+    name: Build & Package Smoke Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.3
         with:
+          python-version: "3.12"
           enable-cache: true
       - run: uv build
       - name: Verify wheel contents
@@ -66,6 +68,7 @@ jobs:
               names = set(wheel.namelist())
 
           required = [
+              "pypex/py.typed",
               "pypex/reporters/html/static/scripts.js",
               "pypex/reporters/html/static/styles.css",
           ]
@@ -97,6 +100,16 @@ jobs:
               sys.exit(f"El reporte HTML no contiene: {failed}")
           print("Smoke test del wheel OK")
           PY
+      - name: Install sdist in isolated venv
+        run: |
+          uv venv --python 3.12 /tmp/sdist-smoke
+          uv pip install --python /tmp/sdist-smoke/bin/python dist/*.tar.gz
+      - name: Smoke test the CLI installed from the sdist
+        run: |
+          /tmp/sdist-smoke/bin/pypex --version
+          /tmp/sdist-smoke/bin/pypex analyze --format json --output /tmp/sdist-smoke.json pypex
+          test -s /tmp/sdist-smoke.json
+          /tmp/sdist-smoke/bin/python -c "import importlib.resources as r; assert r.files('pypex').joinpath('py.typed').is_file()"
 
   typecheck:
     name: Type check
@@ -105,6 +118,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.3
         with:
+          python-version: "3.12"
           enable-cache: true
       - run: uv sync --locked
       - run: uv run mypy pypex

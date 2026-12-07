@@ -7,6 +7,8 @@ const THEME_COLORS = { light: '#ffffff', dark: '#0d1117' };
 const METHODOLOGY_HASHES = ['#metric-', '#category-', '#levels', '#methodology'];
 const DRAWER_QUERY = window.matchMedia('(max-width: 959.98px)');
 const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)');
+const DARK_QUERY = window.matchMedia('(prefers-color-scheme: dark)');
+const SEARCH_DELAY_MS = 120;
 const collator = new Intl.Collator('es', { numeric: true, sensitivity: 'base' });
 
 function safeStorageGet(key) {
@@ -23,6 +25,28 @@ function safeStorageSet(key, value) {
   } catch (e) {
     /* Almacenamiento no disponible (modo privado, file:// bloqueado...): el tema no se recuerda. */
   }
+}
+
+/* history.pushState/replaceState lanzan SecurityError en iframes con sandbox, webviews
+   y algunos file://: la navegación sigue funcionando aunque la URL no se actualice. */
+function safeHistory(method, url) {
+  try {
+    window.history[method](null, '', url);
+  } catch (e) {
+    /* URL sin actualizar: no afecta a la vista ni al desplazamiento. */
+  }
+}
+
+function debounce(fn, delay) {
+  let timer = null;
+  return (...args) => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(() => fn(...args), delay);
+  };
+}
+
+function plural(count, singular, pluralForm) {
+  return `${count} ${count === 1 ? singular : pluralForm}`;
 }
 
 function $(selector, scope) {
@@ -56,7 +80,17 @@ function toggleTheme() {
   safeStorageSet(THEME_KEY, next);
 }
 
-applyTheme(safeStorageGet(THEME_KEY) === 'dark' ? 'dark' : 'light');
+function storedTheme() {
+  const stored = safeStorageGet(THEME_KEY);
+  return stored === 'dark' || stored === 'light' ? stored : null;
+}
+
+/* Sin preferencia guardada se sigue la del sistema (prefers-color-scheme). */
+function preferredTheme() {
+  return storedTheme() || (DARK_QUERY.matches ? 'dark' : 'light');
+}
+
+applyTheme(preferredTheme());
 
 /* --- Vistas y navegación ------------------------------------------------------------ */
 
@@ -109,10 +143,24 @@ function revealTarget(hash) {
 function navigateTo(hash, smooth) {
   const target = revealTarget(hash);
   if (!target) return false;
-  if (location.hash !== hash) history.pushState(null, '', hash);
+  if (location.hash !== hash) safeHistory('pushState', hash);
   setDrawer(false, false);
   target.scrollIntoView({ behavior: smooth && !REDUCED_MOTION.matches ? 'smooth' : 'auto', block: 'start' });
   return true;
+}
+
+/* Cambia de vista y deja la URL coherente: #methodology o sin hash para el análisis. */
+function switchView(view) {
+  setView(view);
+  safeHistory('replaceState', view === 'methodology' ? '#methodology' : location.pathname + location.search);
+}
+
+function tabKeyTarget(key, index, count) {
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  if (key === 'ArrowRight') return (index + 1) % count;
+  if (key === 'ArrowLeft') return (index - 1 + count) % count;
+  return -1;
 }
 
 function initViewTabs() {
@@ -120,14 +168,14 @@ function initViewTabs() {
   tabs.forEach((tab, index) => {
     tab.addEventListener('click', () => {
       if (tab.dataset.view === activeView()) return;
-      setView(tab.dataset.view);
-      history.replaceState(null, '', tab.dataset.view === 'methodology' ? '#methodology' : location.pathname + location.search);
+      switchView(tab.dataset.view);
       window.scrollTo(0, 0);
     });
     tab.addEventListener('keydown', (e) => {
-      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      const target = tabKeyTarget(e.key, index, tabs.length);
+      if (target < 0) return;
       e.preventDefault();
-      const next = tabs[(index + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+      const next = tabs[target];
       next.click();
       next.focus();
     });
@@ -213,7 +261,7 @@ function filterTree(query) {
 function initTreeSearch() {
   const input = document.getElementById('tree-search');
   if (!input) return;
-  input.addEventListener('input', () => filterTree(input.value));
+  input.addEventListener('input', debounce(() => filterTree(input.value), SEARCH_DELAY_MS));
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && input.value) {
       e.stopPropagation();
@@ -243,9 +291,8 @@ function initFilesTable() {
       row.hidden = !show;
       if (show) visible += 1;
     });
-    $('#files-status').textContent = visible === rows.length
-      ? `${rows.length} archivos`
-      : `${visible} de ${rows.length} archivos`;
+    const total = plural(rows.length, 'archivo', 'archivos');
+    $('#files-status').textContent = visible === rows.length ? total : `${visible} de ${total}`;
     $('#files-empty').hidden = visible > 0;
   }
 
@@ -262,6 +309,12 @@ function initFilesTable() {
       state.key = key;
       state.dir = key === 'path' ? 'asc' : 'desc';
     }
+    applySort();
+  }
+
+  /* Ordena las filas según state; al iniciar, el orden visible coincide con aria-sort. */
+  function applySort() {
+    const key = state.key;
     const factor = state.dir === 'asc' ? 1 : -1;
     rows.sort((a, b) => {
       const diff = key === 'path'
@@ -281,14 +334,83 @@ function initFilesTable() {
   segments.forEach((s) => s.addEventListener('click', () => setFilter(s.dataset.filter)));
   $$('[data-sort]', table).forEach((button) => button.addEventListener('click', () => sortBy(button.dataset.sort)));
   if (input) {
-    input.addEventListener('input', () => { state.query = input.value; apply(); });
+    input.addEventListener('input', debounce(() => { state.query = input.value; apply(); }, SEARCH_DELAY_MS));
   }
   $$('[data-action="reset-filters"]').forEach((button) => button.addEventListener('click', () => {
     if (input) input.value = '';
     state.query = '';
     setFilter('all');
   }));
+  applySort();
   apply();
+}
+
+/* --- Expandir / contraer todo ------------------------------------------------------ */
+
+/* Abre o cierra todos los <details> de un selector. Durante una búsqueda en el árbol
+   también actualiza el estado que se restaurará al vaciarla (dataset.wasOpen). */
+function setDetailsOpen(selector, open) {
+  const items = $$(selector);
+  items.forEach((d) => {
+    d.open = open;
+    if ('wasOpen' in d.dataset) d.dataset.wasOpen = open ? '1' : '0';
+  });
+  return items.length;
+}
+
+function initToggleAll() {
+  $$('[data-details]').forEach((button) => button.addEventListener('click', () => {
+    setDetailsOpen(button.dataset.details, button.dataset.open === 'true');
+  }));
+}
+
+/* --- Exportar CSV (RFC 4180) --------------------------------------------------------- */
+
+const CSV_FORMULA = /^[=+\-@\t\r]/;
+
+/* Celda CSV: entre comillas si lleva coma, comillas o salto de línea (comillas dobladas).
+   Un texto que empieza como una fórmula (=, +, -, @) se neutraliza con un apóstrofo. */
+function csvCell(value) {
+  let text = value === null || value === undefined ? '' : String(value);
+  const numeric = text.trim() !== '' && Number.isFinite(Number(text));
+  if (!numeric && CSV_FORMULA.test(text)) text = `'${text}`;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function toCsv(rows) {
+  return rows.map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
+}
+
+/* Filas visibles de la tabla, en su orden actual. Las columnas ordenables exportan el
+   valor crudo de data-* (sin separadores de miles); el resto, su texto. */
+function tableCsv(table) {
+  const heads = $$('thead th', table);
+  const keys = heads.map((th) => {
+    const button = $('[data-sort]', th);
+    return button ? button.dataset.sort : '';
+  });
+  const rows = Array.from(table.tBodies[0].rows).filter((row) => !row.hidden).map((row) => keys.map(
+    (key, i) => (key ? row.dataset[key] : row.cells[i].textContent.trim())));
+  return toCsv([heads.map((th) => th.textContent.trim()), ...rows]);
+}
+
+function downloadText(filename, text, type) {
+  const url = URL.createObjectURL(new Blob(['﻿', text], { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.hidden = true;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function initCsvExport() {
+  $$('[data-action="export-csv"]').forEach((button) => button.addEventListener('click', () => {
+    const table = document.getElementById(button.dataset.table);
+    if (table) downloadText(button.dataset.filename || 'pypex.csv', tableCsv(table), 'text/csv;charset=utf-8');
+  }));
 }
 
 /* --- Sección activa en la barra lateral -------------------------------------------- */
@@ -297,17 +419,35 @@ function initScrollSpy() {
   if (!('IntersectionObserver' in window)) return;
   const links = $$('.side-link[href^="#"]');
   const byId = new Map(links.map((link) => [link.getAttribute('href').slice(1), link]));
+  const sections = [];
+
+  function setCurrent(id) {
+    const current = byId.get(id);
+    if (!current) return;
+    links.forEach((link) => link.removeAttribute('aria-current'));
+    current.setAttribute('aria-current', 'location');
+  }
+
   const observer = new IntersectionObserver((entries) => {
     entries.forEach((entry) => {
-      if (!entry.isIntersecting) return;
-      links.forEach((link) => link.removeAttribute('aria-current'));
-      byId.get(entry.target.id).setAttribute('aria-current', 'location');
+      if (entry.isIntersecting) setCurrent(entry.target.id);
     });
   }, { rootMargin: '-15% 0px -75% 0px' });
   byId.forEach((_, id) => {
     const section = document.getElementById(id);
-    if (section) observer.observe(section);
+    if (!section) return;
+    sections.push(section);
+    observer.observe(section);
   });
+
+  /* Una sección final corta nunca llega a la franja observada: al tocar fondo, la
+     última sección visible de la vista activa pasa a ser la actual. */
+  window.addEventListener('scroll', () => {
+    const doc = document.documentElement;
+    if (window.innerHeight + window.scrollY < doc.scrollHeight - 2) return;
+    const visible = sections.filter((section) => !section.closest('[hidden]'));
+    if (visible.length) setCurrent(visible[visible.length - 1].id);
+  }, { passive: true });
 }
 
 /* --- Atajos de teclado (sin animación) ---------------------------------------------- */
@@ -322,7 +462,7 @@ function initKeyboardShortcuts() {
     const input = document.getElementById('tree-search');
     if (!input) return;
     e.preventDefault();
-    setView('analysis');
+    if (activeView() !== 'analysis') switchView('analysis');
     if (DRAWER_QUERY.matches) setDrawer(true, false, true);
     input.focus();
     input.select();
@@ -333,11 +473,16 @@ document.addEventListener('DOMContentLoaded', () => {
   applyTheme(currentTheme());
   const themeToggle = document.getElementById('theme-toggle');
   if (themeToggle) themeToggle.addEventListener('click', toggleTheme);
+  DARK_QUERY.addEventListener('change', () => {
+    if (!storedTheme()) applyTheme(preferredTheme());
+  });
   initViewTabs();
   initLinks();
   initDrawer();
   initTreeSearch();
   initFilesTable();
+  initToggleAll();
+  initCsvExport();
   initScrollSpy();
   initKeyboardShortcuts();
   if (location.hash) {

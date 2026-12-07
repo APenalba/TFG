@@ -9,7 +9,7 @@ from pypex.metrics.thresholds import get_threshold_config
 from pypex.parser.ast_parser import ASTParser
 from pypex.parser.astroid_visitor import AstroidNodeVisitor
 from pypex.reporters.html import MetricsDocumentationGenerator
-from pypex.reporters.html.metrics_documentation import _format_threshold
+from pypex.reporters.html.metrics_documentation import _format_threshold, _inline
 from pypex.services.config_service import get_config
 from tests.unit.reporters.test_html_renderer import SCRIPT_PAYLOAD, assert_no_raw_payload
 
@@ -40,20 +40,27 @@ def _ranges(html: str) -> list[str]:
 class TestCoverage:
     """Todas las métricas registradas se documentan en su categoría."""
 
-    def test_documents_all_16_metrics(self, generator):
+    def test_documents_all_18_metrics(self, generator):
         html = generator.generate_metrics_documentation()
 
-        assert html.count('<section class="doc-metric"') == 16
-        assert len(get_registry().get_all_metrics_instances()) == 16
-        assert "<strong>16 métricas</strong>" in html
+        assert html.count('<section class="doc-metric"') == 18
+        assert len(get_registry().get_all_metrics_instances()) == 18
+        assert "<strong>18 métricas</strong>" in html
 
-    def test_design_category_contains_design_complexity(self, generator):
+    def test_design_category_contains_design_metrics(self, generator):
         categories = generator._organize_metrics_by_category()
 
         design = [metric.name for metric in categories["Diseño"]]
         complexity = [metric.name for metric in categories["Complejidad"]]
-        assert design == ["design_complexity"]
+        assert design == ["design_complexity", "inheritance_depth"]
         assert "design_complexity" not in complexity
+
+    def test_size_category_contains_abc_metric(self, generator):
+        categories = generator._organize_metrics_by_category()
+
+        size = [metric.name for metric in categories["Tamaño"]]
+        assert size == ["lines_of_code", "parameter_count", "abc_metric"]
+        assert "abc_metric" in generator._METRIC_EXAMPLES
 
     def test_every_metric_has_what_is_section(self, generator):
         for metric in get_registry().get_all_metrics_instances():
@@ -92,6 +99,26 @@ class TestFormatting:
             "<p>a <strong>b</strong> c <strong>d</strong></p>"
         )
 
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("usa ``@property``", "usa <code>@property</code>"),
+            ("``a`b`` y `c`", "<code>a`b</code> y <code>c</code>"),
+            ("``f(**kw)`` y **negrita**", "<code>f(**kw)</code> y <strong>negrita</strong>"),
+            ("``x`` y ``y``", "<code>x</code> y <code>y</code>"),
+        ],
+    )
+    def test_rst_double_backticks_render_as_single_code(self, text, expected):
+        html = _inline(text)
+
+        assert html == expected
+        assert "<code><code>" not in html and "<code></code>" not in html
+
+    def test_rst_double_backticks_in_docstring_text(self, generator):
+        html = generator._format_doc_text("Las ``@property`` no cuentan.")
+
+        assert html == "<p>Las <code>@property</code> no cuentan.</p>"
+
     def test_consecutive_list_items_share_one_ul(self, generator):
         html = generator._format_doc_text("Intro\n- uno\n- dos\n* tres\n\nTexto\n- cuatro")
 
@@ -99,6 +126,50 @@ class TestFormatting:
             "<p>Intro</p><ul><li>uno</li><li>dos</li><li>tres</li></ul>"
             "<p>Texto</p><ul><li>cuatro</li></ul>"
         )
+
+    def test_numbered_steps_become_an_ordered_list(self, generator):
+        html = generator._format_doc_text("Pasos:\n1. Uno\n2. **Dos**\n3. `tres`\n\nFin")
+
+        assert html == (
+            '<p>Pasos:</p><ol class="doc-steps"><li>Uno</li><li><strong>Dos</strong></li>'
+            "<li><code>tres</code></li></ol><p>Fin</p>"
+        )
+
+    def test_steps_not_starting_at_one_keep_their_number(self, generator):
+        html = generator._format_doc_text("4. Cuatro\n5. Cinco")
+
+        assert html == '<ol class="doc-steps" start="4"><li>Cuatro</li><li>Cinco</li></ol>'
+
+    def test_indented_items_nest_inside_their_step(self, generator):
+        html = generator._format_doc_text("1. Uno\n2. Dos:\n   - a\n   - b\n3. Tres\n- suelto")
+
+        assert html == (
+            '<ol class="doc-steps"><li>Uno</li><li>Dos:<ul><li>a</li><li>b</li></ul></li>'
+            "<li>Tres</li></ol><ul><li>suelto</li></ul>"
+        )
+
+    def test_text_or_heading_closes_the_step_list(self, generator):
+        html = generator._format_doc_text("1. Uno\nTexto\n### Sub\n1. Otro")
+
+        assert html == (
+            '<ol class="doc-steps"><li>Uno</li></ol><p>Texto</p>'
+            '<p class="doc-subhead">Sub</p><ol class="doc-steps"><li>Otro</li></ol>'
+        )
+
+    def test_steps_are_escaped(self, generator):
+        html = generator._format_doc_text(f"1. {SCRIPT_PAYLOAD}")
+
+        assert_no_raw_payload(html)
+        assert "<li>&lt;script&gt;" in html
+
+    def test_real_docs_render_steps_as_ol_never_as_paragraphs(self, generator):
+        html = generator.generate_metrics_documentation()
+
+        assert not re.search(r"<p>\d+\.\s", html)
+        assert html.count("<ol") == html.count("</ol>") > 0
+        lcom4 = generator._extract_metric_documentation(_metric("lcom4"))
+        # Las viñetas sangradas bajo «2. Para cada par de métodos» quedan dentro del paso
+        assert re.search(r"<li>Para cada par de métodos \(m1, m2\):<ul><li>", lcom4)
 
     def test_no_ul_wraps_a_single_li_inside_real_docs(self, generator):
         doc = generator._extract_metric_documentation(_metric("cyclomatic_complexity"))
@@ -225,12 +296,22 @@ class TestDocumentedExamplesMatchActualMetrics:
 
         astroid_module = ASTParser().parse_with_astroid(snippet_file)
         module_entity = AstroidNodeVisitor(astroid_module, str(snippet_file)).analyze()
-        assert len(module_entity.functions) == 1
-
         metric = _metric(metric_name)
-        calculated = metric.calculate_function(module_entity.functions[0])
+        if example.get("entity") == "class":
+            assert len(module_entity.classes) == 1
+            calculated = metric.calculate_class(module_entity.classes[0])
+        else:
+            assert len(module_entity.functions) == 1
+            calculated = metric.calculate_function(module_entity.functions[0])
 
-        if metric_name == "halstead":
+        if "components" in example:
+            expected_score = ", ".join(
+                f"{label}={calculated[key]:g}" for key, label in example["components"]
+            )
+            assert example["score"] == expected_score
+        elif "component" in example:
+            assert float(example["score"]) == float(calculated[example["component"]])
+        elif metric_name == "halstead":
             assert isinstance(calculated, dict)
             expected_score = (
                 f"V={calculated['volume']:.1f}, "
@@ -275,7 +356,7 @@ class TestReadableDocumentation:
         ]
         assert navigation[1][1] == "category-cohesion"
         metric_ids = [metric_id for _, _, metrics in navigation for metric_id, _ in metrics]
-        assert len(metric_ids) == 16
+        assert len(metric_ids) == 18
         for metric_id in metric_ids:
             assert f'id="{metric_id}"' in html
 

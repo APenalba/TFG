@@ -3,9 +3,10 @@
 from pathlib import PurePosixPath
 
 from pypex import __version__
+from pypex.reporters._quality import format_score
 
 from .html_formatter import HTMLFormatter, esc
-from .html_renderer import STATUS_LABELS
+from .html_renderer import STATUS_LABELS, toggle_all_controls
 from .html_scripts import HTMLScripts
 from .html_styles import HTMLStyles
 from .icons import icon
@@ -78,7 +79,7 @@ class PageLayout:
 </div>
 <div class="topbar-end">
 <span class="profile-pill mono" title="Perfil de umbrales">{esc(model.score.profile)}</span>
-<a class="score-badge {quality}" href="#score-details" title="Puntuación de calidad: {label}" aria-label="Puntuación de calidad {score:.1f} de 100, {label}"><span class="score-value">{score:.1f}</span><span class="score-max">/100</span></a>
+<a class="score-badge {quality}" href="#score-details" title="Puntuación de calidad: {label}" aria-label="Puntuación de calidad {format_score(score)} de 100, {label}"><span class="score-value">{format_score(score)}</span><span class="score-max">/100</span></a>
 <button type="button" class="icon-button theme-toggle" id="theme-toggle" aria-label="Activar tema oscuro" aria-pressed="false">{icon("moon", 18, "icon-moon")}{icon("sun", 18, "icon-sun")}</button>
 </div>
 </header>"""
@@ -127,10 +128,12 @@ class PageLayout:
 
     def render_tree(self, model: ReportModel) -> str:
         """Árbol de carpetas y archivos con buscador."""
-        files_by_path = {row.rel_path: row for row in model.files}
+        # Solo los archivos del árbol: uno de fuera de la raíz no debe suplantar a otro
+        files_by_path = {row.rel_path: row for row in model.files if row.in_tree}
         tree = self._tree_items(model.tree, files_by_path, 0)
         return (
-            '<div class="side-section"><p class="side-label">Explorador</p>'
+            '<div class="side-section"><div class="side-head"><p class="side-label">Explorador</p>'
+            f"{toggle_all_controls('#file-tree details', 'carpetas del explorador')}</div>"
             f'<label class="search-field tree-search">{icon("search", 16)}'
             '<span class="visually-hidden">Buscar archivos</span>'
             '<input type="search" id="tree-search" placeholder="Buscar archivos" '

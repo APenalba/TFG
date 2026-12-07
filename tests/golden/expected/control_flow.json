@@ -8,6 +8,8 @@
       "abstractness": 0.0,
       "ca": 0.0,
       "ce": 0.0,
+      "ce_external": 0.0,
+      "ce_internal": 0.0,
       "distance_main_sequence": 1.0,
       "imports_count": 0.0,
       "instability": 0.0,
@@ -17,10 +19,10 @@
       "avg_coupling": 0.454545,
       "avg_fan_in": 0.0,
       "avg_fan_out": 0.454545,
-      "entity_count": 11,
-      "highly_coupled_entities": 0,
-      "import_coupling": 0,
-      "inheritance_coupling": 0,
+      "entity_count": 11.0,
+      "highly_coupled_entities": 0.0,
+      "import_coupling": 0.0,
+      "inheritance_coupling": 0.0,
       "max_coupling": 2.0,
       "max_fan_in": 0.0,
       "max_fan_out": 2.0,
@@ -30,12 +32,18 @@
       "avg_difficulty": 4.618482,
       "avg_volume": 65.468476,
       "entity_count": 11.0,
-      "high_difficulty_entities": 0,
-      "high_volume_entities": 0,
+      "high_difficulty_entities": 0.0,
+      "high_volume_entities": 0.0,
       "max_difficulty": 15.428571,
       "max_volume": 140.181608,
       "min_volume": 2.0,
       "volume_distribution": 42.861945
+    },
+    "inheritance_depth": {
+      "avg_dit": 0.0,
+      "class_count": 1.0,
+      "deep_classes": 0.0,
+      "max_dit": 0.0
     },
     "lines_of_code": {
       "avg_entity_sloc": 6.25,
@@ -62,6 +70,12 @@
       "line_start": 4,
       "line_end": 5,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 0.0,
+          "conditions": 0.0,
+          "magnitude": 0.0
+        },
         "cognitive_complexity": 0.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 1.0,
@@ -78,9 +92,9 @@
           "effort": 1.0,
           "eta1": 1.0,
           "eta2": 1.0,
-          "length": 2,
+          "length": 2.0,
           "time": 0.055556,
-          "vocabulary": 2,
+          "vocabulary": 2.0,
           "volume": 2.0
         },
         "lines_of_code": 2.0,
@@ -97,6 +111,12 @@
       "line_start": 8,
       "line_end": 16,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 0.0,
+          "conditions": 6.0,
+          "magnitude": 6.0
+        },
         "cognitive_complexity": 4.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 4.0,
@@ -113,9 +133,9 @@
           "effort": 333.039575,
           "eta1": 6.0,
           "eta2": 7.0,
-          "length": 21,
+          "length": 21.0,
           "time": 18.502199,
-          "vocabulary": 13,
+          "vocabulary": 13.0,
           "volume": 77.709234
         },
         "lines_of_code": 9.0,
@@ -132,6 +152,12 @@
       "line_start": 19,
       "line_end": 30,
       "metrics": {
+        "abc_metric": {
+          "assignments": 5.0,
+          "branches": 0.0,
+          "conditions": 5.0,
+          "magnitude": 7.07
+        },
         "cognitive_complexity": 5.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 4.0,
@@ -148,9 +174,9 @@
           "effort": 2162.801951,
           "eta1": 12.0,
           "eta2": 7.0,
-          "length": 33,
+          "length": 33.0,
           "time": 120.155664,
-          "vocabulary": 19,
+          "vocabulary": 19.0,
           "volume": 140.181608
         },
         "lines_of_code": 12.0,
@@ -167,6 +193,12 @@
       "line_start": 33,
       "line_end": 40,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 2.0,
+          "conditions": 6.0,
+          "magnitude": 6.32
+        },
         "cognitive_complexity": 9.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 5.0,
@@ -183,9 +215,9 @@
           "effort": 666.613208,
           "eta1": 7.0,
           "eta2": 8.0,
-          "length": 26,
+          "length": 26.0,
           "time": 37.034067,
-          "vocabulary": 15,
+          "vocabulary": 15.0,
           "volume": 101.579155
         },
         "lines_of_code": 8.0,
@@ -202,6 +234,12 @@
       "line_start": 43,
       "line_end": 54,
       "metrics": {
+        "abc_metric": {
+          "assignments": 3.0,
+          "branches": 1.0,
+          "conditions": 3.0,
+          "magnitude": 4.36
+        },
         "cognitive_complexity": 3.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 3.0,
@@ -218,9 +256,9 @@
           "effort": 808.585707,
           "eta1": 10.0,
           "eta2": 11.0,
-          "length": 27,
+          "length": 27.0,
           "time": 44.921428,
-          "vocabulary": 21,
+          "vocabulary": 21.0,
           "volume": 118.59257
         },
         "lines_of_code": 12.0,
@@ -237,6 +275,12 @@
       "line_start": 57,
       "line_end": 62,
       "metrics": {
+        "abc_metric": {
+          "assignments": 1.0,
+          "branches": 4.0,
+          "conditions": 1.0,
+          "magnitude": 4.24
+        },
         "cognitive_complexity": 1.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 2.0,
@@ -253,9 +297,9 @@
           "effort": 523.195244,
           "eta1": 8.0,
           "eta2": 9.0,
-          "length": 24,
+          "length": 24.0,
           "time": 29.066402,
-          "vocabulary": 17,
+          "vocabulary": 17.0,
           "volume": 98.099108
         },
         "lines_of_code": 6.0,
@@ -272,6 +316,12 @@
       "line_start": 65,
       "line_end": 68,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 0.0,
+          "conditions": 5.0,
+          "magnitude": 5.0
+        },
         "cognitive_complexity": 4.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 6.0,
@@ -288,9 +338,9 @@
           "effort": 208.026328,
           "eta1": 5.0,
           "eta2": 4.0,
-          "length": 15,
+          "length": 15.0,
           "time": 11.557018,
-          "vocabulary": 9,
+          "vocabulary": 9.0,
           "volume": 47.548875
         },
         "lines_of_code": 4.0,
@@ -307,6 +357,12 @@
       "line_start": 71,
       "line_end": 72,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 0.0,
+          "conditions": 2.0,
+          "magnitude": 2.0
+        },
         "cognitive_complexity": 1.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 2.0,
@@ -323,9 +379,9 @@
           "effort": 29.477227,
           "eta1": 3.0,
           "eta2": 4.0,
-          "length": 7,
+          "length": 7.0,
           "time": 1.637624,
-          "vocabulary": 7,
+          "vocabulary": 7.0,
           "volume": 19.651484
         },
         "lines_of_code": 2.0,
@@ -342,6 +398,12 @@
       "line_start": 75,
       "line_end": 77,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 0.0,
+          "conditions": 1.0,
+          "magnitude": 1.0
+        },
         "cognitive_complexity": 0.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 1.0,
@@ -358,9 +420,9 @@
           "effort": 36.189475,
           "eta1": 3.0,
           "eta2": 3.0,
-          "length": 7,
+          "length": 7.0,
           "time": 2.010526,
-          "vocabulary": 6,
+          "vocabulary": 6.0,
           "volume": 18.094738
         },
         "lines_of_code": 3.0,
@@ -377,6 +439,12 @@
       "line_start": 80,
       "line_end": 87,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 0.0,
+          "conditions": 4.0,
+          "magnitude": 4.0
+        },
         "cognitive_complexity": 1.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 3.0,
@@ -393,9 +461,9 @@
           "effort": 69.76049,
           "eta1": 3.0,
           "eta2": 7.0,
-          "length": 14,
+          "length": 14.0,
           "time": 3.875583,
-          "vocabulary": 10,
+          "vocabulary": 10.0,
           "volume": 46.506993
         },
         "lines_of_code": 8.0,
@@ -412,6 +480,12 @@
       "line_start": 94,
       "line_end": 100,
       "metrics": {
+        "abc_metric": {
+          "assignments": 0.0,
+          "branches": 1.0,
+          "conditions": 3.0,
+          "magnitude": 3.16
+        },
         "cognitive_complexity": 2.0,
         "comprehension_complexity": 0.0,
         "cyclomatic_complexity": 3.0,
@@ -428,9 +502,9 @@
           "effort": 125.473688,
           "eta1": 5.0,
           "eta2": 7.0,
-          "length": 14,
+          "length": 14.0,
           "time": 6.97076,
-          "vocabulary": 12,
+          "vocabulary": 12.0,
           "volume": 50.189475
         },
         "lines_of_code": 7.0,
@@ -447,6 +521,13 @@
       "line_start": 90,
       "line_end": 91,
       "metrics": {
+        "abc_metric": {
+          "average": 0.0,
+          "high_abc_methods": 0.0,
+          "max": 0.0,
+          "method_count": 0.0,
+          "total": 0.0
+        },
         "advanced_coupling": {
           "cbo": 0.0,
           "external_classes_used": 0.0,
@@ -490,7 +571,7 @@
         "fan_in_out": {
           "avg_calls": 0.0,
           "highly_coupled_methods": 0.0,
-          "inheritance_coupling": 0,
+          "inheritance_coupling": 0.0,
           "max_calls": 0.0,
           "method_count": 0.0
         },
@@ -510,13 +591,18 @@
           "method_count": 0.0,
           "min_volume": 0.0
         },
+        "inheritance_depth": {
+          "ancestors": 0.0,
+          "direct_bases": 0.0,
+          "dit": 0.0
+        },
         "lcom4": {
           "attribute_connections": 0.0,
-          "connected_components": 0,
+          "connected_components": 0.0,
           "lcom4": 0.0,
           "method_connections": 0.0,
           "total": 0.0,
-          "total_methods": 0
+          "total_methods": 0.0
         },
         "lines_of_code": {
           "avg_method_sloc": 0.0,

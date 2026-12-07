@@ -2,7 +2,11 @@
 
 from astroid import nodes as astroid_nodes
 
-from pypex.metrics._ast_utils import _NESTED_DEF_NODES, iter_function_body
+from pypex.metrics._ast_utils import (
+    _NESTED_DEF_NODES,
+    is_irrefutable_pattern,
+    iter_function_body,
+)
 from pypex.metrics.base import BaseMetric
 from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
@@ -36,7 +40,7 @@ class CyclomaticComplexity(BaseMetric):
     - `while` / `for` / `async for`: +1 por cada bucle
     - `try` / `except` / `except*`: +1 por cada manejador de excepción
     - `match` / `case`: +1 por cada `case` refutable y +1 por cada guarda `if`;
-      un `case _` o `case nombre` sin guarda no suma
+      un `case` irrefutable (`case _`, `case nombre` o `case 1 | _`) sin guarda no suma
     - Operadores booleanos `and` / `or`: +1 por cada operador adicional
     - Expresiones condicionales (operador ternario): +1
     - Comprensiones con condiciones: +1 por cada `if` en la comprensión
@@ -192,11 +196,9 @@ class CyclomaticComplexity(BaseMetric):
                 decision_count += len(node.handlers)
 
             elif isinstance(node, astroid_nodes.MatchCase):
-                # Un case irrefutable sin guarda (case _ o case nombre) no decide nada
-                is_irrefutable = (
-                    isinstance(node.pattern, astroid_nodes.MatchAs) and node.pattern.pattern is None
-                )
-                if not is_irrefutable:
+                # Un case irrefutable (case _, case nombre, case 1 | _) no decide nada;
+                # su guarda sí
+                if not is_irrefutable_pattern(node.pattern):
                     decision_count += 1
                 if node.guard is not None:
                     decision_count += 1

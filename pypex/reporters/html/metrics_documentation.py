@@ -1,12 +1,16 @@
 """Documentación de las métricas de PyPex para la vista «Metodología» del reporte."""
 
 import html
+import inspect
 import re
 from typing import Any
 
 from pypex.metrics import get_registry
 from pypex.metrics.thresholds import get_threshold_config
+from pypex.reporters._labels import metric_display_name
 from pypex.services.config_service import get_config
+
+from .html_formatter import HTMLFormatter
 
 # Prefijos de encabezado de docstring (``## ...?``) que se renderizan en la documentación
 _WHAT_IS_PREFIXES = ("¿Qué es", "¿Qué son")
@@ -17,8 +21,12 @@ _WHEN_PREFIXES = ("¿Cuándo se aplica",)
 _EMOJI_RE = re.compile("[\u2600-\u27bf\U0001f300-\U0001faff\ufe0f]\\s*")
 # Negrita ``**texto**`` dentro de una línea (``**kwargs`` o el operador ``**`` no lo son)
 _BOLD_RE = re.compile(r"\*\*(\S(?:[^*]*\S)?)\*\*")
-# Pasos numerados (``1. Calcular...``): un párrafo por paso
-_STEP_RE = re.compile(r"^\d+\.\s")
+# Código en línea `` `texto` ``: su contenido es literal (sin negrita ni otro formato)
+_CODE_RE = re.compile(r"`([^`]+)`")
+# Código en línea RST entre comillas dobles (p. ej. ``@property``); va antes que el simple
+_RST_CODE_RE = re.compile(r"``(.+?)``")
+# Pasos numerados (``1. Calcular...``): elementos de una lista ordenada ``<ol>``
+_STEP_RE = re.compile(r"^(\d+)\.\s+")
 # Patrón con el que empieza cada tipo de línea; el resto es texto
 _LINE_KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("blank", re.compile(r"\Z")),
@@ -38,7 +46,8 @@ _DOC_SECTIONS: tuple[tuple[tuple[str, ...], str | None], ...] = (
 
 # Categorías en orden de lectura, con las palabras que las identifican en el nombre
 CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Diseño", ("design",)),  # antes que Complejidad: design_complexity contiene "complexity"
+    # Antes que Complejidad: design_complexity contiene "complexity"
+    ("Diseño", ("design", "inheritance")),
     (
         "Complejidad",
         (
@@ -56,9 +65,18 @@ CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     ("Cohesión", ("cohesion", "lcom")),
     ("Acoplamiento", ("coupling", "fan_in_out")),
-    ("Tamaño", ("lines_of_code", "parameter_count")),
+    ("Tamaño", ("lines_of_code", "parameter_count", "abc_metric")),
 )
-CATEGORY_ORDER = ("Complejidad", "Cohesión", "Acoplamiento", "Diseño", "Tamaño")
+# Categoría de las métricas cuyo nombre no encaja en ninguna otra (p. ej. personalizadas)
+FALLBACK_CATEGORY = "Otras"
+CATEGORY_ORDER = (
+    "Complejidad",
+    "Cohesión",
+    "Acoplamiento",
+    "Diseño",
+    "Tamaño",
+    FALLBACK_CATEGORY,
+)
 
 CATEGORY_DESCRIPTIONS = {
     "Complejidad": (
@@ -73,30 +91,18 @@ CATEGORY_DESCRIPTIONS = {
         "Miden las dependencias entre componentes. Un acoplamiento alto dificulta el "
         "mantenimiento y las pruebas; uno bajo mejora la modularidad."
     ),
-    "Diseño": "Analizan la estructura de decisiones que determina el número mínimo de pruebas.",
-    "Tamaño": (
-        "Miden la magnitud del código en líneas y parámetros. Son indicadores básicos pero "
-        "fundamentales de su escala."
+    "Diseño": (
+        "Analizan la estructura de decisiones que determina el número mínimo de pruebas "
+        "y la profundidad de las jerarquías de herencia."
     ),
-}
-
-DISPLAY_NAMES = {
-    "cyclomatic_complexity": "Complejidad ciclomática",
-    "cognitive_complexity": "Complejidad cognitiva",
-    "halstead": "Métricas de Halstead",
-    "logical_complexity": "Complejidad lógica",
-    "essential_complexity": "Complejidad esencial",
-    "nesting_depth": "Profundidad de anidamiento",
-    "generator_complexity": "Complejidad de generadores",
-    "exception_handling_complexity": "Complejidad de manejo de excepciones",
-    "comprehension_complexity": "Complejidad de comprensiones",
-    "nested_comprehension_depth": "Profundidad de comprensiones anidadas",
-    "lines_of_code": "Líneas de código",
-    "parameter_count": "Número de parámetros",
-    "fan_in_out": "Fan-in / Fan-out",
-    "advanced_coupling": "Acoplamiento avanzado",
-    "lcom4": "LCOM4",
-    "design_complexity": "Complejidad de diseño",
+    "Tamaño": (
+        "Miden la magnitud del código en líneas, parámetros y vector ABC (asignaciones, "
+        "llamadas y condiciones). Son indicadores básicos pero fundamentales de su escala."
+    ),
+    FALLBACK_CATEGORY: (
+        "Métricas registradas que no pertenecen a ninguna de las categorías anteriores, "
+        "como las métricas personalizadas."
+    ),
 }
 
 _LEVEL_ROWS = (
@@ -119,9 +125,28 @@ def _format_threshold(value: float) -> str:
 
 
 def _inline(text: str) -> str:
-    """Negrita y código en línea de un bloque ya escapado."""
+    """Negrita y código en línea de un bloque ya escapado.
+
+    Los fragmentos de código se separan antes de buscar la negrita: un ``**`` dentro
+    de `` `f(**kwargs)` `` es parte del código, no el inicio de una negrita. El código
+    RST entre comillas dobles (p. ej. ``@property``) se separa antes que el de
+    comillas simples, para no generar etiquetas ``<code>`` anidadas o vacías.
+    """
+    spans: list[str] = []
+
+    def protect(match: re.Match[str]) -> str:
+        spans.append(match.group(1))
+        return f"\x00{len(spans) - 1}\x00"
+
+    # El texto ya está escapado, así que no contiene NUL: los marcadores no chocan
+    text = _CODE_RE.sub(protect, _RST_CODE_RE.sub(protect, text))
     text = _BOLD_RE.sub(r"<strong>\1</strong>", text)
-    return re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
+    return re.sub("\x00(\\d+)\x00", lambda m: f"<code>{spans[int(m.group(1))]}</code>", text)
+
+
+def metric_anchor(metric_name: Any) -> str:
+    """ID HTML de la documentación de una métrica (seguro para cualquier nombre)."""
+    return f"metric-{HTMLFormatter.safe_id(str(metric_name))}"
 
 
 def _line_kind(stripped: str) -> str:
@@ -129,17 +154,476 @@ def _line_kind(stripped: str) -> str:
     return next((kind for kind, pattern in _LINE_KINDS if pattern.match(stripped)), "text")
 
 
-def _category_of(metric_name: str) -> str | None:
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+class _DocBlocks:
+    """Convierte las líneas (ya escapadas) de un docstring en bloques HTML.
+
+    Párrafos, listas ``-``/``*``, encabezados ``#`` y pasos numerados ``1.``; una
+    viñeta más sangrada que el paso anterior se anida dentro de ese paso.
+    """
+
+    def __init__(self) -> None:
+        self.blocks: list[str] = []
+        self.paragraph: list[str] = []
+        self.items: list[str] = []
+        self.steps: list[tuple[str, list[str]]] = []
+        self.start = 1
+        self.step_indent = 0
+
+    def add(self, line: str) -> None:
+        stripped = line.strip()
+        kind = _line_kind(stripped)
+        if kind == "item" and self.steps and _indent(line) > self.step_indent:
+            self.steps[-1][1].append(_inline(stripped[1:].strip()))
+            return
+        self._close_open_blocks(kind)
+        if kind == "heading":
+            self.blocks.append(
+                f'<p class="doc-subhead">{_inline(stripped.lstrip("#").strip())}</p>'
+            )
+        elif kind == "step":
+            self._add_step(line, stripped)
+        elif kind == "item":
+            self.items.append(_inline(stripped[1:].strip()))
+        elif kind == "text":
+            self.paragraph.append(stripped)
+
+    def _add_step(self, line: str, stripped: str) -> None:
+        match = _STEP_RE.match(stripped)
+        assert match is not None  # _line_kind ya lo ha comprobado
+        if not self.steps:
+            self.start = int(match.group(1))
+            self.step_indent = _indent(line)
+        self.steps.append((_inline(stripped[match.end() :]), []))
+
+    def _close_open_blocks(self, kind: str) -> None:
+        """Cierra el párrafo, la lista o los pasos abiertos que ``kind`` no continúa."""
+        if self.paragraph and kind != "text":
+            self.blocks.append("<p>" + _inline(" ".join(self.paragraph)) + "</p>")
+            self.paragraph = []
+        if self.items and kind != "item":
+            self.blocks.append(
+                "<ul>" + "".join(f"<li>{item}</li>" for item in self.items) + "</ul>"
+            )
+            self.items = []
+        if self.steps and kind != "step":
+            self.blocks.append(self._steps_html())
+            self.steps = []
+
+    def _steps_html(self) -> str:
+        start = f' start="{self.start}"' if self.start != 1 else ""
+        items = "".join(
+            f"<li>{text}"
+            + ("<ul>" + "".join(f"<li>{item}</li>" for item in nested) + "</ul>" if nested else "")
+            + "</li>"
+            for text, nested in self.steps
+        )
+        return f'<ol class="doc-steps"{start}>{items}</ol>'
+
+    def html(self) -> str:
+        """Bloques HTML, cerrando lo que siga abierto."""
+        self._close_open_blocks("blank")
+        return "".join(self.blocks)
+
+
+def _category_of(metric_name: str) -> str:
+    """Categoría de una métrica; ``FALLBACK_CATEGORY`` si ninguna encaja."""
     for category, keywords in CATEGORIES:
         if any(keyword in metric_name for keyword in keywords):
             return category
-    return None
+    return FALLBACK_CATEGORY
 
 
 def _category_id(category: str) -> str:
     """ID HTML de una categoría (sin tildes ni espacios)."""
     plain = category.lower().translate(str.maketrans("áéíóúñ", "aeioun"))
     return "category-" + re.sub(r"[^a-z0-9]+", "-", plain).strip("-")
+
+
+# Cada ejemplo se verifica contra el cálculo real en los tests. Claves opcionales:
+# ``entity`` ("class" para métricas de clase) y ``component``/``components`` para
+# leer el resultado de una métrica compuesta.
+METRIC_EXAMPLES: dict[str, dict[str, dict[str, Any]]] = {
+    "cyclomatic_complexity": {
+        "simple": {
+            "code": """def simple_function(x):
+    if x > 0:
+        return x * 2
+    return 0""",
+            "score": 2,
+            "explanation": "Una decisión (if) = complejidad 2",
+        },
+        "complex": {
+            "code": """def complex_function(x, y, z):
+    if x > 0 and y > 0:  # +2 (if + and)
+        for i in range(z):  # +1 (for)
+            if i % 2 == 0:  # +1 (if)
+                try:        # +0 (try)
+                    result = x / i
+                except ZeroDivisionError:  # +1 (except)
+                    continue
+        return result
+    elif x < 0:  # +1 (elif)
+        return -1
+    return 0""",
+            "score": 7,
+            "explanation": "Base 1 + múltiples decisiones (if + and + for + if + except + elif = 7)",
+        },
+    },
+    "cognitive_complexity": {
+        "simple": {
+            "code": """def calculate_discount(price, is_member):
+    if is_member:  # +1
+        return price * 0.9
+    return price""",
+            "score": 1,
+            "explanation": "Una estructura de decisión simple",
+        },
+        "complex": {
+            "code": """def process_data(items):
+    for item in items:  # +1
+        if item.is_valid:  # +2 (nested)
+            if item.category == 'special':  # +3 (nested)
+                for attr in item.attributes:  # +4 (nested)
+                    if attr.needs_processing:  # +5 (nested)
+                        process_attribute(attr)""",
+            "score": 15,
+            "explanation": "Anidamiento profundo aumenta exponencialmente la complejidad cognitiva",
+        },
+    },
+    "lines_of_code": {
+        "small": {
+            "code": '''def add(a, b):
+    """Suma dos números."""
+    return a + b''',
+            "score": 2,
+            "explanation": "Función pequeña: 2 SLOC (def + return; el docstring no cuenta)",
+        },
+        "medium": {
+            "code": '''def validate_user(user_data):
+    """Valida datos de usuario."""
+    if not user_data:
+        raise ValueError("Datos requeridos")
+
+    if len(user_data.get('name', '')) < 2:
+        raise ValueError("Nombre muy corto")
+
+    if '@' not in user_data.get('email', ''):
+        raise ValueError("Email inválido")
+
+    return True''',
+            "score": 8,
+            "explanation": "Función mediana: 8 SLOC",
+        },
+    },
+    "halstead": {
+        "simple": {
+            "code": """def multiply(a, b):
+    return a * b""",
+            "score": "V=8.0, D=1.0, E=8.0",
+            "explanation": "Pocos operadores y operandos = bajo volumen y dificultad",
+        },
+        "complex": {
+            "code": """def fibonacci(n):
+    if n <= 0:
+        return 0
+    elif n == 1:
+        return 1
+    else:
+        return fibonacci(n-1) + fibonacci(n-2)""",
+            "score": "V=95.2, D=10.8, E=1028.0",
+            "explanation": "Más operadores/operandos y recursión = mayor volumen y dificultad",
+        },
+    },
+    "logical_complexity": {
+        "simple": {
+            "code": """def is_positive(x):
+    return x > 0""",
+            "score": 1,
+            "explanation": "Sin operadores lógicos: solo la base 1",
+        },
+        "complex": {
+            "code": """def can_access(user, resource):
+    if user.is_admin or (user.active and resource.public):
+        return True
+    return False""",
+            "score": 3,
+            "explanation": "Base 1 + un or + un and = 3",
+        },
+    },
+    "essential_complexity": {
+        "simple": {
+            "code": """def add(a, b):
+    return a + b""",
+            "score": 1,
+            "explanation": "Flujo completamente estructurado: sin saltos excepcionales",
+        },
+        "complex": {
+            "code": """def first_negative(values):
+    for value in values:
+        if value < 0:
+            break
+        if value == 0:
+            continue
+    return value""",
+            "score": 3,
+            "explanation": "Base 1 + break + continue (saltos que rompen el bucle) = 3",
+        },
+    },
+    "nesting_depth": {
+        "simple": {
+            "code": """def add(a, b):
+    return a + b""",
+            "score": 0,
+            "explanation": "Sin estructuras de control anidadas",
+        },
+        "complex": {
+            "code": """def process(rows):
+    for row in rows:
+        if row:
+            for cell in row:
+                if cell:
+                    print(cell)""",
+            "score": 4,
+            "explanation": "for > if > for > if: cuatro niveles de anidamiento",
+        },
+    },
+    "generator_complexity": {
+        "simple": {
+            "code": """def evens(numbers):
+    for n in numbers:
+        if n % 2 == 0:
+            yield n""",
+            "score": 1,
+            "explanation": "Un único yield",
+        },
+        "complex": {
+            "code": """def read_chunks(source):
+    for chunk in source:
+        if chunk:
+            yield chunk
+    yield from source.tail()
+    return None""",
+            "score": 2,
+            "explanation": "Un yield + un yield from = 2",
+        },
+    },
+    "exception_handling_complexity": {
+        "simple": {
+            "code": """def parse(text):
+    try:
+        return int(text)
+    except ValueError:
+        return 0""",
+            "score": 2,
+            "explanation": "Un bloque try + un manejador except = 2",
+        },
+        "complex": {
+            "code": """def load(path):
+    try:
+        return open(path).read()
+    except FileNotFoundError:
+        return ""
+    except PermissionError:
+        raise
+    finally:
+        print("done")""",
+            "score": 3,
+            "explanation": "Un try + dos except = 3 (finally no suma)",
+        },
+    },
+    "comprehension_complexity": {
+        "simple": {
+            "code": """def squares(numbers):
+    return [n * n for n in numbers]""",
+            "score": 0,
+            "explanation": "Un único for sin condiciones no añade complejidad",
+        },
+        "complex": {
+            "code": """def pairs(rows):
+    return [(x, y) for row in rows for x in row if x for y in row if y > x]""",
+            "score": 4,
+            "explanation": "Dos for adicionales + dos if de filtro = 4",
+        },
+    },
+    "nested_comprehension_depth": {
+        "simple": {
+            "code": """def squares(numbers):
+    return [n * n for n in numbers]""",
+            "score": 1,
+            "explanation": "Una comprensión sin anidar: profundidad 1",
+        },
+        "complex": {
+            "code": """def flatten(matrix):
+    return [[cell * 2 for cell in row] for row in matrix]""",
+            "score": 2,
+            "explanation": "Una comprensión dentro de otra: profundidad 2",
+        },
+    },
+    "abc_metric": {
+        "simple": {
+            "components": (
+                ("assignments", "A"),
+                ("branches", "B"),
+                ("conditions", "C"),
+                ("magnitude", "|ABC|"),
+            ),
+            "code": """def area(width, height):
+    result = width * height
+    return round(result, 2)""",
+            "score": "A=1, B=1, C=0, |ABC|=1.41",
+            "explanation": "Una asignación y una llamada: √(1 + 1 + 0) = 1.41",
+        },
+        "complex": {
+            "components": (
+                ("assignments", "A"),
+                ("branches", "B"),
+                ("conditions", "C"),
+                ("magnitude", "|ABC|"),
+            ),
+            "code": """def total_price(items):
+    total = 0
+    for item in items:
+        if item.price > 10:
+            total += item.price
+    return round(total, 2)""",
+            "score": "A=2, B=1, C=3, |ABC|=3.74",
+            "explanation": "= y += (A=2), round (B=1), for + if + > (C=3): √(4 + 1 + 9) = 3.74",
+        },
+    },
+    "parameter_count": {
+        "simple": {
+            "code": """def create_user(name, email, *, admin=False, **extra):
+    return dict(name=name, email=email, admin=admin, extra=extra)""",
+            "score": 4,
+            "explanation": "name, email, admin y **extra: 4 parámetros",
+        },
+        "complex": {
+            "code": """def connect(host, port, user, password, timeout, retries, ssl):
+    pass""",
+            "score": 7,
+            "explanation": "Siete parámetros: candidato a agruparlos en un objeto",
+        },
+    },
+    "fan_in_out": {
+        "simple": {
+            "code": """def total(values):
+    return sum(values)""",
+            "score": 1,
+            "explanation": "Una única llamada saliente (sum)",
+        },
+        "complex": {
+            "code": """def report(data):
+    cleaned = clean(data)
+    stats = summarize(cleaned)
+    save(stats)
+    return format_output(stats)""",
+            "score": 4,
+            "explanation": "Cuatro funciones distintas llamadas: fan-out 4",
+        },
+    },
+    "design_complexity": {
+        "simple": {
+            "code": """def greet(name):
+    return "Hola " + name""",
+            "score": 1,
+            "explanation": "Sin decisiones que gobiernen llamadas: solo la base 1",
+        },
+        "complex": {
+            "code": """def notify(user, message):
+    if user.email:
+        send_email(user.email, message)
+    if user.phone:
+        send_sms(user.phone, message)
+    log(message)""",
+            "score": 3,
+            "explanation": "Base 1 + dos if que deciden qué se llama = 3",
+        },
+    },
+    "inheritance_depth": {
+        "flat": {
+            "entity": "class",
+            "component": "dit",
+            "code": """class Point:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y""",
+            "score": 0,
+            "explanation": "Sin bases (solo hereda de object): jerarquía plana, DIT 0",
+        },
+        "inherited": {
+            "entity": "class",
+            "component": "dit",
+            "code": """class ConfigError(ValueError):
+    pass""",
+            "score": 3,
+            "explanation": "ValueError → Exception → BaseException: tres niveles hasta object",
+        },
+    },
+    "lcom4": {
+        "cohesive": {
+            "entity": "class",
+            "component": "lcom4",
+            "code": """class Counter:
+    def __init__(self):
+        self.value = 0
+
+    def increment(self):
+        self.value += 1
+
+    def reset(self):
+        self.value = 0""",
+            "score": 1,
+            "explanation": "Todos los métodos comparten el atributo value: un solo componente",
+        },
+        "split": {
+            "entity": "class",
+            "component": "lcom4",
+            "code": """class Report:
+    def load(self):
+        self.rows = read_rows()
+
+    def count(self):
+        return len(self.rows)
+
+    def set_title(self, title):
+        self.title = title
+
+    def show_title(self):
+        print(self.title)""",
+            "score": 2,
+            "explanation": "Dos grupos de métodos sin atributos en común: la clase podría dividirse",
+        },
+    },
+    "advanced_coupling": {
+        "simple": {
+            "entity": "class",
+            "components": (("cbo", "CBO"), ("rfc", "RFC")),
+            "code": """class Point:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y""",
+            "score": "CBO=0, RFC=1",
+            "explanation": "No usa otras clases; responde solo con su propio método",
+        },
+        "complex": {
+            "entity": "class",
+            "components": (("cbo", "CBO"), ("rfc", "RFC")),
+            "code": """class OrderService(BaseService):
+    def place(self, data):
+        order = Order(data)
+        repo = OrderRepository()
+        repo.save(order)
+        Mailer().send(order.email)""",
+            "score": "CBO=2, RFC=5",
+            "explanation": "Depende de otras clases del proyecto (la base no cuenta en CBO) "
+            "y su respuesta incluye los métodos que llama",
+        },
+    },
+}
 
 
 class MetricsDocumentationGenerator:
@@ -154,9 +638,7 @@ class MetricsDocumentationGenerator:
         """Métricas registradas agrupadas por categoría, en orden de lectura."""
         categories: dict[str, list[Any]] = {name: [] for name in CATEGORY_ORDER}
         for metric in self.registry.get_all_metrics_instances():
-            category = _category_of(str(metric.name))
-            if category is not None:
-                categories[category].append(metric)
+            categories[_category_of(str(metric.name))].append(metric)
         return {name: metrics for name, metrics in categories.items() if metrics}
 
     def get_navigation(self) -> list[tuple[str, str, list[tuple[str, str]]]]:
@@ -166,7 +648,7 @@ class MetricsDocumentationGenerator:
                 category,
                 _category_id(category),
                 [
-                    (f"metric-{metric.name}", self._get_metric_display_name(metric))
+                    (metric_anchor(metric.name), self._get_metric_display_name(metric))
                     for metric in metrics
                 ],
             )
@@ -218,7 +700,7 @@ solo con las de clase (LCOM4, acoplamiento avanzado y tamaño).</p>
         name = _esc(metric.name)
         description = _esc(getattr(metric, "description", "Sin descripción disponible"))
         return (
-            f'<section class="doc-metric" id="metric-{name}">'
+            f'<section class="doc-metric" id="{metric_anchor(metric.name)}">'
             f"<h3>{_esc(self._get_metric_display_name(metric))} <code>{name}</code></h3>"
             f'<p class="doc-summary">{description}</p>'
             f"{self._extract_metric_documentation(metric)}"
@@ -234,7 +716,8 @@ solo con las de clase (LCOM4, acoplamiento avanzado y tamaño).</p>
         if not doc:
             return '<p class="muted">Documentación no disponible.</p>'
 
-        sections = self._parse_docstring_sections(doc)
+        # Sin la sangría común, una viñeta anidada en un paso conserva su sangría relativa
+        sections = self._parse_docstring_sections(inspect.cleandoc(doc))
         parts = []
         for prefixes, label in _DOC_SECTIONS:
             key = self._find_section(sections, prefixes)
@@ -277,123 +760,15 @@ solo con las de clase (LCOM4, acoplamiento avanzado y tamaño).</p>
         # Escapar el texto crudo ANTES de convertir el markdown a etiquetas HTML
         formatted = html.escape(text, quote=True)
 
-        blocks: list[str] = []
-        paragraph: list[str] = []
-        items: list[str] = []
-        for line in [*formatted.split("\n"), ""]:
-            stripped = line.strip()
-            kind = _line_kind(stripped)
-            if paragraph and kind != "text":
-                blocks.append("<p>" + _inline(" ".join(paragraph)) + "</p>")
-                paragraph = []
-            if items and kind != "item":
-                blocks.append("<ul>" + "".join(items) + "</ul>")
-                items = []
-            if kind == "heading":
-                blocks.append(f'<p class="doc-subhead">{_inline(stripped.lstrip("#").strip())}</p>')
-            elif kind == "step":
-                blocks.append(f"<p>{_inline(stripped)}</p>")
-            elif kind == "item":
-                items.append("<li>" + _inline(stripped[1:].strip()) + "</li>")
-            elif kind == "text":
-                paragraph.append(stripped)
-        return "".join(blocks)
+        blocks = _DocBlocks()
+        for line in formatted.split("\n"):
+            blocks.add(line)
+        return blocks.html()
 
     # --- Ejemplos y umbrales -------------------------------------------------------------
 
-    _METRIC_EXAMPLES: dict[str, dict[str, dict[str, Any]]] = {
-        "cyclomatic_complexity": {
-            "simple": {
-                "code": """def simple_function(x):
-    if x > 0:
-        return x * 2
-    return 0""",
-                "score": 2,
-                "explanation": "Una decisión (if) = complejidad 2",
-            },
-            "complex": {
-                "code": """def complex_function(x, y, z):
-    if x > 0 and y > 0:  # +2 (if + and)
-        for i in range(z):  # +1 (for)
-            if i % 2 == 0:  # +1 (if)
-                try:        # +0 (try)
-                    result = x / i
-                except ZeroDivisionError:  # +1 (except)
-                    continue
-        return result
-    elif x < 0:  # +1 (elif)
-        return -1
-    return 0""",
-                "score": 7,
-                "explanation": "Base 1 + múltiples decisiones (if + and + for + if + except + elif = 7)",
-            },
-        },
-        "cognitive_complexity": {
-            "simple": {
-                "code": """def calculate_discount(price, is_member):
-    if is_member:  # +1
-        return price * 0.9
-    return price""",
-                "score": 1,
-                "explanation": "Una estructura de decisión simple",
-            },
-            "complex": {
-                "code": """def process_data(items):
-    for item in items:  # +1
-        if item.is_valid:  # +2 (nested)
-            if item.category == 'special':  # +3 (nested)
-                for attr in item.attributes:  # +4 (nested)
-                    if attr.needs_processing:  # +5 (nested)
-                        process_attribute(attr)""",
-                "score": 15,
-                "explanation": "Anidamiento profundo aumenta exponencialmente la complejidad cognitiva",
-            },
-        },
-        "lines_of_code": {
-            "small": {
-                "code": '''def add(a, b):
-    """Suma dos números."""
-    return a + b''',
-                "score": 2,
-                "explanation": "Función pequeña: 2 SLOC (def + return; el docstring no cuenta)",
-            },
-            "medium": {
-                "code": '''def validate_user(user_data):
-    """Valida datos de usuario."""
-    if not user_data:
-        raise ValueError("Datos requeridos")
-
-    if len(user_data.get('name', '')) < 2:
-        raise ValueError("Nombre muy corto")
-
-    if '@' not in user_data.get('email', ''):
-        raise ValueError("Email inválido")
-
-    return True''',
-                "score": 8,
-                "explanation": "Función mediana: 8 SLOC",
-            },
-        },
-        "halstead": {
-            "simple": {
-                "code": """def multiply(a, b):
-    return a * b""",
-                "score": "V=8.0, D=1.0, E=8.0",
-                "explanation": "Pocos operadores y operandos = bajo volumen y dificultad",
-            },
-            "complex": {
-                "code": """def fibonacci(n):
-    if n <= 0:
-        return 0
-    elif n == 1:
-        return 1
-    else:
-        return fibonacci(n-1) + fibonacci(n-2)""",
-                "score": "V=95.2, D=10.8, E=1028.0",
-                "explanation": "Más operadores/operandos y recursión = mayor volumen y dificultad",
-            },
-        },
-    }
+    # Ejemplos verificados por métrica (definidos a nivel de módulo)
+    _METRIC_EXAMPLES = METRIC_EXAMPLES
 
     def _generate_metric_examples(self, metric: Any) -> str:
         """Ejemplos verificados de la métrica, si los hay."""
@@ -446,6 +821,5 @@ solo con las de clase (LCOM4, acoplamiento avanzado y tamaño).</p>
         )
 
     def _get_metric_display_name(self, metric: Any) -> str:
-        """Nombre legible de una métrica."""
-        name = str(metric.name)
-        return DISPLAY_NAMES.get(name, name.replace("_", " ").capitalize())
+        """Nombre legible de una métrica (el mismo en consola, JSON y HTML)."""
+        return metric_display_name(metric.name)

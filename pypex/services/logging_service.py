@@ -84,6 +84,9 @@ _loggers: dict[str, logging.Logger] = {}
 # Archivo de log activo establecido por configure_logging()
 _active_log_file: str | Path | None = None
 
+# Centinela de configure_logging(): distingue "no indicado" de ``log_file=None``
+_UNSET: Any = object()
+
 # Logger padre de toda la jerarquía de PyPex: es el único que tiene handlers
 # (consola + un único FileHandler); los loggers "pypex.*" heredan de él.
 _PARENT_LOGGER_NAME = "pypex"
@@ -344,10 +347,15 @@ class IPresentationService(Protocol):
 
 
 class RichPresentationService:
-    """Servicio de presentación usando Rich."""
+    """Servicio de presentación usando Rich.
 
-    def __init__(self, console: Console | None = None):
+    Los errores van a ``error_console`` (stderr por defecto) para que no se mezclen con
+    la salida normal cuando esta se redirige o se procesa con otras herramientas.
+    """
+
+    def __init__(self, console: Console | None = None, error_console: Console | None = None):
         self.console = console or Console()
+        self.error_console = error_console or Console(stderr=True)
 
     def print_success(self, message: str, **kwargs) -> None:
         """Imprime un mensaje de éxito."""
@@ -362,8 +370,8 @@ class RichPresentationService:
         self.console.print(f"⚠️ [yellow]{message}[/yellow]", **kwargs)
 
     def print_error(self, message: str, **kwargs) -> None:
-        """Imprime un mensaje de error."""
-        self.console.print(f"❌ [bold red]{message}[/bold red]", **kwargs)
+        """Imprime un mensaje de error en la consola de errores (stderr)."""
+        self.error_console.print(f"❌ [bold red]{message}[/bold red]", **kwargs)
 
     @staticmethod
     def create_table(title: str = "", **kwargs) -> Table:
@@ -408,8 +416,8 @@ class FallbackPresentationService:
 
     @staticmethod
     def print_error(message: str, **kwargs) -> None:
-        """Imprime un mensaje de error."""
-        print(f"❌ {message}")
+        """Imprime un mensaje de error en stderr."""
+        print(f"❌ {message}", file=sys.stderr)
 
     @staticmethod
     def create_table(title: str = "", **kwargs) -> dict:
@@ -497,15 +505,19 @@ def get_presentation_service() -> IPresentationService:
 def configure_logging(
     console_level: int | str | None = None,
     file_level: int | str | None = None,
-    log_file: str | Path | None = None,
+    log_file: str | Path | None = _UNSET,
     log_format: str | None = None,
 ) -> None:
-    """Configura el sistema de logging global con niveles y archivo.
+    """Configura el sistema de logging de PyPex con niveles y archivo.
+
+    Solo se configuran los handlers del logger padre ``pypex`` (y los de los loggers
+    con archivo propio); el logger raíz de Python no se modifica.
 
     Args:
         console_level: Nivel de logging para consola
         file_level: Nivel de logging para archivo
-        log_file: Archivo de log opcional
+        log_file: Archivo de log. Si no se indica se mantiene el archivo activo;
+            ``None`` lo desactiva explícitamente (y cierra su handler).
         log_format: Formato de log opcional
     """
     global _active_log_file
@@ -521,17 +533,11 @@ def configure_logging(
         config.set("logging.file_level", _normalize_log_level(file_level, logging.DEBUG))
     if log_format is not None:
         config.set("logging.format", log_format)
-    _active_log_file = log_file
+    if log_file is not _UNSET:
+        _active_log_file = log_file
 
     # Obtener configuración resultante
     logging_config = _get_logging_config()
-
-    # Configurar logging básico
-    logging.basicConfig(
-        level=logging_config["console_level"],
-        format=logging_config["format"],
-        datefmt=logging_config["date_format"],
-    )
 
     # Handlers únicos (consola + archivo) en el logger padre "pypex"
     _configure_parent_logger(logging_config)

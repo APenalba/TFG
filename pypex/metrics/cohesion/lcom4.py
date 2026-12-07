@@ -1,11 +1,13 @@
 """Módulo para calcular la métrica LCOM4 (Lack of Cohesion of Methods 4)."""
 
 from collections import defaultdict
+from itertools import combinations
 
 from astroid import nodes as astroid_nodes
 
 from pypex.metrics._ast_utils import (
     is_abstractmethod,
+    is_interface_class,
     is_staticmethod,
     is_stub_function,
     walk_function_body,
@@ -45,6 +47,24 @@ def _receiver_attributes(func_node: astroid_nodes.NodeNG, receiver: str) -> set[
     }
 
 
+def _lcom4_result(
+    components: int,
+    total_methods: int,
+    call_pairs: set[tuple[str, str]],
+    attribute_pairs: set[tuple[str, str]],
+) -> dict[str, float]:
+    """Resultado compuesto de LCOM4 (todos los valores como ``float``)."""
+    lcom4 = float(components)
+    return {
+        "lcom4": lcom4,
+        "total_methods": float(total_methods),
+        "connected_components": lcom4,
+        "method_connections": float(len(call_pairs)),
+        "attribute_connections": float(len(attribute_pairs)),
+        "total": lcom4,  # Para compatibilidad con umbrales
+    }
+
+
 class LCOM4(BaseMetric):
     """Calcula la métrica LCOM4 (Lack of Cohesion of Methods 4).
 
@@ -61,6 +81,8 @@ class LCOM4(BaseMetric):
     - **Aristas**: Conectan métodos que están relacionados por:
       * **Compartir atributos de instancia**: Dos métodos que acceden al mismo atributo de instancia
       * **Llamadas directas**: Un método llama directamente a otro método de la misma clase
+      * **Accesos a propiedades**: Un método lee una ``@property`` de la clase (``self.prop``)
+        o usa otro método sin llamarlo (p. ej. como callback)
 
     Una vez construido el grafo, LCOM4 cuenta el número de **componentes conectados**.
 
@@ -79,6 +101,7 @@ class LCOM4(BaseMetric):
     2. Para cada par de métodos (m1, m2):
        - Si ambos acceden al mismo atributo de instancia → crear arista
        - Si m1 llama a m2 o viceversa → crear arista
+       - Si m1 accede a m2 sin llamarlo (una ``@property``: ``self.prop``) → crear arista
     3. Aplicar algoritmo de búsqueda (DFS/BFS) para contar componentes conectados
     4. LCOM4 = número de componentes conectados
 
@@ -169,79 +192,37 @@ class LCOM4(BaseMetric):
         cohesion_methods = self._cohesion_methods(cls)
         concrete_names = self._concrete_method_names(cls, cohesion_methods)
 
-        # Si no hay métodos concretos, LCOM4 = 0 (sin cohesión porque no hay métodos;
-        # incluye las interfaces con solo métodos abstractos)
-        if len(concrete_names) == 0:
-            return {
-                "lcom4": 0.0,
-                "total_methods": 0,
-                "connected_components": 0,
-                "method_connections": 0.0,
-                "attribute_connections": 0.0,
-                "total": 0.0,  # Para compatibilidad con umbrales
-            }
+        # Sin métodos concretos (incluye las interfaces con solo métodos abstractos)
+        # LCOM4 = 0; con uno solo, la cohesión es perfecta (LCOM4 = 1).
+        if len(concrete_names) <= 1:
+            return _lcom4_result(len(concrete_names), len(concrete_names), set(), set())
+        return self._connected_components_result(cls, cohesion_methods, concrete_names)
 
-        # Si hay un solo método, la cohesión es perfecta
-        if len(concrete_names) == 1:
-            return {
-                "lcom4": 1.0,
-                "total_methods": 1,
-                "connected_components": 1,
-                "method_connections": 0.0,
-                "attribute_connections": 0.0,
-                "total": 1.0,  # Para compatibilidad con umbrales
-            }
+    def _connected_components_result(
+        self, cls: Class, cohesion_methods: list[Function], concrete_names: set[str]
+    ) -> dict[str, float]:
+        """Resultado de LCOM4 con los componentes conectados de dos o más métodos concretos.
 
-        # Construir grafo de conexiones entre métodos
-        method_graph = self._build_method_connection_graph(cls)
-
-        # Contar componentes conectados con algún método concreto
-        components_count = self._count_connected_components(method_graph, concrete_names)
-
-        # Calcular estadísticas adicionales
-        total_methods = len(concrete_names)
-        method_connections = self._count_method_call_connections(cls, cohesion_methods)
-        attribute_connections = self._count_attribute_connections(cls, cohesion_methods)
-
-        lcom4_value = float(components_count)
-
-        return {
-            "lcom4": lcom4_value,
-            "total_methods": total_methods,
-            "connected_components": components_count,
-            "method_connections": method_connections,
-            "attribute_connections": attribute_connections,
-            "total": lcom4_value,  # Para compatibilidad con umbrales
-        }
-
-    def _build_method_connection_graph(self, cls: Class) -> dict[str, set[str]]:
-        """Construye un grafo de conexiones entre métodos de una clase.
-
-        Cada nodo representa un nombre de método distinto. Definiciones con el mismo
-        nombre (ramas alternativas, overloads o getter/setter) se agrupan en ese nodo;
-        sus atributos y llamadas contribuyen a la unión de sus conexiones.
-
-        Args:
-            cls: Clase a analizar.
-
-        Returns:
-            Dict[str, Set[str]]: Grafo donde cada método apunta a sus conectados.
+        El cuerpo de cada método se recorre una sola vez para todo el cálculo, y solo
+        cuentan los componentes con algún método concreto.
         """
-        graph: defaultdict[str, set[str]] = defaultdict(set)
-        cohesion_methods = self._cohesion_methods(cls)
-        method_names = {method.name for method in cohesion_methods}
+        accessed = self._accessed_attributes_by_method(cohesion_methods)
+        call_pairs = self._method_call_pairs(cls, cohesion_methods, accessed)
+        attribute_pairs = self._attribute_pairs(cohesion_methods, accessed)
+        method_graph = self._graph_from_pairs(cohesion_methods, call_pairs | attribute_pairs)
+        components = self._count_connected_components(method_graph, concrete_names)
+        return _lcom4_result(components, len(concrete_names), call_pairs, attribute_pairs)
 
-        # Inicializar nodos del grafo
-        for method in cohesion_methods:
-            graph[method.name] = set()
-
-        # Crear conexiones basadas en atributos compartidos
-        self._add_attribute_connections(cls, graph, cohesion_methods)
-
-        # Crear conexiones basadas en llamadas entre métodos
-        self._add_method_call_connections(cls, graph, method_names, cohesion_methods)
-
-        return dict(graph)
+    @staticmethod
+    def _graph_from_pairs(
+        cohesion_methods: list[Function], pairs: set[tuple[str, str]]
+    ) -> dict[str, set[str]]:
+        """Grafo no dirigido con un nodo por nombre de método y una arista por par."""
+        graph: dict[str, set[str]] = {method.name: set() for method in cohesion_methods}
+        for first, second in pairs:
+            graph[first].add(second)
+            graph[second].add(first)
+        return graph
 
     def _cohesion_methods(self, cls: Class) -> list[Function]:
         """Métodos que participan en la cohesión (excluye los @staticmethod)."""
@@ -264,44 +245,63 @@ class LCOM4(BaseMetric):
     @staticmethod
     def _is_interface(cls: Class) -> bool:
         """Clase abstracta (``ABC`` o con métodos abstractos) o ``Protocol`` explícito."""
-        if getattr(cls, "is_abstract_class", False):
-            return True
-        bases = getattr(cls, "base_classes", None) or []
-        return any(str(base).rsplit(".", 1)[-1] == "Protocol" for base in bases)
+        return is_interface_class(cls)
 
-    def _add_attribute_connections(
+    def _accessed_attributes_by_method(
+        self, cohesion_methods: list[Function]
+    ) -> dict[str, set[str]]:
+        """Atributos de instancia accedidos por cada nombre de método (un recorrido por método).
+
+        Las definiciones con el mismo nombre (overloads, getter/setter) unen sus accesos.
+        """
+        accessed: defaultdict[str, set[str]] = defaultdict(set)
+        for method in cohesion_methods:
+            accessed[method.name] |= self._extract_accessed_attributes_from_ast(method)
+        return dict(accessed)
+
+    @staticmethod
+    def _attribute_pairs(
+        cohesion_methods: list[Function], accessed: dict[str, set[str]]
+    ) -> set[tuple[str, str]]:
+        """Pares de métodos (ordenados) que comparten algún atributo de instancia.
+
+        Un acceso a otro método sin llamarlo (``self.propiedad``) no es un atributo: es
+        una conexión entre métodos (``_method_call_pairs``). Cada par se cuenta una vez
+        aunque los métodos compartan varios atributos.
+        """
+        method_names = {method.name for method in cohesion_methods}
+        attribute_to_methods: defaultdict[str, set[str]] = defaultdict(set)
+        for method_name, attributes in accessed.items():
+            for attr in attributes - method_names:
+                attribute_to_methods[attr].add(method_name)
+        return {
+            pair
+            for methods in attribute_to_methods.values()
+            for pair in combinations(sorted(methods), 2)
+        }
+
+    def _method_call_pairs(
         self,
         cls: Class,
-        graph: dict[str, set[str]],
-        cohesion_methods: list[Function] | None = None,
-    ):
-        """Añade conexiones basadas en atributos de instancia compartidos.
+        cohesion_methods: list[Function],
+        accessed: dict[str, set[str]] | None = None,
+    ) -> set[tuple[str, str]]:
+        """Pares de métodos (ordenados) conectados porque uno usa directamente al otro.
 
-        Args:
-            cls: Clase a analizar.
-            graph: Grafo a modificar.
-            cohesion_methods: Métodos a considerar (por defecto, los no estáticos).
+        Un método usa a otro si lo llama (``self.m()``) o si accede a él sin llamarlo,
+        como una ``@property`` (``self.prop``) o un método enlazado pasado como callback.
         """
-        if cohesion_methods is None:
-            cohesion_methods = self._cohesion_methods(cls)
-
-        # Crear mapa de atributo -> métodos que lo acceden
-        attribute_to_methods = defaultdict(set)
-
+        method_names = {method.name for method in cohesion_methods}
+        pairs: set[tuple[str, str]] = set()
         for method in cohesion_methods:
-            accessed_attrs = self._extract_accessed_attributes_from_ast(method)
-            for attr in accessed_attrs:
-                attribute_to_methods[attr].add(method.name)
-
-        # Conectar métodos que acceden al mismo atributo
-        for methods in attribute_to_methods.values():
-            if len(methods) > 1:
-                method_list = list(methods)
-                for i, method1 in enumerate(method_list):
-                    for j, method2 in enumerate(method_list):
-                        if i != j:
-                            graph[method1].add(method2)
-                            graph[method2].add(method1)
+            used = {self._extract_method_name(called, cls, method) for called in method.calls}
+            if accessed is not None:
+                used |= accessed.get(method.name, set()) & method_names
+            for used_name in used:
+                if used_name in method_names and used_name != method.name:
+                    first, second = sorted((method.name, used_name))
+                    pairs.add((first, second))
+        return pairs
 
     def _first_param_name(self, method: Function) -> str | None:
         """Nombre del primer parámetro posicional (self/cls), si existe."""
@@ -317,8 +317,7 @@ class LCOM4(BaseMetric):
     def _extract_accessed_attributes_from_ast(self, method: Function) -> set[str]:
         """Extrae atributos de instancia accedidos desde el método.
 
-        Primero intenta usar el atributo accessed_instance_attributes si está disponible
-        (útil para testing), y luego recurre al análisis AST. Cuenta lecturas, escrituras
+        Recorre el cuerpo del método en el AST. Cuenta lecturas, escrituras
         (``self.x = 1``, ``self.x += 1``) y borrados (``del self.x``), y no desciende a
         funciones o clases anidadas. Las llamadas directas ``self.metodo(...)`` no son
         atributos: se cuentan como llamadas entre métodos.
@@ -329,42 +328,10 @@ class LCOM4(BaseMetric):
         Returns:
             Set[str]: Conjunto de atributos de instancia accedidos.
         """
-        # Atributos ya calculados (usado para testing y cuando ya se han calculado)
-        precomputed = getattr(method, "accessed_instance_attributes", None)
-        if precomputed is not None:
-            return set(precomputed)
-
         # Sin nodo AST o sin receptor (self/cls) no se pueden extraer atributos
         node = method.astroid_node
         receiver = self._first_param_name(method) if node is not None else None
         return _receiver_attributes(node, receiver) if receiver is not None else set()
-
-    def _add_method_call_connections(
-        self,
-        cls: Class,
-        graph: dict[str, set[str]],
-        method_names: set[str],
-        cohesion_methods: list[Function] | None = None,
-    ):
-        """Añade conexiones basadas en llamadas entre métodos.
-
-        Args:
-            cls: Clase a analizar.
-            graph: Grafo a modificar.
-            method_names: Conjunto de nombres de métodos de la clase.
-            cohesion_methods: Métodos a considerar (por defecto, los no estáticos).
-        """
-        if cohesion_methods is None:
-            cohesion_methods = self._cohesion_methods(cls)
-
-        for method in cohesion_methods:
-            for called in method.calls:
-                called_method = self._extract_method_name(called, cls, method)
-
-                # Solo conectar si es un método de la misma clase
-                if called_method in method_names and called_method != method.name:
-                    graph[method.name].add(called_method)
-                    graph[called_method].add(method.name)
 
     def _extract_method_name(
         self, call: str, cls: Class | None = None, method: Function | None = None
@@ -429,73 +396,20 @@ class LCOM4(BaseMetric):
         return components
 
     def _dfs(self, graph: dict[str, set[str]], node: str, visited: set[str]):
-        """Búsqueda en profundidad para encontrar componentes conectados.
+        """Búsqueda en profundidad (iterativa) para encontrar componentes conectados.
 
         Args:
             graph: Grafo de conexiones.
             node: Nodo actual.
             visited: Conjunto de nodos visitados.
         """
-        visited.add(node)
-        for neighbor in graph[node]:
-            if neighbor not in visited:
-                self._dfs(graph, neighbor, visited)
-
-    def _count_method_call_connections(
-        self, cls: Class, cohesion_methods: list[Function] | None = None
-    ) -> float:
-        """Cuenta conexiones por llamadas entre métodos.
-
-        Args:
-            cls: Clase a analizar.
-            cohesion_methods: Métodos a considerar (por defecto, los no estáticos).
-
-        Returns:
-            float: Número de conexiones por llamadas de método.
-        """
-        if cohesion_methods is None:
-            cohesion_methods = self._cohesion_methods(cls)
-        method_names = {method.name for method in cohesion_methods}
-        connections: set[tuple[str, str]] = set()
-
-        for method in cohesion_methods:
-            for called in method.calls:
-                called_method = self._extract_method_name(called, cls, method)
-                if called_method in method_names and called_method != method.name:
-                    first, second = sorted((method.name, called_method))
-                    connections.add((first, second))
-
-        return float(len(connections))
-
-    def _count_attribute_connections(
-        self, cls: Class, cohesion_methods: list[Function] | None = None
-    ) -> float:
-        """Cuenta conexiones por atributos compartidos.
-
-        Args:
-            cls: Clase a analizar.
-            cohesion_methods: Métodos a considerar (por defecto, los no estáticos).
-
-        Returns:
-            float: Número de conexiones por atributos compartidos.
-        """
-        if cohesion_methods is None:
-            cohesion_methods = self._cohesion_methods(cls)
-        attribute_to_methods = defaultdict(set)
-
-        for method in cohesion_methods:
-            accessed_attrs = self._extract_accessed_attributes_from_ast(method)
-            for attr in accessed_attrs:
-                attribute_to_methods[attr].add(method.name)
-
-        connections = 0
-        for methods in attribute_to_methods.values():
-            if len(methods) > 1:
-                # n métodos que comparten un atributo crean n*(n-1)/2 conexiones
-                n = len(methods)
-                connections += n * (n - 1) // 2
-
-        return float(connections)
+        pending = [node]
+        while pending:
+            current = pending.pop()
+            if current in visited:
+                continue
+            visited.add(current)
+            pending.extend(neighbor for neighbor in graph[current] if neighbor not in visited)
 
     @staticmethod
     def aggregate_result(
@@ -504,46 +418,3 @@ class LCOM4(BaseMetric):
         if isinstance(result, dict):
             return first_key_value(result, _AGGREGATE_KEYS)
         return None if result is None else float(result)
-
-    def interpret_cohesion_level(self, lcom4: float) -> str:
-        """Interpreta el nivel de cohesión basado en LCOM4.
-
-        Args:
-            lcom4: Valor LCOM4.
-
-        Returns:
-            str: Interpretación del nivel de cohesión.
-        """
-        if lcom4 <= 1:
-            return "Excelente"
-        elif lcom4 <= 2:
-            return "Buena"
-        elif lcom4 <= 3:
-            return "Moderada"
-        else:
-            return "Pobre"
-
-    def get_cohesion_analysis(self, cls: Class) -> dict[str, str | int | float]:
-        """Obtiene un análisis detallado de cohesión para una clase.
-
-        Args:
-            cls: Clase a analizar.
-
-        Returns:
-            Dict: Análisis detallado de cohesión.
-        """
-        metrics = self.calculate_class(cls)
-        lcom4_value = metrics["lcom4"]
-
-        return {
-            "lcom4_value": lcom4_value,
-            "interpretation": self.interpret_cohesion_level(lcom4_value),
-            "total_methods": metrics["total_methods"],
-            "connected_groups": metrics["connected_components"],
-            "method_calls": int(metrics["method_connections"]),
-            "shared_attributes": int(metrics["attribute_connections"]),
-            "needs_refactoring": lcom4_value > 3,
-            "refactoring_priority": (
-                "High" if lcom4_value > 3 else "Medium" if lcom4_value > 1 else "Low"
-            ),
-        }

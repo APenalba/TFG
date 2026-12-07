@@ -28,6 +28,7 @@ from pypex.parser._astroid_helpers import (
     decorator_parts,
     decorator_qname,
     defined_instance_attributes,
+    docstring_line_count,
     docstring_text,
     function_signature_fields,
     future_imports,
@@ -36,6 +37,7 @@ from pypex.parser._astroid_helpers import (
     iter_scope_statements,
     module_variables,
     parent_line_number,
+    read_source_lines,
 )
 from pypex.parser.code_entities import (
     Class,
@@ -79,8 +81,8 @@ class AstroidNodeVisitor:
 
         if self.source_lines_cache is None and self.file_path and self.file_path.exists():
             try:
-                with open(self.file_path, encoding="utf-8") as f:
-                    self.source_lines_cache = f.readlines()
+                # Respeta la codificación declarada en el archivo (PEP 263)
+                self.source_lines_cache = read_source_lines(self.file_path)
                 logger.debug(
                     f"Cache de líneas de código creado: {len(self.source_lines_cache)} líneas"
                 )
@@ -189,14 +191,13 @@ class AstroidNodeVisitor:
         entity_node: astroid_nodes.NodeNG,
         entity_docstring_node: astroid_nodes.Const | None,
     ) -> dict[str, int]:
-        docstring_sloc = 0
         docstring_lines = range(0)
         if entity_docstring_node and isinstance(entity_docstring_node.value, str):
-            docstring_sloc = len(entity_docstring_node.value.splitlines())
             docstring_lines = range(
                 self._get_line_number(entity_docstring_node, "lineno", -1),
                 self._get_line_number(entity_docstring_node, "end_lineno", -1) + 1,
             )
+        docstring_sloc = docstring_line_count(entity_docstring_node, docstring_lines)
 
         counts = count_source_lines(
             self._entity_source_lines(entity_node),
@@ -402,20 +403,27 @@ class AstroidNodeVisitor:
                     functions_list.append(self._create_function_entity(item))
             elif isinstance(item, astroid_nodes.ClassDef):
                 classes_list.append(self._create_class_entity(item))
-            elif isinstance(item, astroid_nodes.Assign):
+            elif isinstance(item, (astroid_nodes.Assign, astroid_nodes.AnnAssign)):
                 lambda_function = self._create_named_lambda_entity(item)
                 if lambda_function is not None:
                     functions_list.append(lambda_function)
         return functions_list, classes_list
 
-    def _create_named_lambda_entity(self, assign_node: astroid_nodes.Assign) -> Function | None:
-        """Función de una lambda asignada a un único nombre (``f = lambda x: x``), o None.
+    def _create_named_lambda_entity(
+        self, assign_node: astroid_nodes.Assign | astroid_nodes.AnnAssign
+    ) -> Function | None:
+        """Función de una lambda asignada a un único nombre, o None.
 
+        Cubre ``f = lambda x: x`` y la forma anotada ``f: Callable[[int], int] = lambda x: x``.
         La entidad toma el nombre de la variable en lugar del genérico ``lambda``.
         """
         if not isinstance(assign_node.value, astroid_nodes.Lambda):
             return None
-        targets = assign_node.targets
+        targets = (
+            [assign_node.target]
+            if isinstance(assign_node, astroid_nodes.AnnAssign)
+            else assign_node.targets
+        )
         if len(targets) != 1 or not isinstance(targets[0], astroid_nodes.AssignName):
             return None
         lambda_function = self._create_function_entity(assign_node.value)

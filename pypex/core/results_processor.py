@@ -22,7 +22,7 @@ Note:
     configurables para identificar entidades problemáticas y generar reportes.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from pypex.core import _aggregation, _problems, _quality_reports
@@ -35,6 +35,11 @@ from pypex.services.logging_service import get_logger
 __all__ = ["METRIC_LABELS", "ResultsProcessor"]
 
 logger = get_logger(__name__)
+
+
+def _entity_types_or_default(entity_types: list[str] | None) -> Iterable[str]:
+    """``entity_types`` tal cual (aunque sea una lista vacía) o, si es None, los de defecto."""
+    return entity_types if entity_types is not None else _aggregation.DEFAULT_ENTITY_TYPES
 
 
 class ResultsProcessor:
@@ -93,7 +98,7 @@ class ResultsProcessor:
             results,
             metric_name,
             self.aggregation_functions[aggregation_type],
-            entity_types or _aggregation.DEFAULT_ENTITY_TYPES,
+            _entity_types_or_default(entity_types),
         )
 
     @staticmethod
@@ -192,7 +197,7 @@ class ResultsProcessor:
     ) -> list[dict[str, Any]]:
         """Obtiene las entidades con los valores más altos para una métrica específica."""
         return _aggregation.top_entities_by_metric(
-            results, metric_name, limit, entity_types or _aggregation.DEFAULT_ENTITY_TYPES
+            results, metric_name, limit, _entity_types_or_default(entity_types)
         )
 
     @staticmethod

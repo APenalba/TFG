@@ -19,12 +19,13 @@ from pypex.reporters._json_analysis import (
     scalar_of,
     serialize_error,
 )
+from pypex.reporters._labels import metric_labels
 from pypex.reporters._quality import (
-    collect_unique_recommendations,
     extract_overall_score,
     get_quality_level,
     rank_hot_spots,
     resolve_quality_reports,
+    select_recommendations,
 )
 from pypex.services.logging_service import get_logger
 
@@ -217,8 +218,7 @@ def _quality_assessment(
         processor, results, advanced_if_basic_missing_only=True
     )
     score = extract_overall_score(quality_report, advanced_report)
-    report = quality_report if quality_report is not None else advanced_report
-    recommendations = report.get("recommendations", []) if report is not None else []
+    recommendations = select_recommendations(quality_report, advanced_report)
     return {
         "overall_score": score,
         "quality_level": get_quality_level(score),
@@ -234,12 +234,27 @@ def _errors_summary(results: ProjectAnalysisResult) -> dict[str, int]:
     }
 
 
+def _report_metric_labels(results: ProjectAnalysisResult) -> dict[str, str]:
+    """Nombre visible de cada métrica del reporte (el mismo que en consola y HTML)."""
+    names: dict[str, None] = dict.fromkeys(_KEY_METRICS)
+    if results.project_metrics is not None:
+        names.update(dict.fromkeys(results.project_metrics.metrics))
+    for file_result in results.files.values():
+        if file_result.module_metrics is not None:
+            names.update(dict.fromkeys(file_result.module_metrics.metrics))
+        for entity in file_result.entities:
+            for item in (entity, *entity.children):
+                names.update(dict.fromkeys(item.metrics.metrics))
+    return metric_labels(names)
+
+
 def summary_report(processor: ResultsProcessor, results: ProjectAnalysisResult) -> dict[str, Any]:
     """Reporte de resumen con información básica."""
     return {
         "pypex_report": _report_info("summary"),
         "project": _project_info(results),
         "metrics_summary": key_metrics(results.project_metrics) if results.project_metrics else {},
+        "metric_labels": _report_metric_labels(results),
         "quality_assessment": _quality_assessment(processor, results),
         "performance": _performance_summary(processor, results),
         "hot_spots": rank_hot_spots(processor, results, 5),
@@ -256,26 +271,46 @@ def _hot_spot_rankings(
     }
 
 
+def _detailed_quality(
+    processor: ResultsProcessor, results: ProjectAnalysisResult
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Reportes de calidad básico y avanzado, y las recomendaciones elegidas."""
+    quality_report, advanced_report = resolve_quality_reports(processor, results)
+    recommendations = select_recommendations(quality_report, advanced_report)
+    reports = {"basic_quality": quality_report, "advanced_quality": advanced_report}
+    return reports, {
+        "recommendations_count": len(recommendations),
+        "recommendations": recommendations,
+    }
+
+
+def _detailed_project(results: ProjectAnalysisResult) -> dict[str, Any]:
+    """Información del proyecto con sus métricas agregadas."""
+    return {
+        **_project_info(results),
+        "project_metrics": _optional_metrics(results.project_metrics),
+    }
+
+
+def _files_detail(results: ProjectAnalysisResult) -> dict[str, dict[str, Any]]:
+    """Detalle de cada archivo, por ruta."""
+    return {path: _file_detail(result) for path, result in results.files.items()}
+
+
 def detailed_report(processor: ResultsProcessor, results: ProjectAnalysisResult) -> dict[str, Any]:
     """Reporte detallado con métricas por archivo y entidad."""
-    quality_report, advanced_report = resolve_quality_reports(processor, results)
-
+    quality_reports, recommendations = _detailed_quality(processor, results)
     return {
         "pypex_report": _report_info("detailed"),
-        "project": {
-            **_project_info(results),
-            "project_metrics": _optional_metrics(results.project_metrics),
-        },
-        "quality_reports": {
-            "basic_quality": quality_report,
-            "advanced_quality": advanced_report,
-        },
+        "project": _detailed_project(results),
+        "quality_reports": quality_reports,
+        "metric_labels": _report_metric_labels(results),
         "metrics_aggregation": _aggregated_metrics(processor, results),
         "performance_analysis": processor.create_performance_report(results),
-        "files": {path: _file_detail(result) for path, result in results.files.items()},
+        "files": _files_detail(results),
         "hot_spots": _hot_spot_rankings(processor, results),
         "error_analysis": error_analysis(results),
-        "recommendations": collect_unique_recommendations(quality_report, advanced_report),
+        **recommendations,
     }
 
 

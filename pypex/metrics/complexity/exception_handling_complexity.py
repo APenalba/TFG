@@ -37,13 +37,14 @@ class ExceptionHandlingComplexityMetric(BaseMetric):
     ## ¿Cómo se calcula?
 
     ### Fórmula:
-    Exception Complexity = exception_handlers_count + try_blocks_count
+    Exception Complexity = bloques try + manejadores except
 
     ### Elementos que contribuyen:
-    - **exception_handlers_count**: Número de cláusulas except
-    - **try_blocks_count**: Número de bloques try (incluidos los de `except*`)
+    - **Bloques try**: Cada ``try`` del cuerpo (incluidos los de `except*`)
+    - **Manejadores**: Cada cláusula ``except`` / ``except*``
     - Los try de funciones o clases anidadas no se cuentan
     - **Se suman ambos**: Cada elemento añade al total
+    - Sin AST (función sin nodo astroid) el valor es 0
 
     ## Interpretación de valores:
 
@@ -118,18 +119,17 @@ class ExceptionHandlingComplexityMetric(BaseMetric):
         """Calcula la complejidad de manejo de excepciones de una función."""
         logger.debug(f"Calculando complejidad de excepciones para función: {function.name}")
 
-        if function.astroid_node is not None:
-            # Cada bloque try (o try con except*) más cada uno de sus manejadores
-            return float(
-                sum(
-                    1 + len(node.handlers)
-                    for node in walk_function_body(function.astroid_node)
-                    if isinstance(node, (astroid_nodes.Try, astroid_nodes.TryStar))
-                )
+        if function.astroid_node is None:
+            # Sin AST no hay bloques try que contar
+            return 0.0
+        # Cada bloque try (o try con except*) más cada uno de sus manejadores
+        return float(
+            sum(
+                1 + len(node.handlers)
+                for node in walk_function_body(function.astroid_node)
+                if isinstance(node, (astroid_nodes.Try, astroid_nodes.TryStar))
             )
-
-        # Fallback: contadores del parser
-        return float(function.exception_handlers_count + function.try_blocks_count)
+        )
 
     def calculate_class(self, cls: Class) -> dict[str, float]:
         """Calcula estadísticas de complejidad de manejo de excepciones para una clase."""
@@ -153,7 +153,7 @@ class ExceptionHandlingComplexityMetric(BaseMetric):
             "average": sum(method_exceptions) / len(method_exceptions),
             "max": max(method_exceptions),
             "method_count": float(len(cls.methods)),
-            "methods_with_exceptions": len([e for e in method_exceptions if e > 0]),
+            "methods_with_exceptions": float(sum(1 for e in method_exceptions if e > 0)),
         }
 
         return result

@@ -234,6 +234,36 @@ class TestParameterCountSelfClsHandling:
     def test_method_without_parameters(self):
         assert self.metric.calculate_function(_function("m", [], is_method=True)) == 0.0
 
+    def test_keyword_only_first_parameter_is_never_a_receiver(self):
+        for name in ("self", "cls"):
+            only = Parameter(name=name, is_keyword_only=True)
+            method = _function("m", [only], is_method=True)
+            assert self.metric.calculate_function(method) == 1.0
+            cls = Class(name="C", methods=[method])
+            assert self.metric.calculate_class(cls)["max_parameters"] == 1.0
+
+    def test_keyword_only_cls_after_self_is_kept(self):
+        params = [Parameter(name="self"), Parameter(name="cls", is_keyword_only=True)]
+        assert self.metric.calculate_function(_function("m", params, is_method=True)) == 1.0
+
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            ("def m(*, self=1):\n        pass", 1.0),
+            ("def m(*, cls=None, x=0):\n        pass", 2.0),
+            ("def m(self, *, cls=None):\n        pass", 1.0),
+            ("def m(self, a, /, b):\n        pass", 2.0),
+        ],
+    )
+    def test_keyword_only_receivers_from_parsed_source(self, source, expected):
+        import astroid
+
+        from pypex.parser.astroid_visitor import AstroidNodeVisitor
+
+        module = AstroidNodeVisitor(astroid.parse(f"class C:\n    {source}\n"), "").analyze()
+        (method,) = module.classes[0].methods
+        assert self.metric.calculate_function(method) == expected
+
     def test_class_and_function_agree_on_methods(self):
         cls = Class(name="C")
         cls.methods = [

@@ -1,190 +1,202 @@
 """Ejemplo de uso del JSONReporter para generar reportes en formato JSON.
 
-Este archivo demuestra cómo utilizar el JSONReporter con diferentes niveles
-de detalle y configuraciones.
+Este archivo demuestra cómo utilizar el JSONReporter con los distintos niveles de
+detalle, cómo serializar datos propios con el mismo formato (JSON estricto, sin
+``NaN``) y cómo obtener el resumen de un único archivo en memoria.
+
+Uso:
+    python examples/json_report.py [ruta_proyecto] [directorio_salida]
+
+Sin ruta de proyecto se pregunta en una terminal interactiva; sin terminal (o con
+Enter) se analiza el propio paquete ``pypex``. Los reportes se escriben en
+``directorio_salida`` (por defecto, el directorio actual).
 """
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
 
 from pypex.core.analyzer import Analyzer
 from pypex.core.file_processor import FileProcessor
+from pypex.core.results import ProjectAnalysisResult
 from pypex.parser.ast_parser import ASTParser
-from pypex.reporters.json_reporter import JSONReporter
+from pypex.reporters import JSONReporter
+
+PYPEX_DIR = Path(__file__).resolve().parent.parent / "pypex"
+
+# Archivos que genera ``generate_json_reports`` y su contenido
+REPORT_FILES = {
+    "pypex_summary.json": "resumen",
+    "pypex_detailed.json": "detallado",
+    "pypex_full.json": "completo, con datos del AST",
+    "pypex_metrics.json": "solo métricas",
+    "pypex_custom.json": "personalizado",
+}
 
 
-def analyze_and_generate_json_reports(project_path: str) -> None:
+def create_analyzer() -> Analyzer:
+    """Analyzer con los componentes por defecto de PyPex."""
+    return Analyzer(parser=ASTParser(), file_processor=FileProcessor())
+
+
+def generate_json_reports(results: ProjectAnalysisResult, output_dir: Path) -> list[Path]:
+    """Genera en ``output_dir`` un reporte por nivel de detalle y otro solo de métricas.
+
+    Returns:
+        Las rutas de los archivos generados.
     """
-    Ejemplo completo de análisis y generación de reportes JSON.
-
-    Args:
-        project_path: Ruta al proyecto a analizar
-    """
-    # Configurar componentes del analyzer
-    file_processor = FileProcessor()
-    ast_parser = ASTParser()
-    analyzer = Analyzer(parser=ast_parser, file_processor=file_processor)
-
-    # Analizar el proyecto
-    print(f"Analizando proyecto: {project_path}")
-    results = analyzer.analyze_project(project_path)
-
-    # Generar diferentes tipos de reportes JSON
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Reporte de resumen (básico)
     print("\n📊 Generando reporte de resumen...")
-    summary_reporter = JSONReporter("pypex_summary.json")
-    summary_reporter.generate_report(results, detail_level="summary")
+    JSONReporter(output_dir / "pypex_summary.json").generate_report(results, "summary")
 
     # 2. Reporte detallado
     print("📋 Generando reporte detallado...")
-    detailed_reporter = JSONReporter("pypex_detailed.json")
-    detailed_reporter.generate_report(results, detail_level="detailed")
+    JSONReporter(output_dir / "pypex_detailed.json").generate_report(results, "detailed")
 
     # 3. Reporte completo
     print("📖 Generando reporte completo...")
-    full_reporter = JSONReporter("pypex_full.json")
-    full_reporter.generate_report(
-        results,
-        detail_level="full",
-        include_ast_data=True,
+    JSONReporter(output_dir / "pypex_full.json").generate_report(
+        results, detail_level="full", include_ast_data=True
     )
 
-    # 4. Reporte solo de métricas
+    # 4. Reporte solo de métricas: ``to_json`` usa el mismo serializador estricto que
+    # los reportes escritos a disco (rutas como texto y NaN/infinitos como null)
     print("🔢 Generando reporte de métricas...")
-    metrics_data = JSONReporter().generate_metrics_only(results)
-    Path("pypex_metrics.json").write_text(
-        json.dumps(metrics_data, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    metrics_path = output_dir / "pypex_metrics.json"
+    metrics_data = JSONReporter.generate_metrics_only(results)
+    metrics_path.write_text(JSONReporter.to_json(metrics_data), encoding="utf-8")
 
-    # Mostrar estadísticas básicas
+    return [
+        output_dir / "pypex_summary.json",
+        output_dir / "pypex_detailed.json",
+        output_dir / "pypex_full.json",
+        metrics_path,
+    ]
+
+
+def print_statistics(results: ProjectAnalysisResult) -> None:
+    """Muestra las estadísticas básicas del análisis."""
     print("\n✅ Análisis completado:")
     print(f"   - Archivos analizados: {results.total_files}")
-    print(f"   - Archivos exitosos: {results.successful_files}")
+    print(f"   - Archivos correctos: {results.successful_files}")
     print(f"   - Líneas de código: {results.total_lines_of_code}")
     print(f"   - Tiempo de análisis: {results.analysis_time_ms / 1000:.2f}s")
-
     if results.project_metrics:
         print(f"   - Métricas de proyecto calculadas: {len(results.project_metrics.metrics)}")
 
 
-def generate_custom_json_report(project_path: str, output_config: dict[str, Any]) -> None:
-    """
-    Ejemplo de generación de reporte JSON personalizado.
+def generate_custom_json_report(
+    results: ProjectAnalysisResult, output_config: dict[str, Any]
+) -> Path:
+    """Genera un reporte JSON configurado desde un diccionario.
 
     Args:
-        project_path: Ruta al proyecto a analizar
-        output_config: Configuración del reporte de salida
+        results: Resultados del análisis.
+        output_config: Claves opcionales ``output_path``, ``detail_level``,
+            ``include_ast`` y ``pretty_print``.
+
+    Returns:
+        La ruta del reporte generado (la de ``output_config`` o la por defecto).
     """
-    # Configurar analyzer
-    file_processor = FileProcessor()
-    ast_parser = ASTParser()
-    analyzer = Analyzer(parser=ast_parser, file_processor=file_processor)
-
-    # Analizar
-    results = analyzer.analyze_project(project_path)
-
-    # Crear reporter personalizado
-    reporter = JSONReporter(output_config.get("output_path", "custom_report.json"))
-
-    # Generar reporte con configuración personalizada
+    reporter = JSONReporter(output_config.get("output_path") or "custom_report.json")
     reporter.generate_report(
         results,
         detail_level=output_config.get("detail_level", "detailed"),
         include_ast_data=output_config.get("include_ast", False),
         pretty_print=output_config.get("pretty_print", True),
     )
+    output_path = Path(reporter.output_path)
+    print(f"✅ Reporte personalizado generado: {output_path}")
+    return output_path
 
-    print(f"✅ Reporte personalizado generado: {output_config.get('output_path')}")
 
-
-def analyze_single_file_to_json(file_path: str) -> dict[str, Any]:
-    """
-    Ejemplo de análisis de un solo archivo y generación de JSON.
-
-    Args:
-        file_path: Ruta al archivo a analizar
+def analyze_single_file_to_json(file_path: str | Path) -> dict[str, Any] | None:
+    """Analiza un solo archivo y devuelve su resumen JSON en memoria.
 
     Returns:
-        Dict con los datos del reporte de resumen (sin puntuación de calidad
-        de proyecto: un archivo suelto no genera métricas de proyecto)
+        El resumen (sin puntuación de calidad de proyecto: un archivo suelto no genera
+        métricas de proyecto), o ``None`` si el archivo no llegó a analizarse (por
+        ejemplo, porque la configuración lo excluye).
     """
-    # Configurar analyzer
-    file_processor = FileProcessor()
-    ast_parser = ASTParser()
-    analyzer = Analyzer(parser=ast_parser, file_processor=file_processor)
+    results = create_analyzer().analyze(file_path)
+    file_results = list(results.files.values())
+    if not file_results:
+        reasons = "; ".join(error.message for error in results.global_errors)
+        print(f"⚠️ No se analizó {file_path}" + (f": {reasons}" if reasons else ""))
+        return None
 
-    # Analizar archivo único
-    results = analyzer.analyze(file_path)
-
-    # Generar reporte de resumen en memoria
-    reporter = JSONReporter()
-    summary_data = reporter.generate_summary(results)
-
+    summary = JSONReporter().generate_summary(results)
+    file_result = file_results[0]
     print(f"✅ Archivo analizado: {file_path}")
-    print(f"   - Exitoso: {list(results.files.values())[0].was_successful}")
-    print(f"   - Líneas: {list(results.files.values())[0].line_count}")
+    print(f"   - Correcto: {'sí' if file_result.was_successful else 'no'}")
+    print(f"   - Líneas: {file_result.line_count}")
+    return summary
 
-    return summary_data
 
-
-def main():
-    """Función principal para demostrar el uso del JSONReporter."""
-
-    # Ejemplo 1: Análisis completo de proyecto
-    # La ruta se toma de sys.argv[1]; si falta, se pregunta solo en una terminal
-    # interactiva. Sin ruta, se analiza el propio paquete pypex.
-    if len(sys.argv) > 1:
-        project_path = sys.argv[1]
+def _resolve_project_path(args: list[str]) -> str:
+    """Ruta del proyecto: argumento, pregunta interactiva o el propio paquete pypex."""
+    if args:
+        project_path = args[0]
     elif sys.stdin.isatty():
         project_path = input(
-            "Ingresa la ruta del proyecto a analizar (o presiona Enter para ejemplo): "
+            "Introduce la ruta del proyecto a analizar (o pulsa Enter para el ejemplo): "
         ).strip()
     else:
         project_path = ""
 
     if not project_path:
-        # Usar el propio proyecto PyPex como ejemplo
-        project_path = str(Path(__file__).resolve().parent.parent / "pypex")
-        print(f"Usando proyecto PyPex como ejemplo: {project_path}")
+        project_path = str(PYPEX_DIR)
+        print(f"Usando el propio paquete PyPex como ejemplo: {project_path}")
+    return project_path
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Punto de entrada: ``[ruta_proyecto] [directorio_salida]``. Devuelve el código de salida."""
+    args = sys.argv[1:] if argv is None else argv
+    project_path = _resolve_project_path(args)
+    output_dir = Path(args[1]) if len(args) > 1 else Path.cwd()
 
     try:
-        analyze_and_generate_json_reports(project_path)
+        # Ejemplo 1: análisis completo del proyecto (se analiza una sola vez)
+        print(f"Analizando proyecto: {project_path}")
+        results = create_analyzer().analyze_project(project_path)
+        generate_json_reports(results, output_dir)
+        print_statistics(results)
 
-        # Ejemplo 2: Reporte personalizado
+        # Ejemplo 2: reporte personalizado
         print("\n🔧 Generando reporte personalizado...")
-        custom_config = {
-            "output_path": "pypex_custom.json",
-            "detail_level": "detailed",
-            "include_ast": False,
-            "pretty_print": True,
-        }
-        generate_custom_json_report(project_path, custom_config)
+        generate_custom_json_report(
+            results,
+            {
+                "output_path": output_dir / "pypex_custom.json",
+                "detail_level": "detailed",
+                "include_ast": False,
+                "pretty_print": True,
+            },
+        )
 
-        # Ejemplo 3: Análisis de un solo archivo
+        # Ejemplo 3: resumen en memoria de un solo archivo
         example_file = Path(project_path) / "core" / "analyzer.py"
         if example_file.exists():
             print("\n📄 Analizando archivo individual...")
-            file_summary = analyze_single_file_to_json(str(example_file))
-            hot_spots = file_summary["hot_spots"]
-            print(f"   - Puntos críticos detectados: {len(hot_spots)}")
-            if hot_spots:
-                top = hot_spots[0]
-                print(f"   - Mayor: {top['entity_name']} ({top['metric']} = {top['value']})")
+            file_summary = analyze_single_file_to_json(example_file)
+            if file_summary is not None:
+                hot_spots = file_summary.get("hot_spots", [])
+                print(f"   - Puntos críticos detectados: {len(hot_spots)}")
+                if hot_spots:
+                    top = hot_spots[0]
+                    print(f"   - Mayor: {top['entity_name']} ({top['metric']} = {top['value']})")
 
-        print("\n🎉 ¡Todos los reportes JSON generados exitosamente!")
-        print("Archivos generados:")
-        print("   - pypex_summary.json (resumen)")
-        print("   - pypex_detailed.json (detallado)")
-        print("   - pypex_full.json (completo)")
-        print("   - pypex_metrics.json (solo métricas)")
-        print("   - pypex_custom.json (personalizado)")
-
+        print(f"\n🎉 Reportes JSON generados en {output_dir}:")
+        for name, description in REPORT_FILES.items():
+            print(f"   - {name} ({description})")
     except Exception as e:
-        print(f"❌ Error durante el análisis: {e}")
+        print(f"❌ Error durante el análisis: {e}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

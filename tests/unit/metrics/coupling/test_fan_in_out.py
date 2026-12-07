@@ -330,13 +330,10 @@ class TestFanInOutProjects:
         result = self.metric.calculate_project(project)
 
         # Verificar que se calculan métricas básicas
-        assert isinstance(result["avg_coupling"], float)
-        assert isinstance(result["max_coupling"], (int, float))  # Puede ser int o float
-        assert isinstance(result["total_import_coupling"], int)
-        assert isinstance(result["total_inheritance_coupling"], int)
-        assert result["module_count"] == 2  # 2 módulos creados
+        # Todos los componentes son float, como declara dict[str, float]
+        assert all(type(value) is float for value in result.values())
+        assert result["module_count"] == 2.0  # 2 módulos creados
         assert result["entity_count"] >= 0
-        assert isinstance(result["highly_coupled_entities"], int)
 
 
 class TestFanInOutEdgeCases:
@@ -439,24 +436,19 @@ class TestFanInOutIntegration:
         self.factory = TestEntityFactory()
 
     def test_thresholds_configuration(self):
-        """Verifica que los umbrales están correctamente configurados."""
+        """Los umbrales por defecto son los documentados y crecientes."""
         thresholds = self.metric.get_thresholds()
 
-        assert isinstance(thresholds, dict)
-        # Verificar que hay umbrales para diferentes niveles
+        assert thresholds == {"low": 5.0, "medium": 10.0, "high": 20.0}
+        assert thresholds["low"] < thresholds["medium"] < thresholds["high"]
 
     def test_interpretation_with_known_values(self):
-        """Verifica interpretación con valores conocidos."""
-        test_values = [0.0, 1.0, 3.0, 5.0, 10.0, 15.0, 20.0]
-
-        for value in test_values:
-            interpretation = self.metric.interpret(value)
-            assert isinstance(interpretation, str), (
-                f"Interpretación debe ser string para valor {value}"
-            )
-            assert len(interpretation) > 0, (
-                f"Interpretación no puede estar vacía para valor {value}"
-            )
+        """Cada valor cae en el nivel de su umbral (el umbral es el inicio del nivel)."""
+        assert self.metric.interpret(0.0) == "Baja"
+        assert self.metric.interpret(4.0) == "Baja"
+        assert self.metric.interpret(5.0) == "Media"
+        assert self.metric.interpret(15.0) == "Alta"
+        assert self.metric.interpret(20.0) == "Muy Alta"
 
     def test_realistic_function_analysis(self):
         """Test con análisis de función realista."""
@@ -724,6 +716,68 @@ class TestFanInOutCallGraph:
         outer = Class(name="Outer", methods=[Function(name="n")], inner_classes=[inner])
         graph = self.metric._build_call_graph_for_modules([Module(name="mod", classes=[outer])])
         assert set(graph) == {"mod::Outer.n", "mod::Outer.Inner.m"}
+
+    def test_inner_class_methods_count_in_fan_out_and_entity_count(self):
+        inner = Class(name="Inner", methods=[Function(name="m", calls={"a", "b", "c"})])
+        outer = Class(
+            name="Outer", methods=[Function(name="n", calls={"x"})], inner_classes=[inner]
+        )
+        module = Module(name="mod", classes=[outer])
+
+        result = self.metric.calculate_module(module)
+        assert result["entity_count"] == 2.0
+        assert result["max_fan_out"] == 3.0
+        assert result["avg_coupling"] == 2.0
+        # Fan-In y Fan-Out se calculan sobre las mismas entidades
+        assert result["entity_count"] == len(self.metric._build_call_graph_for_modules([module]))
+
+        project = self.metric.calculate_project(Project(name="p", modules=[module]))
+        assert project["entity_count"] == 2.0
+        assert project["max_fan_out"] == 3.0
+
+    def test_duplicate_names_keep_one_graph_node_per_definition(self):
+        (module,) = _parse_modules(
+            (
+                "m",
+                """
+                class C:
+                    @property
+                    def x(self):
+                        return self._x
+                    @x.setter
+                    def x(self, value):
+                        self._x = value
+                    def use(self):
+                        return self.x()
+
+                def f():
+                    return 1
+                def f():
+                    return 2
+                def main():
+                    return f()
+                """,
+            )
+        )
+        graph = self.metric._build_call_graph_for_modules([module])
+        assert set(graph) == {
+            "m::C.x",
+            "m::C.x#2",
+            "m::C.use",
+            "m::f",
+            "m::f#2",
+            "m::main",
+        }
+        # El nombre repetido se resuelve a la primera definición, no a la última
+        assert graph["m::C.x"] == {"m::C.use"}
+        assert graph["m::C.x#2"] == set()
+        assert graph["m::f"] == {"m::main"}
+        assert graph["m::f#2"] == set()
+
+        result = self.metric.calculate_module(module)
+        assert result["entity_count"] == 6.0
+        assert result["entity_count"] == len(graph)
+        assert result["total_fan_in"] == 2.0
 
     def test_calculate_project_reports_fan_in_and_fan_out(self):
         modules = _parse_modules(

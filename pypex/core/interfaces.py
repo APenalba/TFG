@@ -313,13 +313,20 @@ class IASTParser(ABC):
         """
 
     @abstractmethod
-    def parse_with_astroid(self, file_path: FilePath, source: str | None = None) -> Any:
+    def parse_with_astroid(
+        self,
+        file_path: FilePath,
+        source: str | None = None,
+        project_root: FilePath | None = None,
+    ) -> Any:
         """
         Parsea un archivo Python usando Astroid para análisis avanzado.
 
         Args:
             file_path: Ruta al archivo Python
             source: Código fuente ya leído; si se omite se lee de disco
+            project_root: Raíz del proyecto analizado; permite nombrar los módulos
+                fuera de un paquete clásico (p. ej. PEP 420) con su ruta relativa
 
         Returns:
             Nodo Astroid raíz

@@ -261,11 +261,13 @@ _DEFAULT_METRICS: tuple[tuple[str, str], ...] = (
     ("pypex.metrics.complexity.generator_complexity", "GeneratorComplexityMetric"),
     ("pypex.metrics.complexity.halstead", "HalsteadMetric"),
     ("pypex.metrics.design.design_complexity", "DesignComplexityMetric"),
+    ("pypex.metrics.design.inheritance_depth", "InheritanceDepthMetric"),
     ("pypex.metrics.cohesion.lcom4", "LCOM4"),
     ("pypex.metrics.coupling.fan_in_out", "FanInOutMetric"),
     ("pypex.metrics.coupling.advanced_coupling", "AdvancedCouplingMetric"),
     ("pypex.metrics.size.lines_of_code", "LinesOfCodeMetric"),
     ("pypex.metrics.size.parameter_count", "ParameterCountMetric"),
+    ("pypex.metrics.complexity.abc_metric", "ABCMetric"),
 )
 
 

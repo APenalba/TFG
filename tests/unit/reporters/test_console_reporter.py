@@ -1,6 +1,7 @@
 """Behavioral tests for the text console reporter."""
 
 import io
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -41,7 +42,7 @@ def fixed_now(monkeypatch):
 
 
 class _StubThresholds:
-    _active_profile = "strict"
+    active_profile = "strict"
 
     def get_thresholds(self, metric_name, profile=None):
         return {"low": 5, "medium": 10, "high": 20}
@@ -414,7 +415,7 @@ class TestNormalMode:
         )
         section = _section(_render(project), "Puntos críticos")
         assert "1. complex_logic() - CC: 35" in section[1]
-        assert "2. moderate_loc() - LOC: 60" in section[2]
+        assert "2. moderate_loc() - SLOC: 60" in section[2]
 
     def test_hot_spots_methods_prefixed_and_missing_line(self):
         project = _project(
@@ -436,7 +437,8 @@ class TestNormalMode:
         section = _section(out, "Resumen de archivos:")
         for item in (
             "⚠️ Archivos con problemas (1):",
-            "• bad.py - archivo grande, alta complejidad, alto acoplamiento, baja cohesión, 2 funciones complejas",
+            "• bad.py - Complejidad ciclomática alta en 1 entidad, "
+            "Complejidad cognitiva alta en 1 entidad",
             "✅ Archivos sin problemas (1):",
             "• good.py (40 LOC, 2 entidades, CC media: 3.0, CC máx.: 4)",
             "❌ Archivos fallidos (1):",
@@ -446,9 +448,7 @@ class TestNormalMode:
 
     def test_files_summary_truncation(self):
         files = [_file(f"pkg/good{i}.py") for i in range(5)]
-        files += [
-            _file(f"pkg/large{i}.py", module_metrics={"lines_of_code": 600}) for i in range(4)
-        ]
+        files += [_file(f"pkg/complex{i}.py", entities=[_entity("f", cc=30)]) for i in range(4)]
         out = _render(_project(*files))
         assert "... y 2 más sin problemas" in out
         assert "... y 1 más con problemas" in out
@@ -456,17 +456,22 @@ class TestNormalMode:
     def test_show_files_false_hides_summary(self, project):
         assert "Resumen de archivos:" not in _render(project, show_files=False)
 
-    def test_top_recommendations_deduplicated(self, project, monkeypatch):
+    def test_top_recommendations_come_from_scoring_report_only(self, project, monkeypatch):
+        # Igual que JSON y HTML: solo el reporte que da la puntuación (el básico), sin
+        # mezclar las del avanzado, que repetían métricas con recuentos distintos
         reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False, width=WIDTH)
         monkeypatch.setattr(
             reporter.processor,
             "generate_quality_report",
-            lambda r: {"overall_quality_score": 50.0, "recommendations": ["r1", "r2", "r3"]},
+            lambda r: {
+                "overall_quality_score": 50.0,
+                "recommendations": ["r1", "r2", "r2", "r3", "r4"],
+            },
         )
         monkeypatch.setattr(
             reporter.processor,
             "generate_detailed_quality_report",
-            lambda r: {"overall_score": 50.0, "recommendations": ["r3", "r4"]},
+            lambda r: {"overall_score": 50.0, "recommendations": ["r3", "r5"]},
         )
         out = _render(project, reporter=reporter)
         assert _section(out, "Principales recomendaciones:") == [
@@ -476,6 +481,7 @@ class TestNormalMode:
             "   3. r3",
             "   ... y 1 más (use --verbosity verbose para ver el detalle)",
         ]
+        assert "r5" not in out
         assert "Puntuación de calidad: 50.0/100 (Aceptable)" in out
 
     def test_no_recommendations_message(self, project, monkeypatch):
@@ -527,12 +533,12 @@ class TestNormalMode:
             (
                 None,
                 {"overall_score": 60, "metrics_analysis": {"cc": {"high_complexity_entities": 2}}},
-                "cc: 2 en nivel alto, 0 en nivel medio",
+                "Cc: 2 en nivel alto, 0 en nivel medio",
             ),
             (
                 {"overall_quality_score": 75, "problematic_entities": {"cc": 2}},
                 None,
-                "cc: 2 entidades problemáticas",
+                "Cc: 2 entidades problemáticas",
             ),
         ],
     )
@@ -552,8 +558,9 @@ class TestNormalMode:
     def test_fan_in_out_number_and_dict(self, fan_in_out):
         reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False)
         result = _file("pkg/coupled.py", module_metrics={"fan_in_out": fan_in_out})
-        assert "alto acoplamiento" in reporter._analyze_file_issues(result)
-        assert "Acoplamiento: 25" in reporter._get_file_metrics_summary(result)
+        # El acoplamiento del módulo se muestra, pero solo las entidades generan problemas
+        assert reporter._analyze_file_issues(result) == []
+        assert "Fan-in / Fan-out: 25" in reporter._get_file_metrics_summary(result)
 
     def test_empty_project_report_sections(self):
         reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False)
@@ -630,8 +637,8 @@ class TestVerboseMode:
             "📈 Resumen de métricas:",
             "   🔄 Complejidad ciclomática: 120.0",
             "   📏 Líneas de código: 741.0",
-            "   🔗 Acoplamiento: Compuesto",
-            "   🎯 Cohesión: 2.0",
+            "   🔗 Fan-in / Fan-out: Compuesto",
+            "   🎯 Cohesión (LCOM4): 2.0",
         ]
 
     def test_metrics_overview_real_dict_metrics_and_high_critical_colors(self, stub_thresholds):
@@ -670,10 +677,11 @@ class TestVerboseMode:
             "✅ good.py",
             "Ruta: pkg/good.py",
             "Tamaño: 120 bytes | Líneas: 40",
-            "Métricas: CC: 4, Cog: 2",
+            "Métricas: CC: 4, CogC: 2",
             "⚠️ bad.py",
             "Tamaño: 9,000 bytes | Líneas: 700",
-            "Problemas: archivo grande, alta complejidad, alto acoplamiento, baja cohesión, 2 funciones complejas",
+            "Problemas: Complejidad ciclomática alta en 1 entidad, "
+            "Complejidad cognitiva alta en 1 entidad",
             "Métricas: CC: 80",
             "❌ broken.py",
             "Errores:",
@@ -851,17 +859,16 @@ class TestErrorsAndUtilities:
     @pytest.mark.parametrize(
         ("module_metrics", "entities_cc", "expected"),
         [
-            ({"lines_of_code": 501}, [], ["archivo grande"]),
-            ({"lines_of_code": {"total_sloc": 501, "total_loc": 650}}, [], ["archivo grande"]),
-            ({"lines_of_code": {"total_sloc": 500, "total_loc": 650}}, [], []),
-            ({"lines_of_code": 500}, [], []),
-            ({"cyclomatic_complexity": 51}, [], ["alta complejidad"]),
-            ({"fan_in_out": 21}, [], ["alto acoplamiento"]),
-            ({"lcom4": 6}, [], ["baja cohesión"]),
-            (None, [11], ["1 función compleja"]),
-            (None, [11, 12], ["2 funciones complejas"]),
-            (None, [11, 11, 11, 11], ["4 funciones complejas"]),
-            (None, [10], []),
+            # Las métricas del módulo no generan problemas: solo las entidades
+            ({"lines_of_code": 501}, [], []),
+            ({"cyclomatic_complexity": 51}, [], []),
+            ({"fan_in_out": 21}, [], []),
+            ({"lcom4": 6}, [], []),
+            # Frontera ``>=`` con el umbral medium de CC (20 en el perfil normal)
+            (None, [19], []),
+            (None, [20], ["Complejidad ciclomática alta en 1 entidad"]),
+            (None, [20, 49], ["Complejidad ciclomática alta en 2 entidades"]),
+            (None, [0], []),
         ],
     )
     def test_analyze_file_issues(self, module_metrics, entities_cc, expected):
@@ -919,6 +926,40 @@ class TestErrorsAndUtilities:
             ConsoleReporter(output_stream=io.StringIO(), use_colors=False).quick_summary(project)
             == "demo: 2/2 archivos, 50 LOC, Calidad: 100.0/100"
         )
+
+
+class TestWidth:
+    def test_default_width_is_80(self):
+        assert ConsoleReporter(output_stream=io.StringIO(), use_colors=False).width == 80
+
+    def test_explicit_width_is_kept_without_clamping(self):
+        reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False, width=200)
+        assert reporter.width == 200
+
+    @pytest.mark.parametrize(
+        ("columns", "expected"),
+        [("100", 100), ("20", 60), ("60", 60), ("140", 140), ("500", 140)],
+    )
+    def test_none_detects_terminal_width_clamped(self, monkeypatch, columns, expected):
+        monkeypatch.setenv("COLUMNS", columns)
+        reporter = ConsoleReporter(output_stream=io.StringIO(), use_colors=False, width=None)
+        assert reporter.width == expected
+
+    def test_none_without_terminal_falls_back_to_80(self, monkeypatch):
+        monkeypatch.delenv("COLUMNS", raising=False)
+        monkeypatch.setattr(
+            console_reporter.shutil,
+            "get_terminal_size",
+            lambda fallback: os.terminal_size(fallback),
+        )
+        assert console_reporter.detect_terminal_width() == 80
+
+    def test_detected_width_drives_separators(self, monkeypatch):
+        monkeypatch.setenv("COLUMNS", "100")
+        buf = io.StringIO()
+        reporter = ConsoleReporter(output_stream=buf, use_colors=False, width=None)
+        reporter.print_separator()
+        assert buf.getvalue() == "─" * 100 + "\n"
 
 
 class TestColorEnvironment:

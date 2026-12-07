@@ -154,7 +154,8 @@ def glob_to_regex(pattern: str) -> str | None:
       cero o más directorios, ``/**`` final -> el propio directorio y todo su
       contenido, ``**`` suelto -> cualquier ruta.
     * Una ``/`` final (``"build/"``) indica solo directorios: se excluye el directorio
-      y todo su contenido.
+      y todo su contenido. La regex coincide con la ruta del directorio; es
+      ``FileProcessor`` quien evita que se aplique a archivos con ese nombre.
 
     Args:
         pattern: Patrón glob.
@@ -165,14 +166,19 @@ def glob_to_regex(pattern: str) -> str | None:
     normalized, dir_only, anchored = _normalize_glob(pattern)
     if not normalized:
         regex = None
-    elif "/" not in normalized and not anchored:
-        regex = f"(?:^|/){_translate_segment(normalized)}(?:/|$)"
     elif normalized == "**":
         regex = "^.*$"
+    elif "/" not in normalized and not anchored:
+        regex = f"(?:^|/){_translate_segment(normalized)}(?:/|$)"
     else:
         body = _translate_path(normalized)
         regex = f"^{body}(?:/.*)?$" if dir_only else f"^{body}$"
     return regex
+
+
+def _is_broken_symlink(path: Path) -> bool:
+    """True si ``path`` es un enlace simbólico cuyo destino no existe."""
+    return path.is_symlink() and not path.exists()
 
 
 def _ensure_existing_file(path: Path, file_path: str | Path) -> None:
@@ -249,25 +255,38 @@ class FileProcessor(IFileProcessor):
         )
         logger.debug(f"Tamaño máximo de archivo: {max_file_size / (1024 * 1024):.1f}MB")
 
-        self._compiled_patterns: list[Pattern] = self._compile_patterns()
+        compiled = self._compile_patterns()
+        self._compiled_patterns: list[Pattern] = [regex for regex, _ in compiled]
+        # Paralela a ``_compiled_patterns``: True si el patrón es de solo directorios
+        self._dir_only_flags: list[bool] = [dir_only for _, dir_only in compiled]
 
         logger.debug(f"Compilados {len(self._compiled_patterns)} patrones de exclusión")
 
-    def _compile_patterns(self) -> list[Pattern]:
+    def _compile_patterns(self) -> list[tuple[Pattern, bool]]:
         """Compila los patrones glob a expresiones regulares.
 
         Todos los patrones se evalúan con ``search`` sobre la ruta relativa a la raíz
         del escaneo en formato POSIX (ver :func:`glob_to_regex`).
 
         Returns:
-            list[Pattern]: Patrones compilados (los patrones vacíos se descartan).
+            list[tuple[Pattern, bool]]: Patrones compilados y si solo aplican a
+                directorios (los patrones vacíos se descartan).
+
+        Raises:
+            ValueError: Si algún patrón no se puede convertir en una regex válida
+                (p. ej. un rango de caracteres invertido como ``[z-a]``).
         """
         re_flags = re.IGNORECASE if os.name == "nt" else 0
-        compiled: list[Pattern] = []
+        compiled: list[tuple[Pattern, bool]] = []
         for pattern_glob in self.ignore_patterns:
             regex_source = glob_to_regex(pattern_glob)
-            if regex_source is not None:
-                compiled.append(re.compile(regex_source, re_flags))
+            if regex_source is None:
+                continue
+            try:
+                regex = re.compile(regex_source, re_flags)
+            except re.error as e:
+                raise ValueError(f"Patrón de exclusión inválido '{pattern_glob}': {e}") from e
+            compiled.append((regex, _normalize_glob(pattern_glob)[1]))
         return compiled
 
     @staticmethod
@@ -302,12 +321,8 @@ class FileProcessor(IFileProcessor):
             bool: True si el archivo debe ser ignorado, False en caso contrario.
         """
         path_obj = Path(path_to_check)
-        relative_path_str = self._relative_to_scan_root(path_obj, Path(scan_root_abs))
-
-        if relative_path_str is not None:
-            for regex_pattern in self._compiled_patterns:
-                if regex_pattern.search(relative_path_str):
-                    return True
+        if self._matches_ignore_pattern(path_obj, Path(scan_root_abs)):
+            return True
 
         # Límite de tamaño (solo archivos)
         if path_obj.is_file():
@@ -317,6 +332,27 @@ class FileProcessor(IFileProcessor):
             except OSError:
                 pass
 
+        return False
+
+    def _matches_ignore_pattern(self, path_obj: Path, scan_root: Path) -> bool:
+        """Indica si algún patrón de exclusión coincide con ``path_obj``.
+
+        Los patrones de solo directorios (``"build/"``) se comprueban contra la ruta
+        del propio directorio o, si ``path_obj`` no es un directorio, contra la de su
+        directorio padre: así excluyen el contenido del directorio pero nunca un
+        archivo que se llame igual.
+        """
+        relative = self._relative_to_scan_root(path_obj, scan_root)
+        if relative is None:
+            return False
+        is_dir = path_obj.is_dir()
+        parent = relative.rpartition("/")[0]
+        for regex_pattern, dir_only in zip(
+            self._compiled_patterns, self._dir_only_flags, strict=True
+        ):
+            target = parent if dir_only and not is_dir else relative
+            if target and regex_pattern.search(target):
+                return True
         return False
 
     def find_python_files(self, path: str | Path) -> list[Path]:
@@ -379,8 +415,16 @@ class FileProcessor(IFileProcessor):
         return kept
 
     def _python_files_in(self, current_root: Path, files: list[str], scan_root: Path) -> list[Path]:
-        """Archivos Python de ``current_root`` que no se ignoran."""
-        candidates = (current_root / name for name in files if name.endswith(".py"))
+        """Archivos Python de ``current_root`` que no se ignoran.
+
+        Los enlaces simbólicos rotos (``.py`` que apuntan a un destino inexistente) se
+        omiten: no hay contenido que analizar.
+        """
+        candidates = (
+            current_root / name
+            for name in files
+            if name.endswith(".py") and not _is_broken_symlink(current_root / name)
+        )
         found = [path for path in candidates if not self.should_ignore(path, scan_root)]
         if found:
             logger.debug(f"Encontrados {len(found)} archivos Python en {current_root}")

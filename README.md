@@ -41,26 +41,31 @@
 
 ## What is PyPex
 
-PyPex is a static code analyzer for Python that computes 16 complexity, size, coupling, cohesion, and design
+PyPex is a static code analyzer for Python that computes 18 complexity, size, coupling, cohesion, and design
 metrics over the [astroid](https://github.com/pylint-dev/astroid) AST, and presents them in the console, as
-JSON, or as a self-contained HTML report. Originally created as a Bachelor's Thesis (TFG) at the University of
+JSON, SARIF, JUnit XML, or Markdown, or as a self-contained HTML report. Originally created as a Bachelor's Thesis (TFG) at the University of
 Barcelona, it can be used both as a command-line tool and as a Python library.
 
 Use cases:
 
 - Pinpoint functions, classes, and modules that are good candidates for refactoring.
 - Check project complexity against configurable thresholds.
-- Export structured JSON data for CI pipelines or external tooling.
+- Gate CI pipelines on complexity level, quality score, or parse errors (`--fail-on`, `--min-score`, `--strict-parse`).
+- Publish findings to GitHub code scanning (SARIF), Jenkins / GitLab CI test reports (JUnit XML), or a pull
+  request / job summary (Markdown).
+- Export structured JSON data for external tooling.
 
 ---
 
 ## Features
 
-- **16 metrics** grouped into structural complexity, Python-specific constructs, size, coupling & cohesion, and design. Each metric documents exactly what it counts and how it differs from other tools (see [Metrics Methodology](#metrics-methodology)).
+- **18 metrics** grouped into structural complexity, Python-specific constructs, size, coupling & cohesion, and design. Each metric documents exactly what it counts and how it differs from other tools (see [Metrics Methodology](#metrics-methodology)).
 - **Four analysis levels**: function/method, class, module, and project. Not every metric applies at every level; the [Available Metrics](#available-metrics) tables specify each one.
-- **Three output formats**: console (ANSI colors and four verbosity levels), JSON, and a self-contained HTML report.
+- **Six output formats**: console (ANSI colors and four verbosity levels), JSON, SARIF 2.1.0 (GitHub code scanning), JUnit XML (Jenkins, GitLab CI, Azure DevOps), GitHub-flavored Markdown (PR comments and `$GITHUB_STEP_SUMMARY`), and a self-contained HTML report with inline SVG charts and CSV export.
+- **CI quality gates**: `--fail-on`, `--min-score`, and `--strict-parse` exit with code 1 after writing the report.
+- **Fast repeated runs**: an incremental content-hash cache (`--cache-dir`) re-analyzes only the files that changed (~25× faster warm runs on PyPex itself), and parallel analysis with `--jobs`.
 - **Configurable thresholds** per metric (`low`/`medium`/`high`) and three built-in profiles (`strict`, `normal`, `permissive`).
-- **Flexible configuration** via YAML or JSON files and CLI flags (CLI flags take precedence).
+- **Flexible configuration** via YAML, JSON, or `pyproject.toml` (`[tool.pypex]`), discovered automatically from the analyzed path, plus CLI flags (CLI flags take precedence).
 - **Filtering**: glob ignore patterns, metric include/exclude lists, and maximum file size limits.
 - **Python API** for library integration (see [`examples/`](examples/README.md)).
 
@@ -107,10 +112,26 @@ pypex analyze --verbosity verbose ./src
 pypex analyze --format html --output report.html ./src
 pypex analyze --format json --output metrics.json ./src
 
+# SARIF for GitHub code scanning; Markdown to stdout for the job summary
+pypex analyze --format sarif --output pypex.sarif ./src
+pypex analyze --format markdown ./src >> "$GITHUB_STEP_SUMMARY"
+
+# JUnit XML for Jenkins / GitLab CI test reports
+pypex analyze --format junit --output pypex-junit.xml ./src
+
+# CI quality gates: exit code 1 if any gate fails
+pypex analyze --fail-on high --min-score 80 --strict-parse ./src
+
+# Analyze files in parallel with 4 worker processes
+pypex analyze --jobs 4 ./src
+
+# Incremental analysis: only changed files are re-analyzed on the next run
+pypex analyze --cache-dir .pypex_cache ./src
+
 # Run a subset of metrics
 pypex analyze -m cyclomatic_complexity -m cognitive_complexity ./src
 
-# Config file, strict profile, and ignore patterns
+# Config file (auto-discovered when omitted), strict profile, and ignore patterns
 pypex analyze --config pypex-config.example.yaml ./src
 pypex analyze --thresholds-profile strict ./src
 pypex analyze --ignore "**/tests/**" --ignore "**/migrations/**" ./src
@@ -119,17 +140,38 @@ pypex analyze --ignore "**/tests/**" --ignore "**/migrations/**" ./src
 pypex thresholds
 ```
 
-Output of `pypex analyze --verbosity quiet pypex` on this repository:
+Output of `pypex analyze pypex` on this repository (excerpt; no entity reaches the `high` level, so
+`--fail-on high` passes and the JUnit report has 0 failures):
 
 ```text
-✅ pypex: 76/76 archivos, 19453 LOC, Calidad: 100.0/100
+════════════════════════════════════════════════════════════════════════════════
+                      🔍 Reporte de análisis PyPex - pypex
+════════════════════════════════════════════════════════════════════════════════
+
+📊 Resumen:
+   Archivos analizados: 82 | Correctos: 82 | Fallidos: 0 | Tasa de éxito: 100.0%
+   Total LOC: 23,411 | Tiempo de análisis: 4.49s
+
+💎 Puntuación de calidad: 100.0/100 (Excelente)
+...
+📁 Resumen de archivos:
+   ✅ Archivos sin problemas (82):
+...
+✅ ¡Excelente! No hay recomendaciones.
+...
+```
+
+With `--verbosity quiet`:
+
+```text
+✅ pypex: 82/82 archivos, 23411 LOC, Calidad: 100.0/100
 ```
 
 ---
 
 ## Available Metrics
 
-PyPex implements **16 metrics** across five categories. In the tables below, "class stats" means a class reports the average, maximum, minimum, and method count rather than an aggregated sum.
+PyPex implements **18 metrics** across five categories. In the tables below, "class stats" means a class reports the average, maximum, minimum, and method count rather than an aggregated sum.
 
 ### Structural Complexity
 
@@ -156,6 +198,7 @@ PyPex implements **16 metrics** across five categories. In the tables below, "cl
 |-----------------|------------------|--------|
 | Lines of Code (`lines_of_code`) | SLOC: non-blank, non-comment-only, non-docstring lines | Function, class, module, project |
 | Parameter Count (`parameter_count`) | Number of parameters (includes `*args`, `**kwargs`; excludes `self`/`cls` on methods, except `@staticmethod`) | Function & method; average per method on class; not applicable to module/project |
+| ABC Metric (`abc_metric`) | Fitzpatrick's Assignments, Branches (calls), and Conditions vector and its magnitude √(A² + B² + C²) | Function & method; on class, average/max/total magnitude, method count, and methods ≥ `medium` |
 
 ### Coupling & Cohesion
 
@@ -170,6 +213,7 @@ PyPex implements **16 metrics** across five categories. In the tables below, "cl
 | Metric (`name`) | What it measures | Levels |
 |-----------------|------------------|--------|
 | Design Complexity (`design_complexity`) | McCabe's iv(G): 1 + decisions that contain or govern a call (1 ≤ iv(G) ≤ v(G)) | Function (class stats) |
+| Depth of Inheritance Tree (`inheritance_depth`) | DIT: longest inheritance path from the class to `object` (deepest branch, not MRO size) | Class; module and project (max, average, deep classes) |
 | Halstead (`halstead`) | η1, η2, N1, N2, vocabulary, length, volume, difficulty, effort, time, bugs | Function, class, module, project |
 
 The exact calculation rules for every metric are detailed in [Metrics Methodology](#metrics-methodology).
@@ -196,7 +240,7 @@ function-level metrics.
 
 - **Function / method**: numeric value for each metric (Halstead returns a dictionary).
 - **Class**: statistics over its methods (mean, max, min, method count, and count above threshold), plus
-  LCOM4 and CBO/RFC/MPC. Complexity metrics are not summed across methods.
+  LCOM4, CBO/RFC/MPC, and DIT. Complexity metrics are not summed across methods.
 - **Module**: lines of code, Halstead, Fan-Out (average), and advanced coupling (Ce, instability,
   abstractness, distance).
 - **Project**: aggregates of lines of code, Halstead, Fan-Out, and advanced coupling (including Ca).
@@ -253,14 +297,17 @@ nesting level 0:
 
 - **Structural increment** (+1 plus current nesting level): `if`, conditional expression, `for`, `async for`,
   `while`, each `except` / `except*`, and `match` (once; individual `case` branches add 0).
-- **Hybrid increment** (+1 without nesting penalty): each `elif`, `else` on an `if`, and `else` on a loop or
-  `try`.
+- **Hybrid increment** (+1 without nesting penalty): each `elif`, `else` on an `if`, `else` on a loop or
+  `try`, and each `case` guard (`case x if cond:`).
+- **Recursion** (+1, once per function): direct recursion, i.e. a call to the function's own name that
+  resolves to the function itself, or `self.<name>()`, `cls.<name>()`, or `Class.<name>()` inside a method.
+  Indirect recursion (`a` → `b` → `a`) is not detected.
 - **Boolean operators**: +1 per sequence of identical operators read left-to-right
   (`a and b and c` → +1, `a and b or c` → +2, `a and not (b and c)` → +2).
 - **Nesting**: bodies of `if`/`elif`/`else`, loops, `except`, `try`'s `else`, each `match` `case`, the full
   conditional expression, and inline lambdas increase nesting by 1. The `try` and `finally` bodies do not
   nest, and conditions of `if`, `elif`, and loops are evaluated at the structure's own level.
-- Not counted: `try`, `finally`, `with`, comprehensions, `break`/`continue`, and recursion.
+- Not counted: `try`, `finally`, `with`, comprehensions, `break`/`continue`, and indirect recursion.
 
 ### Nesting Depth (`nesting_depth`)
 
@@ -299,7 +346,26 @@ position.
 - `parameter_count`: signature parameters (positional, positional-only, keyword-only, `*args`, `**kwargs`).
   Methods exclude their first `self` or `cls` parameter; free functions and `@staticmethod` count all
   parameters. Classes report the average per method using the same rule. Not computed for modules or the
-  project (returns `None` and is omitted from reports).
+  project (returns `None` and is omitted from reports). A keyword-only `self`/`cls` (`def m(*, self=1)`) is
+  never treated as the receiver.
+- `abc_metric`: Jerry Fitzpatrick's ABC metric (1997), a size measure less sensitive to formatting than SLOC.
+  **A**ssignments: each `=` target (`a = b = 0` counts 2), augmented assignments (`+=`…), annotated
+  assignments with a value (`x: int = 0`; a bare `x: int` does not count), and the walrus `:=`.
+  **B**ranches: each function/method call or class instantiation. **C**onditions: each comparison operator
+  (`a < b < c` counts 2), `if`/`elif`, conditional expression, `for`/`async for`/`while`, `try` and each
+  `except`/`except*`, `match`, each `case` and its guard, each extra `and`/`or` operand, and each comprehension
+  `if` filter. Functions report `assignments`, `branches`, `conditions`, and `magnitude`
+  (`√(A² + B² + C²)`, rounded to 2 decimals), and their level is judged on the magnitude. Classes report the
+  `average`, `max`, and `total` magnitude of their methods, `method_count`, and `high_abc_methods` (methods at
+  or above `medium`), summarized by `max`; like other per-method metrics, alerts are raised on the methods,
+  not on the class. Nested functions and classes are excluded; inline lambdas count. Not computed for modules or the project. Thresholds (`15 / 30 / 60`):
+
+  | Magnitude | Level | Reading |
+  |---|---|---|
+  | < 15 | Low | Small, easy-to-follow function |
+  | 15 – 30 | Medium | Acceptable; watch its growth |
+  | 30 – 60 | High | Consider splitting the function |
+  | ≥ 60 | Very High | Refactoring recommended |
 
 ### Coupling, Cohesion & Design
 
@@ -334,6 +400,12 @@ position.
   abstractness `A = abstract_classes / classes`, and distance `D = |A + I − 1|`. Ca is computed at project
   level by counting how many distinct modules import each module. Distance D (0–1) uses its own thresholds
   (`0.2 / 0.4 / 0.7`), not CBO's.
+- `inheritance_depth`: Chidamber & Kemerer's DIT. A class with no bases (or only `object`) scores 0 and each
+  inheritance level adds 1; with multiple inheritance the deepest branch counts, not the MRO size. Standard
+  library bases count like any other (`class MyError(Exception)` scores 2), while uninferable bases and
+  `typing` special forms (`Generic`, `Protocol`, `TypedDict`, `NamedTuple`) count as one level. Classes report
+  `dit`, `direct_bases`, and `ancestors`; modules and the project report `max_dit`, `avg_dit`, `class_count`,
+  and `deep_classes`. Thresholds: `2 / 4 / 6`.
 
 ### Halstead (`halstead`)
 
@@ -366,17 +438,49 @@ pypex analyze [OPTIONS] PATH
 
 | Option | Description |
 |--------|-------------|
-| `-o`, `--output FILE` | Output file path. Required for `html` and `json`; with `console`, writes plain text (no ANSI colors) to the file instead of stdout |
-| `-f`, `--format` | `console` (default), `html`, or `json` |
-| `-c`, `--config FILE` | YAML or JSON configuration file |
+| `-o`, `--output FILE` | Output file path. Required for `html`, `json`, `sarif`, and `junit`; with `console` (plain text, no ANSI colors) or `markdown`, writes to the file instead of stdout |
+| `-f`, `--format` | `console` (default), `html`, `json`, `sarif`, `markdown`, or `junit` |
+| `-c`, `--config FILE` | YAML, JSON, or `pyproject.toml` (`[tool.pypex]`) configuration file. When omitted, one is discovered automatically (see [Configuration](#configuration)) |
+| `--no-config` | Disable automatic config file discovery |
 | `--verbosity` | `quiet`, `normal` (default), `verbose`, or `debug` (applies to `console` only) |
-| `-m`, `--metrics METRIC` | Metrics to compute (repeatable). Defaults to all 16 |
+| `-m`, `--metrics METRIC` | Metrics to compute (repeatable). Defaults to all 18 |
 | `-x`, `--exclude-metrics METRIC` | Metrics to exclude (repeatable) |
 | `-i`, `--ignore PATTERN` | Glob pattern to ignore (repeatable). Replaces default ignore patterns |
 | `-s`, `--max-file-size BYTES` | Maximum file size in bytes (default: 1 MiB) |
 | `-t`, `--thresholds-profile` | `strict`, `normal` (default), or `permissive` |
+| `--fail-on LEVEL` | Exit with code 1 if any entity reaches `medium`, `high`, or `very_high` complexity in any metric (per the active profile) |
+| `--min-score POINTS` | Exit with code 1 if the project quality score (0–100) is lower |
+| `--strict-parse` / `--no-strict-parse` | Exit with code 1 if any file failed to parse or any analysis error occurred (default: off) |
+| `-j`, `--jobs N` | Number of worker processes used to analyze files in parallel (default: `jobs` from the config file, or `1` = sequential). Results are identical to a sequential run |
+| `--sarif-min-level LEVEL` | Lowest level reported as a SARIF result: `medium` (default), `high`, or `very_high`. Only applies to `--format sarif` |
+| `--junit-min-level LEVEL` | Lowest level that turns an entity into a failed JUnit test case: `medium`, `high` (default), or `very_high`. Only applies to `--format junit` |
+| `--cache-dir DIR` | Directory of the incremental analysis cache (default: `cache_dir` from the config file, or no cache). Results are identical to an uncached run |
+| `--no-cache` | Disable the analysis cache, even if `--cache-dir` or `cache_dir` is set |
 
 Explicit CLI flags override the config file, which in turn overrides defaults.
+
+**Quality gates.** The report is always written first; then every failed gate is listed on stderr (with up to
+five offending entities or errors, as `file:line`) and the command exits with code 1. `--fail-on` levels map to
+thresholds as `medium` (value ≥ `low`), `high` (≥ `medium`), and `very_high` (≥ `high`). `--min-score` uses the
+same score the reports show (the advanced score under `strict`). All three can also be set in the config file
+(`fail_on`, `min_score`, `strict_parse`).
+
+**Parallel analysis.** With `--jobs N` (or `jobs: N` in the config file) and more than one file, files are
+analyzed in `N` worker processes; project-level metrics are still computed in the main process, so reports are
+identical to a sequential run. It pays off on large projects; for a handful of files the process start-up cost
+dominates.
+
+**Incremental cache.** With `--cache-dir DIR` (or `cache_dir: DIR` in the config file), each file's results are
+stored as JSON keyed by a hash of its content and of the project files it imports, plus the PyPex version, the
+active metrics, and thresholds. On the next run only changed files (and the files that depend on them) are
+re-analyzed; if nothing changed, project metrics are reused as well. Reports are identical to an uncached run.
+On PyPex itself (84 files) a warm run analyzes about 25× faster than a cold one. Precedence is `--no-cache` >
+`--cache-dir` > `cache_dir` > no cache; a relative `cache_dir` is resolved against the config file's directory
+(`--cache-dir` against the working directory). Add the directory (e.g. `.pypex_cache/`) to `.gitignore`.
+
+Independently of the disk cache, the metrics engine memoizes per-entity calculations within each file's
+analysis (a method is computed once even though its class, its module, and the entity list all need it), which
+cuts the metrics step by roughly 24–35%.
 
 `--verbosity` levels:
 
@@ -395,11 +499,28 @@ pypex analyze --format html --output report.html \
 # Strict-profile JSON report excluding tests
 pypex analyze --thresholds-profile strict \
   --ignore "**/tests/**" --format json --output quality.json ./project
+
+# GitHub Actions: code scanning upload, job summary, and gates
+pypex analyze --format sarif --sarif-min-level high --output pypex.sarif ./src
+pypex analyze --format markdown --fail-on very_high --min-score 80 ./src >> "$GITHUB_STEP_SUMMARY"
+
+# Jenkins / GitLab CI: JUnit XML test report with failures from the medium level
+pypex analyze --format junit --junit-min-level medium --output pypex-junit.xml ./src
 ```
 
 ### `pypex thresholds`
 
-Displays a table with all 16 metrics, their active thresholds (`low`/`medium`/`high`), descriptions, and the active profile.
+Displays a table with all 18 metrics, their active thresholds (`low`/`medium`/`high`), descriptions, and the active profile.
+
+| Option | Description |
+|--------|-------------|
+| `-c`, `--config FILE` | Configuration file whose `thresholds` and `thresholds_profile` are shown. When omitted, one is discovered from the current directory |
+| `--no-config` | Disable automatic config file discovery |
+| `-t`, `--thresholds-profile` | Profile to display (overrides the config file) |
+
+```bash
+pypex thresholds --config pyproject.toml --thresholds-profile strict
+```
 
 ### Global Options
 
@@ -422,13 +543,32 @@ Placed before the subcommand (`pypex -v analyze ...`).
 pypex analyze --config pypex-config.example.yaml ./src
 ```
 
-Summary (the full file also includes thresholds for all 16 metrics):
+**Automatic discovery.** Without `--config`, `pypex analyze` searches upward from the analyzed path
+(`pypex thresholds` from the current directory) for the first of `.pypex.yaml`, `.pypex.yml`, `pypex.yaml`,
+`pypex.yml`, or a `pyproject.toml` containing a `[tool.pypex]` table. The search stops at the git repository
+root (inclusive). Copy the example as `.pypex.yaml` to the project root to apply it without flags, or pass
+`--no-config` to skip discovery.
+
+In `pyproject.toml`, use the same keys under `[tool.pypex]`:
+
+```toml
+[tool.pypex]
+thresholds_profile = "strict"
+fail_on = "high"
+min_score = 80
+
+[tool.pypex.thresholds]
+cyclomatic_complexity = { low = 8, medium = 15, high = 30 }
+```
+
+Summary (the full file also includes thresholds for all 18 metrics):
 
 ```yaml
-# Format: console, html, json (same as --format)
+# Format: console, html, json, sarif, markdown, junit (same as --format)
 output_format: "console"
 
-# Report path (same as --output; required for html and json)
+# Report path (same as --output; required for html, json, sarif, and junit;
+# console and markdown print to stdout without it)
 # output_path: "report.html"
 
 # Console verbosity: quiet, normal, verbose, debug (same as --verbosity)
@@ -437,10 +577,27 @@ verbosity: "normal"
 # Maximum file size in bytes (same as --max-file-size)
 max_file_size: 1048576
 
+# Worker processes for parallel analysis; 1 = sequential (same as --jobs)
+jobs: 1
+
+# Lowest SARIF result level: medium, high, very_high (same as --sarif-min-level)
+# sarif_min_level: "high"
+
+# Lowest level that fails a JUnit test case: medium, high, very_high (same as --junit-min-level)
+# junit_min_level: "medium"
+
+# Incremental analysis cache, relative to this file (same as --cache-dir; --no-cache disables it)
+# cache_dir: ".pypex_cache"
+
 # strict, normal, permissive (same as --thresholds-profile)
 thresholds_profile: "normal"
 
-# Without `metrics`, all 16 metrics are computed
+# Quality gates (same as --fail-on, --min-score, --strict-parse); disabled by default
+# fail_on: "high"
+# min_score: 80
+strict_parse: false
+
+# Without `metrics`, all 18 metrics are computed
 # metrics:
 #   - "cyclomatic_complexity"
 #   - "cognitive_complexity"
@@ -482,7 +639,7 @@ Passing `--metrics` / `--exclude-metrics` on the CLI overrides `metrics` / `excl
 ANSI-colored text output with icons and four verbosity levels (see [`pypex analyze`](#pypex-analyze)). Rich tables and panels are used only in `pypex thresholds`. With `--verbosity quiet`:
 
 ```text
-✅ pypex: 76/76 archivos, 19453 LOC, Calidad: 100.0/100
+✅ pypex: 82/82 archivos, 23411 LOC, Calidad: 100.0/100
 ```
 
 ### HTML (`html`)
@@ -495,14 +652,14 @@ Generates a single self-contained `.html` file (requires `--output` or `output_p
 
 - **Top bar** with project name, switcher between *Analysis* and *Methodology* views, active threshold profile, quality score, and theme toggle (light by default; dark mode preference is persisted in the browser).
 - **Sidebar** with section navigation and a searchable package/module tree (`/` focuses search). Below 960 px it collapses into a drawer toggled via the menu button and dismissed with `Esc`.
-- **Overview**: analyzed and failed files, SLOC, entities, entities with alerts, critical errors, project-level metrics, and a collapsible explanation of how the score is computed under the active profile (see [Threshold Profiles](#threshold-profiles)).
+- **Overview**: inline SVG charts (quality score gauge, entities by level, and top hot spots by severity relative to the `high` threshold; accessible and theme-aware), analyzed and failed files, SLOC, entities, entities with alerts, critical errors, project-level metrics, and a collapsible explanation of how the score is computed under the active profile (see [Threshold Profiles](#threshold-profiles)).
   The basic score is the percentage of functions, methods, and classes with no metric at high level (value ≥ profile's `medium` threshold, using class/module scaling for `lines_of_code`); an entity with multiple high metrics counts once. Each critical error deducts 10 points (capped at 50).
   The advanced (critical) score uses the same base, weighting each entity by its worst level: 1 if any metric reaches `high`, 0.5 if it only reaches `medium`. With the same thresholds it is never lower than the basic score and equals it when all issues are `high`.
-  Functions and methods are evaluated on all metrics; classes are evaluated only on class-level metrics (`lcom4`, `advanced_coupling`, and `lines_of_code`) so a complex method does not double-penalize its enclosing class.
+  Functions and methods are evaluated on all metrics; classes are evaluated only on class-level metrics (`lcom4`, `advanced_coupling`, `inheritance_depth`, and `lines_of_code`) so a complex method does not double-penalize its enclosing class.
 - **Hot Spots**: entities with the highest metric values, linking directly to their file, alongside per-metric alert counts.
-- **Files**: table filterable by status (all, with issues, clean, failed) and path, and sortable by name, SLOC, entities, max complexity, and alerts. Each file expands to show its classes, methods, and functions, with high/very-high cells highlighted inline.
+- **Files**: table filterable by status (all, with issues, clean, failed) and path, and sortable by name, SLOC, entities, max complexity, and alerts. Each file expands to show its classes, methods, and functions, with high/very-high cells highlighted inline. *Expand all / Collapse all* buttons apply to the package tree and the file details, and *Export CSV* downloads the visible (filtered and sorted) rows.
 - **Recommendations** grouped by priority.
-- **Methodology**: all 16 metrics organized by category with calculation rules, active profile thresholds, and verified examples.
+- **Methodology**: all 18 metrics organized by category with calculation rules, active profile thresholds, and verified examples.
 
 The [self-analysis report for PyPex](https://apenalba.github.io/pypex) is generated in this format by `.github/workflows/pages.yml`.
 
@@ -576,6 +733,71 @@ Structured data ready for downstream processing (requires `--output` or `output_
 
 From Python, `JSONReporter` also supports `summary`, `detailed`, and `full` detail levels as well as metrics-only export ([examples](examples/README.md)).
 
+### SARIF (`sarif`)
+
+```bash
+pypex analyze --format sarif --output pypex.sarif ./project
+```
+
+[SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) log for GitHub code scanning
+and other SARIF viewers (requires `--output` or `output_path`). Each registered metric is a rule
+(`pypex/<metric>`, plus `pypex/parse-error`), and each entity metric reaching the `medium` level or above under
+the active profile is a result: `very_high` → `error`, `high` → `warning`, `medium` → `note`. File URIs are
+relative to the working directory (`%SRCROOT%`), so run PyPex from the repository root in CI.
+`--sarif-min-level high` (or `sarif_min_level: high`) reports only `high` and `very_high` findings, and
+`very_high` only errors, which keeps code scanning focused on the worst hot spots:
+
+```yaml
+- run: uv run pypex analyze --format sarif --sarif-min-level high --output pypex.sarif ./src
+- uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: pypex.sarif
+```
+
+### JUnit XML (`junit`)
+
+```bash
+pypex analyze --format junit --output pypex-junit.xml ./project
+```
+
+JUnit XML test report for Jenkins, GitLab CI, Azure DevOps, and any other CI server that understands JUnit
+(requires `--output` or `output_path`). The project is `<testsuites name="PyPex">`, each analyzed file is a
+`<testsuite>`, and each entity (function, class, method) is a `<testcase>`. An entity with at least one metric at
+the `high` level or above under the active profile gets a `<failure type="complexity">` listing those metrics; a
+file that could not be parsed gets an `<error type="parse_error">`. `--junit-min-level medium` (or
+`junit_min_level: medium`) also fails entities at the `medium` level, and `very_high` only the worst ones. Levels
+use the same thresholds as SARIF. Paths are relative to the working directory, so run PyPex from the repository
+root in CI:
+
+```yaml
+# GitLab CI
+pypex:
+  script:
+    - uv run pypex analyze --format junit --junit-min-level medium --output pypex-junit.xml ./src
+  artifacts:
+    when: always
+    reports:
+      junit: pypex-junit.xml
+```
+
+```groovy
+// Jenkins (JUnit plugin)
+sh 'uv run pypex analyze --format junit --output pypex-junit.xml ./src'
+junit 'pypex-junit.xml'
+```
+
+### Markdown (`markdown`)
+
+```bash
+pypex analyze --format markdown ./project >> "$GITHUB_STEP_SUMMARY"
+pypex analyze --format markdown --output summary.md ./project
+```
+
+GitHub-flavored Markdown summary for pull request comments and GitHub Actions job summaries: quality score
+badge, totals, a hot spots table, and collapsible sections with problem files and recommendations. Without
+`--output` the Markdown is written to stdout (logs and status messages go to stderr), so it can be appended
+directly to `$GITHUB_STEP_SUMMARY`.
+
 ---
 
 ## Threshold Profiles
@@ -586,6 +808,7 @@ Default thresholds (`pypex thresholds`):
 
 | Metric | low | medium | high |
 |---|---:|---:|---:|
+| abc_metric | 15 | 30 | 60 |
 | advanced_coupling | 5 | 10 | 20 |
 | cognitive_complexity | 15 | 25 | 50 |
 | comprehension_complexity | 2 | 5 | 8 |
@@ -596,6 +819,7 @@ Default thresholds (`pypex thresholds`):
 | fan_in_out | 5 | 10 | 20 |
 | generator_complexity | 3 | 6 | 10 |
 | halstead | 500 | 2000 | 8000 |
+| inheritance_depth | 2 | 4 | 6 |
 | lcom4 | 2 | 3 | 4 |
 | lines_of_code | 30 | 75 | 150 |
 | logical_complexity | 2 | 5 | 10 |
@@ -662,17 +886,21 @@ pypex/
 │   ├── complexity/          # Structural, Python-specific, and Halstead metrics
 │   ├── coupling/            # fan_in_out, advanced_coupling
 │   ├── cohesion/            # lcom4
-│   ├── design/              # design_complexity
+│   ├── design/              # design_complexity, inheritance_depth
 │   └── size/                # lines_of_code, parameter_count
 │
 ├── reporters/
 │   ├── console_reporter.py  # Console output
 │   ├── json_reporter.py     # JSON export
+│   ├── sarif_reporter.py    # SARIF 2.1.0 (code scanning)
+│   ├── junit_reporter.py    # JUnit XML (Jenkins, GitLab CI)
+│   ├── markdown_reporter.py # GitHub-flavored Markdown summary
 │   └── html/                # HTML report
 │       ├── html_reporter.py           # Entry point: model → page
 │       ├── view_model.py              # Pre-classified view data
 │       ├── page_layout.py             # Top bar, sidebar, and views
 │       ├── html_renderer.py, html_formatter.py, icons.py
+│       ├── charts.py                  # Inline SVG charts
 │       ├── package_organizer.py       # Hierarchical package tree
 │       ├── metrics_documentation.py   # Methodology view
 │       ├── static_assets.py
@@ -724,7 +952,7 @@ uv run mypy pypex            # type checking
 uv run pre-commit run --all-files
 ```
 
-CI (`.github/workflows/ci.yml`) runs lint, formatting, mypy, build + wheel smoke tests, and the test suite on Python 3.12, 3.13, and 3.14.
+CI (`.github/workflows/ci.yml`) runs lint, formatting, mypy, build + wheel and sdist smoke tests, and the test suite on Python 3.12, 3.13, and 3.14 (with a 95% minimum coverage gate).
 
 ---
 
@@ -738,7 +966,7 @@ CI (`.github/workflows/ci.yml`) runs lint, formatting, mypy, build + wheel smoke
 
 ### Adding a Metric
 
-Subclass `BaseMetric`, compute its value per entity, define default thresholds, and register it in `MetricsRegistry`:
+Subclass `BaseMetric`, declare its identity and default thresholds as class attributes (`NAME`, `DESCRIPTION`, `DEFAULT_THRESHOLDS`), compute its value per entity, and register it in `MetricsRegistry`. There is no need to override `__init__` or `get_default_thresholds()`; if `DEFAULT_THRESHOLDS` is omitted, generic thresholds are used.
 
 ```python
 from pypex.metrics.base import BaseMetric
@@ -747,14 +975,12 @@ from pypex.parser.code_entities import Function
 
 
 class MyMetric(BaseMetric):
-    def __init__(self) -> None:
-        super().__init__("my_metric", "Description of my metric")
+    NAME = "my_metric"
+    DESCRIPTION = "Description of my metric"
+    DEFAULT_THRESHOLDS = {"low": 3.0, "medium": 5.0, "high": 7.0}
 
     def calculate_function(self, function: Function) -> float:
         return float(len(function.parameters))
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        return {"low": 3.0, "medium": 5.0, "high": 7.0}
 
 
 get_registry().register_metric(MyMetric())

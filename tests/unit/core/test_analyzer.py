@@ -9,9 +9,11 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import astroid
 import pytest
 
-from pypex.core.analyzer import Analyzer
+from pypex.core import _file_analysis
+from pypex.core.analyzer import Analyzer, _forget_project_modules
 from pypex.core.file_processor import FileProcessor
 from pypex.core.interfaces import (
     FileAnalysisResult,
@@ -165,6 +167,59 @@ class TestAnalyzerInitialization:
             call for call in mock_logger.debug.call_args_list if "inicializado" in str(call).lower()
         ]
         assert len(log_calls) > 0
+
+
+class TestAnalyzerOptions:
+    """Opciones por nombre del constructor: ``max_workers`` y ``cache_dir``."""
+
+    def test_defaults(self, mock_file_processor, mock_parser):
+        analyzer = Analyzer(parser=mock_parser, file_processor=mock_file_processor)
+        assert analyzer.max_workers == 1
+        assert analyzer.cache is None
+
+    @pytest.mark.parametrize("as_text", [False, True])
+    def test_cache_dir_enables_cache(self, mock_file_processor, mock_parser, tmp_path, as_text):
+        cache_dir = tmp_path / "cache"
+        analyzer = Analyzer(
+            parser=mock_parser,
+            file_processor=mock_file_processor,
+            cache_dir=str(cache_dir) if as_text else cache_dir,
+        )
+        assert analyzer.cache is not None
+        assert analyzer.cache.cache_dir == cache_dir
+        assert (analyzer.cache.hits, analyzer.cache.misses) == (0, 0)
+        assert not cache_dir.exists()  # no se crea hasta guardar algo
+
+    def test_explicit_none_disables_cache(self, mock_file_processor, mock_parser):
+        analyzer = Analyzer(mock_parser, mock_file_processor, None, max_workers=2, cache_dir=None)
+        assert analyzer.cache is None
+        assert analyzer.max_workers == 2
+
+    def test_unknown_option_is_rejected(self, mock_file_processor, mock_parser):
+        with pytest.raises(TypeError, match="cache_path"):
+            Analyzer(mock_parser, mock_file_processor, cache_path="x")  # type: ignore[call-arg]
+
+    def test_cache_keeps_results_identical(self, tmp_path):
+        """Con caché, el segundo análisis sale de la caché y es igual al primero."""
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "a.py").write_text("def f(x):\n    return x + 1 if x else 0\n")
+        (project / "b.py").write_text("from a import f\n\n\ndef g():\n    return f(1)\n")
+
+        def run():
+            analyzer = Analyzer(ASTParser(), FileProcessor(), cache_dir=tmp_path / "cache")
+            result = analyzer.analyze_project(project, {"no_progress_bar": True})
+            return result, analyzer.cache
+
+        cold, cold_cache = run()
+        warm, warm_cache = run()
+
+        assert (cold_cache.misses, warm_cache.hits) == (2, 2)
+        assert warm.project_metrics == cold.project_metrics
+        for name, file_result in cold.files.items():
+            cached = warm.files[name]
+            assert cached.entities == file_result.entities
+            assert cached.module_metrics == file_result.module_metrics
 
 
 class TestAnalyzerConfiguration:
@@ -789,8 +844,8 @@ class TestAnalyzerEdgeCases:
         self, mock_time_module, mock_file_processor, mock_parser, temp_python_file
     ):
         """Prueba la precisión del timing de análisis."""
-        # Mock time.time() method specifically
-        mock_time_module.time.side_effect = [1000.0, 1000.5]  # 500ms difference
+        # El tiempo transcurrido se mide con time.perf_counter() (monótono)
+        mock_time_module.perf_counter.side_effect = [1000.0, 1000.5]  # 500ms difference
 
         analyzer = Analyzer(mock_parser, mock_file_processor)
         result = analyzer.analyze_file(temp_python_file)
@@ -1286,9 +1341,9 @@ class _SpyParser(ASTParser):
         self.read_calls.append(str(file_path))
         return super().read_source(file_path)
 
-    def parse_with_astroid(self, file_path, source=None):
+    def parse_with_astroid(self, file_path, source=None, project_root=None):
         self.astroid_calls.append(str(file_path))
-        return super().parse_with_astroid(file_path, source=source)
+        return super().parse_with_astroid(file_path, source=source, project_root=project_root)
 
 
 class TestAnalyzeProjectSingleParse:
@@ -1497,3 +1552,127 @@ class TestSourceLineHelpers:
 
         assert result.line_count == 2
         assert not result.was_successful
+
+
+class TestAnalyzeFileValidationBeforeRead:
+    """Los archivos que no superan la validación no se leen."""
+
+    def test_non_python_file_is_not_read(self, tmp_path):
+        binary = tmp_path / "huge.bin"
+        binary.write_bytes(b"\x00\xff" * 50_000)
+        parser = _SpyParser()
+
+        with patch("pypex.core._file_analysis.new_file_result") as new_file_result:
+            result = Analyzer(parser, FileProcessor()).analyze_file(binary)
+
+        new_file_result.assert_not_called()
+        assert parser.read_calls == []
+        assert result.file_size == 100_000
+        assert result.line_count == 0
+        assert result.errors[0].severity == ErrorSeverity.CRITICAL
+        assert "no es un archivo Python" in result.errors[0].message
+
+    def test_missing_file_result(self, tmp_path):
+        result = Analyzer(_SpyParser(), FileProcessor()).analyze_file(tmp_path / "nope.py")
+
+        assert result.file_size == 0
+        assert result.line_count == 0
+        assert not result.was_successful
+
+    def test_directory_named_like_python_file(self, tmp_path):
+        folder = tmp_path / "pkg.py"
+        folder.mkdir()
+
+        result = Analyzer(_SpyParser(), FileProcessor()).analyze_file(folder)
+
+        assert result.file_size == 0
+        assert result.errors[0].severity == ErrorSeverity.CRITICAL
+
+
+class _RootRecordingParser(ASTParser):
+    """ASTParser que registra la raíz de proyecto recibida en cada parseo."""
+
+    def __init__(self):
+        super().__init__()
+        self.roots: list = []
+
+    def parse_with_astroid(self, file_path, source=None, project_root=None):
+        self.roots.append(project_root)
+        return super().parse_with_astroid(file_path, source=source, project_root=project_root)
+
+
+class TestProjectRootPropagation:
+    def test_analyze_project_passes_project_root(self, tmp_path):
+        (tmp_path / "ns").mkdir()
+        (tmp_path / "ns" / "tools.py").write_text("def use():\n    return 1\n")
+        (tmp_path / "app.py").write_text("from ns import tools\n")
+        parser = _RootRecordingParser()
+
+        result = Analyzer(parser, FileProcessor()).analyze_project(
+            tmp_path, {"no_progress_bar": True}
+        )
+
+        assert result.successful_files == 2
+        assert parser.roots == [tmp_path.resolve()] * 2
+
+    def test_analyze_file_alone_has_no_project_root(self, temp_python_file):
+        parser = _RootRecordingParser()
+        Analyzer(parser, FileProcessor()).analyze_file(temp_python_file)
+        assert parser.roots == [None]
+
+    def test_rebuilt_module_entity_uses_project_root(self, tmp_path):
+        (tmp_path / "ns").mkdir()
+        target = tmp_path / "ns" / "tools.py"
+        target.write_text("def use():\n    return 1\n")
+        analyzer = Analyzer(ASTParser(), FileProcessor())
+        analyzer._project_root = tmp_path
+        file_result, _ = _file_analysis.new_file_result(analyzer.parser, target)
+        entities: list = []
+
+        analyzer._collect_module_entity(target, file_result, entities)
+
+        assert entities[0].astroid_node.name == "ns.tools"
+
+
+class TestAstroidCacheBetweenAnalyses:
+    """Un análisis no depende de los módulos que Astroid cargó en análisis anteriores."""
+
+    @staticmethod
+    def _project(root: Path) -> Path:
+        (root / "pkg").mkdir(parents=True)
+        (root / "pkg" / "__init__.py").write_text("")
+        (root / "pkg" / "base.py").write_text("class Base:\n    def run(self):\n        return 1\n")
+        (root / "pkg" / "child.py").write_text(
+            "from pkg.base import Base\n\n\nclass Child(Base):\n"
+            "    def run(self):\n        return super().run() + Base().run()\n"
+        )
+        return root
+
+    @staticmethod
+    def _metrics(result: ProjectAnalysisResult) -> dict:
+        return {
+            Path(path).relative_to(result.root_path).as_posix(): [
+                (entity.name, entity.metrics.metrics) for entity in file_result.entities
+            ]
+            for path, file_result in result.files.items()
+        }
+
+    def test_same_project_at_another_path_gives_same_metrics(self, tmp_path):
+        first = self._project(tmp_path / "first")
+        second = self._project(tmp_path / "second")
+        config = {"no_progress_bar": True}
+
+        Analyzer(ASTParser(), FileProcessor()).analyze_project(first, config)
+        after_first = Analyzer(ASTParser(), FileProcessor()).analyze_project(second, config)
+        astroid.MANAGER.clear_cache()
+        from_clean_cache = Analyzer(ASTParser(), FileProcessor()).analyze_project(second, config)
+
+        assert self._metrics(after_first) == self._metrics(from_clean_cache)
+        cached_base = astroid.MANAGER.astroid_cache.get("pkg.base")
+        assert cached_base is None or str(second.resolve()) in str(cached_base.file)
+
+    def test_library_modules_are_kept(self):
+        astroid.MANAGER.ast_from_module_name("json")
+        _forget_project_modules()
+        assert "json" in astroid.MANAGER.astroid_cache
+        assert "builtins" in astroid.MANAGER.astroid_cache

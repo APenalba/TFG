@@ -1,7 +1,7 @@
 [project]
 name = "pypex"
 version = "1.2.0"
-description = "Analizador de Complejidad de Código para Python"
+description = "Code complexity analyzer for Python"
 authors = [{ name = "Alejandro Penalba", email = "apenalbatarrida@gmail.com" }]
 readme = "README.md"
 license = "MIT"
@@ -68,7 +68,12 @@ warn_unused_configs = true
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 check_untyped_defs = true
-no_implicit_optional = false
+no_implicit_optional = true
+
+# Solo las dependencias sin tipos (ni stubs ni py.typed) se importan sin comprobar; un
+# import que falte en cualquier otro paquete sigue siendo un error.
+[[tool.mypy.overrides]]
+module = ["astroid", "tqdm"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

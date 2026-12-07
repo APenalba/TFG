@@ -1,7 +1,7 @@
 """Módulo para calcular métricas de líneas de código."""
 
 from pypex.metrics.base import BaseMetric, aggregate_with_keys
-from pypex.metrics.thresholds import get_threshold_config, level_for_value
+from pypex.metrics.thresholds import ComplexityLevel, get_threshold_config, level_for_value
 from pypex.parser.code_entities import (
     Class,
     CodeEntity,
@@ -16,13 +16,27 @@ logger = get_logger(__name__)
 # Nombres (en inglés y español) de los tipos de entidad con escala de clase o de módulo
 _CLASS_ENTITY_TYPES = frozenset({"class", "clase"})
 _MODULE_ENTITY_TYPES = frozenset({"module", "módulo", "project", "proyecto"})
+_PROJECT_ENTITY_TYPES = frozenset({"project", "proyecto"})
+
+# Escala de los valores que no son un tamaño comparable con umbrales de SLOC
+_UNSCALED = "unscaled"
+
+# Componentes que son proporciones (0.0-1.0) o densidades, no tamaños: no se comparan con
+# ningún umbral de líneas.
+_RATIO_COMPONENTS = frozenset({"documentation_ratio", "comment_ratio", "import_density"})
 
 # Escala de umbrales con la que se interpreta un valor: la primera regla cuyo tipo de
 # entidad o componente coincide decide. Los componentes por función (medias y máximos de
-# métodos) usan la escala de función aunque se informen en una clase o un módulo.
+# métodos) usan la escala de función aunque se informen en una clase o un módulo, y los
+# componentes por módulo de un proyecto, la de módulo.
 _SCALE_RULES: tuple[tuple[str, frozenset[str], frozenset[str]], ...] = (
+    (_UNSCALED, frozenset(), _RATIO_COMPONENTS),
     ("function", frozenset(), frozenset({"avg_method_sloc", "max_method_sloc", "avg_entity_sloc"})),
     ("class", _CLASS_ENTITY_TYPES, frozenset({"class_sloc", "methods_sloc"})),
+    ("module", frozenset(), frozenset({"avg_module_sloc", "max_module_sloc"})),
+    # Los totales de un proyecto suman todos sus módulos: no hay umbral de tamaño para
+    # un proyecto entero, así que no se comparan con los de un módulo.
+    (_UNSCALED, _PROJECT_ENTITY_TYPES, frozenset()),
     (
         "module",
         _MODULE_ENTITY_TYPES,
@@ -32,7 +46,11 @@ _SCALE_RULES: tuple[tuple[str, frozenset[str], frozenset[str]], ...] = (
 
 
 def _interpretation_scale(component: str | None, entity_type: str | None) -> str | None:
-    """Tipo de entidad cuya escala de umbrales interpreta el valor (None: la genérica)."""
+    """Tipo de entidad cuya escala de umbrales interpreta el valor.
+
+    Devuelve None para la escala genérica y ``_UNSCALED`` para los valores que no son un
+    tamaño comparable (proporciones y totales de proyecto).
+    """
     return next(
         (
             scale
@@ -83,7 +101,8 @@ class LinesOfCodeMetric(BaseMetric):
     ### Para Clases:
     - **SLOC total**: source_lines_of_code de la clase (ya incluye sus métodos)
     - **Métodos**: suma del SLOC de sus métodos
-    - **SLOC propio**: SLOC total menos el de los métodos (definición y atributos)
+    - **SLOC propio**: SLOC total menos el de los métodos y las clases internas
+      (definición y atributos)
     - **Densidad de métodos**: SLOC promedio por método
 
     ### Para Módulos:
@@ -245,10 +264,12 @@ class LinesOfCodeMetric(BaseMetric):
         class_blank = cls.blank_lines_count
 
         # Agregación de métricas de métodos. El SLOC de la clase ya incluye el de
-        # sus métodos, así que el SLOC propio se obtiene por diferencia.
+        # sus métodos y sus clases internas, así que el SLOC propio se obtiene por
+        # diferencia.
         method_slocs = [method.source_lines_of_code for method in cls.methods]
         total_methods_sloc = sum(method_slocs)
-        class_sloc = max(0, total_sloc - total_methods_sloc)
+        inner_classes_sloc = sum(inner.source_lines_of_code for inner in cls.inner_classes)
+        class_sloc = max(0, total_sloc - total_methods_sloc - inner_classes_sloc)
 
         # Cálculos agregados
         avg_method_sloc = total_methods_sloc / len(cls.methods) if cls.methods else 0.0
@@ -264,7 +285,7 @@ class LinesOfCodeMetric(BaseMetric):
             "class_sloc": float(class_sloc),
             "methods_sloc": float(total_methods_sloc),
             "avg_method_sloc": avg_method_sloc,
-            "max_method_sloc": max_method_sloc,
+            "max_method_sloc": float(max_method_sloc),
             "documentation_lines": float(class_dloc),
             "comment_lines": float(class_cloc),
             "blank_lines": float(class_blank),
@@ -333,6 +354,30 @@ class LinesOfCodeMetric(BaseMetric):
 
         return result
 
+    @staticmethod
+    def _aggregate_project_modules(
+        modules: list[Module],
+    ) -> tuple[int, int, int, int, int, int, list[int], list[int]]:
+        """Suma contadores de líneas y recolecta SLOC por módulo y por entidad."""
+        total_loc = sum(m.length for m in modules)
+        total_sloc = sum(m.source_lines_of_code for m in modules)
+        total_dloc = sum(m.docstring_sloc for m in modules)
+        total_cloc = sum(m.comment_sloc for m in modules)
+        total_blank = sum(m.blank_lines_count for m in modules)
+        total_imports = sum(len(m.imports) for m in modules)
+        module_slocs = [m.source_lines_of_code for m in modules]
+        entity_slocs = [e.source_lines_of_code for m in modules for e in (*m.functions, *m.classes)]
+        return (
+            total_loc,
+            total_sloc,
+            total_dloc,
+            total_cloc,
+            total_blank,
+            total_imports,
+            module_slocs,
+            entity_slocs,
+        )
+
     def calculate_project(self, project: Project) -> dict[str, float]:
         """Calcula estadísticas de líneas de código a nivel de proyecto.
 
@@ -347,56 +392,22 @@ class LinesOfCodeMetric(BaseMetric):
         """
         logger.debug(f"Calculando LOC para proyecto: {project.name}")
 
-        # Agregación de todos los módulos
-        total_loc = 0
-        total_sloc = 0
-        total_dloc = 0
-        total_cloc = 0
-        total_blank = 0
-        total_imports = 0
+        (
+            total_loc,
+            total_sloc,
+            total_dloc,
+            total_cloc,
+            total_blank,
+            total_imports,
+            module_slocs,
+            entity_slocs,
+        ) = self._aggregate_project_modules(project.modules)
 
-        module_slocs = []
-        all_function_slocs = []
-        all_class_slocs = []
-
-        for module in project.modules:
-            # Métricas del módulo
-            module_loc = module.length
-            module_sloc_val = module.source_lines_of_code
-
-            total_loc += module_loc
-            total_sloc += module_sloc_val
-            total_dloc += module.docstring_sloc
-            total_cloc += module.comment_sloc
-            total_blank += module.blank_lines_count
-            total_imports += len(module.imports)
-
-            module_slocs.append(module_sloc_val)
-
-            # Funciones del módulo
-            for func in module.functions:
-                all_function_slocs.append(func.source_lines_of_code)
-
-            # Clases del módulo
-            for cls in module.classes:
-                # El SLOC de la clase ya incluye el de sus métodos
-                all_class_slocs.append(cls.source_lines_of_code)
-
-        # Estadísticas agregadas
-        total_entities = len(all_function_slocs) + len(all_class_slocs)
-        avg_entity_sloc = (
-            (sum(all_function_slocs) + sum(all_class_slocs)) / total_entities
-            if total_entities > 0
-            else 0.0
-        )
+        total_entities = len(entity_slocs)
+        avg_entity_sloc = sum(entity_slocs) / total_entities if total_entities > 0 else 0.0
         avg_module_sloc = total_sloc / len(project.modules) if project.modules else 0.0
 
-        # Ratios de calidad del proyecto
-        doc_ratio = total_dloc / total_sloc if total_sloc > 0 else 0.0
-        comment_ratio = total_cloc / total_sloc if total_sloc > 0 else 0.0
-        import_density = total_imports / total_loc if total_loc > 0 else 0.0
-
-        result = {
+        return {
             "total_loc": float(total_loc),
             "total_sloc": float(total_sloc),
             "total_documentation_lines": float(total_dloc),
@@ -408,12 +419,10 @@ class LinesOfCodeMetric(BaseMetric):
             "avg_module_sloc": avg_module_sloc,
             "avg_entity_sloc": avg_entity_sloc,
             "max_module_sloc": float(max(module_slocs)) if module_slocs else 0.0,
-            "documentation_ratio": doc_ratio,
-            "comment_ratio": comment_ratio,
-            "import_density": import_density,
+            "documentation_ratio": total_dloc / total_sloc if total_sloc > 0 else 0.0,
+            "comment_ratio": total_cloc / total_sloc if total_sloc > 0 else 0.0,
+            "import_density": total_imports / total_loc if total_loc > 0 else 0.0,
         }
-
-        return result
 
     def calculate(self, entity: CodeEntity) -> float | dict[str, float]:
         """Calcula la métrica para una entidad específica delegando al método apropiado.
@@ -467,4 +476,7 @@ class LinesOfCodeMetric(BaseMetric):
         scale = _interpretation_scale(component, entity_type)
         if scale is None:
             return super().interpret(value, component, entity_type)
+        if scale == _UNSCALED:
+            # Una proporción o el total de un proyecto no son un tamaño excesivo
+            return ComplexityLevel.LOW.value
         return level_for_value(value, self.get_thresholds_for_entity(scale)).value

@@ -71,6 +71,71 @@ class TestParseFileAstFallback:
         assert project.has_errors(ErrorSeverity.WARNING)
         assert not project.has_errors(ErrorSeverity.ERROR)
 
+    def test_fallback_counts_lines_like_the_astroid_visitor(self, tmp_path):
+        source = '"""Doc.\n\nMás.\n"""\n# comentario\n\nx = 1\ny = 2  # fin\n'
+        project = self._project(tmp_path, source)
+
+        module = project.parse_file(tmp_path / "mod.py")
+
+        assert module is not None
+        assert module.line_end == 8
+        assert module.docstring_sloc == 4
+        assert module.comment_sloc == 1
+        assert module.blank_lines_count == 1
+        assert module.source_lines_of_code == 2
+
+    def test_fallback_line_counts_reach_project_totals(self, tmp_path):
+        project = self._project(tmp_path, "x = 1\n\n# c\n")
+        project.parse_all_files()
+
+        entity = project.to_entity()
+
+        assert (entity.total_sloc_code, entity.total_sloc_comments) == (1, 1)
+        assert (entity.total_blank_lines, entity.total_sloc_docstrings) == (1, 0)
+        assert entity.line_end == 3
+
+    def test_fallback_collects_ast_node_visitor_metrics(self, tmp_path):
+        source = "import os\nclass A:\n    def __init__(self):\n        os.getcwd()\n"
+        project = self._project(tmp_path, source)
+
+        project.parse_file(tmp_path / "mod.py")
+
+        metrics = project.basic_ast_data["mod.py"]
+        assert metrics["import_count"] == 1
+        assert (metrics["class_count"], metrics["function_count"]) == (1, 1)
+        assert metrics["call_graph"] == {"A.__init__": {"getcwd"}}
+
+    def test_fallback_without_tree_leaves_module_untouched(self, tmp_path):
+        project = self._project(tmp_path, "x = 1\n")
+        project.ast_parser.parse_file.side_effect = lambda path, source: None
+
+        module = project.parse_file(tmp_path / "mod.py")
+
+        assert module is not None
+        assert module.ast_node is None and module.source_lines_of_code == 0
+        assert project.basic_ast_data == {}
+
+
+class TestModuleLineCount:
+    def test_line_end_splits_only_on_newlines(self, tmp_path):
+        # ``str.splitlines()`` también corta en ``\f``: el conteo se desalinearía con astroid
+        (tmp_path / "mod.py").write_text("x = 1\x0c\ny = 2\n")
+        project = Project(tmp_path, FileProcessor(), ASTParser())
+
+        module = project.parse_file(tmp_path / "mod.py")
+
+        assert module is not None
+        assert module.line_end == 2
+
+    def test_empty_file_has_no_lines(self, tmp_path):
+        (tmp_path / "mod.py").write_text("")
+        project = Project(tmp_path, FileProcessor(), ASTParser())
+
+        module = project.parse_file(tmp_path / "mod.py")
+
+        assert module is not None
+        assert module.line_end == 0
+
 
 class TestToEntityExternalDependencies:
     def test_skips_relative_empty_stdlib_and_project_imports(self, project):

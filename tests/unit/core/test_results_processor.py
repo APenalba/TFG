@@ -1,5 +1,6 @@
 """Tests unitarios para el procesador de resultados."""
 
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
@@ -80,6 +81,13 @@ def mock_entity():
     return entity
 
 
+def _walk(entities):
+    """Entidades mock y sus descendientes (``children``) en preorden."""
+    for entity in entities:
+        yield entity
+        yield from _walk(entity.children)
+
+
 @pytest.fixture
 def mock_file_result():
     """Crea un resultado de archivo mock."""
@@ -88,6 +96,8 @@ def mock_file_result():
     file_result.line_count = 100
     file_result.errors = []
     file_result.entities = []
+    # Recorre ``entities`` en preorden, como ``FileAnalysisResult.iter_entities``
+    file_result.iter_entities.side_effect = lambda: _walk(file_result.entities)
     return file_result
 
 
@@ -188,6 +198,7 @@ class TestResultsProcessor:
         child_entity.source_info = {}
         child_entity.name = "method_1"
         child_entity.entity_type = "method"
+        child_entity.children = []
         child_metrics = Mock(spec=MetricsResult)
         child_metrics.get_metric_value.return_value = 5
         child_entity.metrics = child_metrics
@@ -656,6 +667,45 @@ class TestResultsProcessor:
 
         # Total issues = 11 > 10, debe incluir recomendación general
         assert any("11" in rec and "proceso de revisión" in rec.lower() for rec in recommendations)
+
+    def test_general_recommendation_counts_distinct_entities_not_metric_hits(self):
+        """4 entidades que fallan 3 métricas cada una son 4 entidades, no 12."""
+        entities = [Mock() for _ in range(4)]
+        problematic = {
+            "cyclomatic_complexity": list(entities),
+            "cognitive_complexity": list(entities),
+            "nesting_depth": list(entities),
+        }
+
+        recommendations = generate_recommendations(problematic)
+
+        assert len(recommendations) == 3  # Solo las de cada métrica: 4 <= 10
+        assert not any("Recomendación General" in rec for rec in recommendations)
+
+    def test_general_recommendation_reports_distinct_entity_count(self):
+        """Con listas, el total de la recomendación general son entidades distintas."""
+        shared = [Mock() for _ in range(6)]
+        problematic = {
+            "cyclomatic_complexity": shared + [Mock() for _ in range(5)],
+            "cognitive_complexity": list(shared),
+        }
+
+        general = generate_recommendations(problematic)[-1]
+
+        assert general.startswith(
+            "📋 Recomendación General: Con 11 entidades problemáticas distintas, "
+        )
+
+    def test_general_recommendation_with_counts_talks_about_incidences(self):
+        """Con solo conteos no se pueden deduplicar entidades: se habla de incidencias."""
+        recommendations = generate_recommendations(
+            {"cyclomatic_complexity": 4, "cognitive_complexity": 4, "nesting_depth": 4}
+        )
+
+        assert recommendations[-1].startswith(
+            "📋 Recomendación General: Con 12 incidencias en 3 métricas, "
+        )
+        assert not any("entidades problemáticas" in rec for rec in recommendations)
 
     @patch("pypex.core.results_processor.get_config")
     def test_create_performance_report(
@@ -2000,3 +2050,96 @@ class TestDetailedQualityScore:
         )
 
         assert report["overall_score"] == pytest.approx(50.0)
+
+
+def _new_entity(name, entity_type, metrics, children=None):
+    return EntityAnalysisResult(
+        name=name,
+        entity_type=entity_type,
+        metrics=MetricsResult(entity_name=name, entity_type=entity_type, metrics=metrics),
+        children=children or [],
+    )
+
+
+def _new_file(path, entities, errors=None):
+    return FileAnalysisResult(
+        file_path=Path(path),
+        module_name=Path(path).stem,
+        file_size=10,
+        line_count=10,
+        entities=entities,
+        errors=errors or [],
+    )
+
+
+def _new_project(*files):
+    return ProjectAnalysisResult(
+        project_name="p",
+        root_path=Path("/p"),
+        analysis_timestamp="now",
+        files={str(f.file_path): f for f in files},
+    )
+
+
+class TestExplicitEmptyEntityTypes:
+    """``entity_types=[]`` se respeta: no se agrega ningún tipo de entidad."""
+
+    @pytest.fixture
+    def project(self):
+        return _new_project(
+            _new_file("/p/a.py", [_new_entity("f", "function", {"cyclomatic_complexity": 7})])
+        )
+
+    def test_aggregate_metrics_with_empty_entity_types(self, project):
+        result = ResultsProcessor().aggregate_metrics(
+            project, "cyclomatic_complexity", "sum", entity_types=[]
+        )
+        assert result["project_total"] == 0
+        assert result["files_count"] == 0
+
+    def test_aggregate_metrics_none_uses_defaults(self, project):
+        result = ResultsProcessor().aggregate_metrics(project, "cyclomatic_complexity", "sum")
+        assert result["project_total"] == 7
+
+    def test_top_entities_with_empty_entity_types(self, project):
+        top = ResultsProcessor.get_top_entities_by_metric(
+            project, "cyclomatic_complexity", entity_types=[]
+        )
+        assert top == []
+
+    def test_top_entities_none_uses_defaults(self, project):
+        top = ResultsProcessor.get_top_entities_by_metric(project, "cyclomatic_complexity")
+        assert [row["entity_name"] for row in top] == ["f"]
+
+
+class TestProjectReportComplexitySummary:
+    def test_failed_files_are_skipped(self):
+        failed_error = AnalysisError(
+            message="boom", severity=ErrorSeverity.ERROR, component="ast_parser"
+        )
+        project = _new_project(
+            _new_file("/p/ok.py", [_new_entity("ok", "function", {"cyclomatic_complexity": 2})]),
+            _new_file(
+                "/p/bad.py",
+                [_new_entity("bad", "function", {"cyclomatic_complexity": 50})],
+                errors=[failed_error],
+            ),
+        )
+
+        report = ResultsProcessor.create_project_report(project)
+
+        assert report["totals"]["cyclomatic_complexity"] == 2
+        assert sum(report["complexity_distribution"].values()) == 1
+
+    def test_composite_and_nested_values_use_metric_scalar(self):
+        method = _new_entity(
+            "m", "method", {"cyclomatic_complexity": 3, "cognitive_complexity": {"total": 4}}
+        )
+        cls = _new_entity("C", "class", {"cyclomatic_complexity": 99}, children=[method])
+        project = _new_project(_new_file("/p/c.py", [cls]))
+
+        report = ResultsProcessor.create_project_report(project)
+
+        assert report["totals"]["cyclomatic_complexity"] == 3
+        assert report["totals"]["cognitive_complexity"] == 4
+        assert report["complexity_distribution"]["low"] == 1

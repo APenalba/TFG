@@ -15,11 +15,13 @@ Classes:
     ExceptionHandlingComplexityMetric: Métrica de complejidad de manejo de excepciones
     GeneratorComplexityMetric: Métrica de complejidad de generadores
     HalsteadMetric: Métricas de Halstead (volumen, dificultad, esfuerzo)
+    ABCMetric: Métrica ABC (asignaciones, ramas y condiciones)
 
 Autor: Alejandro Penalba Tarrida
 Licencia: MIT
 """
 
+from .abc_metric import ABCMetric
 from .cognitive import CognitiveComplexity
 from .comprehension_complexity import ComprehensionComplexityMetric
 from .cyclomatic import CyclomaticComplexity
@@ -42,4 +44,5 @@ __all__ = [
     "ExceptionHandlingComplexityMetric",
     "GeneratorComplexityMetric",
     "HalsteadMetric",
+    "ABCMetric",
 ]

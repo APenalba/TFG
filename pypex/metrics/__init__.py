@@ -38,6 +38,7 @@ from pypex.metrics.base import (
     MetricNotFoundError,
 )
 from pypex.metrics.cohesion.lcom4 import LCOM4
+from pypex.metrics.complexity.abc_metric import ABCMetric
 from pypex.metrics.complexity.cognitive import CognitiveComplexity
 from pypex.metrics.complexity.comprehension_complexity import (
     ComprehensionComplexityMetric,
@@ -61,6 +62,8 @@ from pypex.metrics.complexity.nesting_depth import NestingDepth
 from pypex.metrics.coupling.advanced_coupling import AdvancedCouplingMetric
 from pypex.metrics.coupling.fan_in_out import FanInOutMetric
 from pypex.metrics.design.design_complexity import DesignComplexityMetric
+from pypex.metrics.design.inheritance_depth import InheritanceDepthMetric
+from pypex.metrics.design.maintainability_index import MaintainabilityIndexMetric
 from pypex.metrics.engine import MetricsEngine
 from pypex.metrics.registry import MetricsRegistry, get_registry
 from pypex.metrics.size.lines_of_code import LinesOfCodeMetric
@@ -88,7 +91,10 @@ __all__ = [
     "ExceptionHandlingComplexityMetric",
     "GeneratorComplexityMetric",
     "HalsteadMetric",
+    "ABCMetric",
     "DesignComplexityMetric",
+    "InheritanceDepthMetric",
+    "MaintainabilityIndexMetric",
     "LCOM4",
     "FanInOutMetric",
     "AdvancedCouplingMetric",

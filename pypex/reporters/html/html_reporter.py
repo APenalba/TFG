@@ -6,7 +6,6 @@ from typing import Any
 
 from pypex.core.results import ProjectAnalysisResult
 from pypex.core.results_processor import ResultsProcessor
-from pypex.services.config_service import get_config
 from pypex.services.logging_service import get_logger
 
 from ._document import assemble_document, build_model
@@ -40,7 +39,6 @@ class HTMLReporter:
         self.layout = PageLayout(self.renderer.formatter)
         self.docs = MetricsDocumentationGenerator()
         self.organizer: PackageOrganizer | None = None  # Se establece al generar el reporte
-        self.config = get_config()
 
     def generate_report(self, analysis_results: ProjectAnalysisResult) -> None:
         """
@@ -87,7 +85,9 @@ class HTMLReporter:
         Returns:
             Diccionario con estadísticas de packages
         """
-        if not self.organizer:
+        # Siempre con la raíz de ``results``: un organizador guardado de un reporte
+        # anterior (otro proyecto) daría rutas relativas a la raíz equivocada
+        if self.organizer is None or not self.organizer.matches_root(results.root_path):
             self.organizer = PackageOrganizer(results.root_path)
 
         root = self.organizer.organize_files_hierarchically(results.files)

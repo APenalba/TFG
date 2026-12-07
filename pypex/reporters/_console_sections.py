@@ -21,13 +21,15 @@ from pypex.reporters._console_style import (
     plural,
     quality_color,
 )
+from pypex.reporters._labels import metric_abbreviation
 from pypex.reporters._quality import (
-    HOT_SPOT_METRICS,
-    collect_unique_recommendations,
     extract_overall_score,
+    format_score,
     get_quality_level,
+    is_finite_number,
     metric_scalar,
     rank_hot_spots,
+    select_recommendations,
 )
 from pypex.services.logging_service import get_logger
 
@@ -42,6 +44,7 @@ QUALITY_LEVEL_LABELS = {
     "fair": "Aceptable",
     "poor": "Deficiente",
     "critical": "Crítico",
+    "unknown": "Sin datos",
 }
 LEVEL_LABELS = {"low": "Baja", "medium": "Media", "high": "Alta"}
 SEVERITY_LABELS = {
@@ -51,14 +54,14 @@ SEVERITY_LABELS = {
     "info": "Informativos",
 }
 
-# Métricas del resumen: (icono, nombre visible)
+# Métricas del resumen y su icono (el nombre visible sale de ``metric_label``)
 _OVERVIEW_METRICS = {
-    "cyclomatic_complexity": (Icons.COMPLEXITY, "Complejidad ciclomática"),
-    "cognitive_complexity": (Icons.COMPLEXITY, "Complejidad cognitiva"),
-    "lines_of_code": (Icons.SIZE, "Líneas de código"),
-    "parameter_count": (Icons.SIZE, "Parámetros"),
-    "fan_in_out": (Icons.COUPLING, "Acoplamiento"),
-    "lcom4": (Icons.COHESION, "Cohesión"),
+    "cyclomatic_complexity": Icons.COMPLEXITY,
+    "cognitive_complexity": Icons.COMPLEXITY,
+    "lines_of_code": Icons.SIZE,
+    "parameter_count": Icons.SIZE,
+    "fan_in_out": Icons.COUPLING,
+    "lcom4": Icons.COHESION,
 }
 # Componentes que representan a cada métrica compuesta en el resumen
 _OVERVIEW_SCALAR_KEYS: dict[str, tuple[str, ...]] = {
@@ -112,12 +115,15 @@ def quality_level_label(score: float) -> str:
 def quiet_line(results: ProjectAnalysisResult, score: float, paint: Paint) -> str:
     """Línea única del modo silencioso."""
     stats = results.get_summary_stats()
-    status_icon = Icons.SUCCESS if stats["success_rate"] >= 90 else Icons.WARNING
+    if not stats["total_files"]:
+        status_icon = Icons.INFO  # Proyecto vacío: no hay tasa de éxito que evaluar
+    else:
+        status_icon = Icons.SUCCESS if stats["success_rate"] >= 90 else Icons.WARNING
     return (
         f"{status_icon} {results.project_name}: "
         f"{stats['successful_files']}/{stats['total_files']} archivos, "
         f"{stats['total_lines_of_code']} LOC, "
-        f"Calidad: {paint(f'{score:.1f}/100', quality_color(score))}"
+        f"Calidad: {paint(f'{format_score(score)}/100', quality_color(score))}"
     )
 
 
@@ -146,14 +152,7 @@ def footer_lines(now: datetime, width: int, paint: Paint) -> list[str]:
 def summary_stats_lines(results: ProjectAnalysisResult, paint: Paint) -> list[str]:
     """Estadísticas de resumen."""
     stats = results.get_summary_stats()
-
-    success_color = (
-        Colors.GREEN
-        if stats["success_rate"] >= 90
-        else Colors.YELLOW
-        if stats["success_rate"] >= 70
-        else Colors.RED
-    )
+    success_text, success_color = _success_rate_display(stats)
     failed_color = Colors.RED if stats["failed_files"] > 0 else Colors.GREEN
 
     return [
@@ -162,7 +161,7 @@ def summary_stats_lines(results: ProjectAnalysisResult, paint: Paint) -> list[st
             f"   Archivos analizados: {paint(str(stats['total_files']), Colors.CYAN)} "
             f"| Correctos: {paint(str(stats['successful_files']), Colors.GREEN)} "
             f"| Fallidos: {paint(str(stats['failed_files']), failed_color)} "
-            f"| Tasa de éxito: {paint(f'{stats["success_rate"]:.1f}%', success_color)}"
+            f"| Tasa de éxito: {paint(success_text, success_color)}"
         ),
         (
             f"   Total LOC: {paint(f'{stats["total_lines_of_code"]:,}', Colors.CYAN)} "
@@ -170,6 +169,16 @@ def summary_stats_lines(results: ProjectAnalysisResult, paint: Paint) -> list[st
         ),
         "",
     ]
+
+
+def _success_rate_display(stats: dict[str, Any]) -> tuple[str, str]:
+    """(texto, color) de la tasa de éxito; ``N/D`` en gris si no hay archivos."""
+    rate = stats["success_rate"]
+    if not stats["total_files"] or not is_finite_number(rate):
+        return "N/D", Colors.GRAY
+    if rate >= 90:
+        return f"{rate:.1f}%", Colors.GREEN
+    return f"{rate:.1f}%", Colors.YELLOW if rate >= 70 else Colors.RED
 
 
 def quality_lines(reports: QualityReports, paint: Paint, *, detailed: bool) -> list[str]:
@@ -183,7 +192,8 @@ def quality_lines(reports: QualityReports, paint: Paint, *, detailed: bool) -> l
 
     score = extract_overall_score(quality_report, advanced_report)
     headline = paint(
-        f"{Icons.QUALITY} Puntuación de calidad: {score:.1f}/100 ({quality_level_label(score)})",
+        f"{Icons.QUALITY} Puntuación de calidad: {format_score(score)}/100 "
+        f"({quality_level_label(score)})",
         Colors.BOLD + quality_color(score),
     )
     breakdown = _breakdown_lines(quality_report, advanced_report) if detailed else []
@@ -205,7 +215,7 @@ def _critical_score_lines(quality_report: dict | None, advanced_report: dict | N
     if quality_report is None or advanced_report is None:
         return []
     critical_score = advanced_report.get("overall_score")
-    if critical_score is None:
+    if not is_finite_number(critical_score):
         return []
     return [f"   ├─ Puntuación crítica: {critical_score:.1f}/100"]
 
@@ -238,7 +248,7 @@ def _problematic_entity_lines(quality_report: dict | None) -> list[str]:
     for metric, count in problematic.items():
         if isinstance(count, dict):
             count = count.get("count", 0)
-        if isinstance(count, (int, float)) and count > 0:
+        if is_finite_number(count) and count > 0:
             entities = plural(int(count), "entidad problemática", "entidades problemáticas")
             lines.append(f"   ├─ {metric_label(metric)}: {entities}")
     return lines
@@ -342,11 +352,11 @@ def metrics_overview_lines(results: ProjectAnalysisResult, paint: Paint) -> list
 
     lines = [paint("📈 Resumen de métricas:", Colors.BOLD)]
     metrics = results.project_metrics.metrics
-    for metric_name, (icon, display_name) in _OVERVIEW_METRICS.items():
+    for metric_name, icon in _OVERVIEW_METRICS.items():
         if metric_name in metrics:
             display_value, status = _overview_value(metric_name, metrics[metric_name])
             color = _STATUS_COLORS.get(status, Colors.CYAN)
-            lines.append(f"   {icon} {display_name}: {paint(display_value, color)}")
+            lines.append(f"   {icon} {metric_label(metric_name)}: {paint(display_value, color)}")
 
     return [*lines, ""]
 
@@ -356,7 +366,9 @@ def _overview_value(metric_name: str, value: Any) -> tuple[str, str]:
     keys = _OVERVIEW_SCALAR_KEYS.get(metric_name, ("total", "sum"))
     scalar = metric_scalar(value, keys)
     if scalar is None:
-        return ("Compuesto" if isinstance(value, dict) else str(value)), "unknown"
+        if isinstance(value, dict):
+            return "Compuesto", "unknown"
+        return ("N/D" if isinstance(value, float) else str(value)), "unknown"
     return f"{float(scalar):.1f}", metric_status(metric_name, float(scalar))
 
 
@@ -379,9 +391,9 @@ def project_metrics_lines(project_metrics: MetricsResult, paint: Paint) -> list[
 
 def _format_value(value: Any) -> str:
     """Formatea un valor numérico o no numérico de forma segura."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if is_finite_number(value):
         return f"{value:.2f}"
-    return str(value)
+    return "N/D" if isinstance(value, float) else str(value)
 
 
 def hot_spot_lines(
@@ -404,7 +416,7 @@ def hot_spot_lines(
 
 def _hot_spot_line(position: int, spot: dict[str, Any], paint: Paint) -> str:
     values = ", ".join(
-        f"{HOT_SPOT_METRICS.get(metric_name, metric_name)}: "
+        f"{metric_abbreviation(metric_name)}: "
         + paint(f"{value:.0f}", complexity_color(value, metric_name))
         for metric_name, value in spot["metrics"].items()
     )
@@ -452,8 +464,8 @@ def _error_detail_lines(errors: list[AnalysisError]) -> list[str]:
 def recommendation_lines(
     reports: QualityReports, style: RecommendationStyle, paint: Paint
 ) -> list[str]:
-    """Primeras recomendaciones de ambos reportes."""
-    recommendations = collect_unique_recommendations(*reports)
+    """Primeras recomendaciones del reporte que da la puntuación (igual que JSON y HTML)."""
+    recommendations = select_recommendations(*reports)
 
     if not recommendations:
         praise = f"{Icons.SUCCESS} ¡Excelente! No hay recomendaciones."
@@ -539,7 +551,7 @@ def configuration_lines(results: ProjectAnalysisResult, paint: Paint) -> list[st
     try:
         from pypex.metrics.thresholds import get_threshold_config
 
-        profile = getattr(get_threshold_config(), "_active_profile", "desconocido")
+        profile = get_threshold_config().active_profile
         lines.append(f"   Perfil de umbrales: {paint(profile, Colors.GRAY)}")
     except Exception:
         pass

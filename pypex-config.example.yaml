@@ -6,6 +6,23 @@
 #
 #   pypex analyze --config pypex-config.example.yaml ./src
 #
+# Búsqueda automática: sin --config, PyPex busca desde la ruta analizada hacia
+# arriba (hasta la raíz del repositorio git, incluida) el primero de estos
+# archivos: .pypex.yaml, .pypex.yml, pypex.yaml, pypex.yml o un pyproject.toml
+# con una tabla [tool.pypex]. Copia este archivo como .pypex.yaml en la raíz del
+# proyecto para que se aplique sin indicar --config. --no-config desactiva la
+# búsqueda (en `pypex analyze` y `pypex thresholds`).
+#
+# En pyproject.toml se usan las mismas claves (con guion bajo):
+#
+#   [tool.pypex]
+#   thresholds_profile = "strict"
+#   fail_on = "high"
+#   min_score = 80
+#
+#   [tool.pypex.thresholds]
+#   cyclomatic_complexity = { low = 8, medium = 15, high = 30 }
+#
 # Precedencia: opción explícita de la CLI > este archivo > valor por defecto.
 # Documentación: https://github.com/APenalba/pypex
 
@@ -13,7 +30,7 @@
 # General
 # ──────────────────────────────────────────────────────────────────────────────
 
-# Formato del reporte: console, html, json (equivale a --format)
+# Formato del reporte: console, html, json, sarif, markdown, junit (equivale a --format)
 output_format: "console"
 
 # Detalle de la salida en consola: quiet, normal, verbose, debug
@@ -23,9 +40,34 @@ verbosity: "normal"
 # Tamaño máximo de archivo a analizar, en bytes (equivale a --max-file-size)
 max_file_size: 1048576  # 1 MiB
 
-# Ruta del reporte (equivale a --output). Obligatoria con output_format "html"
-# y "json"; opcional con "console" (sin ella, la consola imprime por stdout).
+# Ruta del reporte (equivale a --output). Obligatoria con output_format "html",
+# "json", "sarif" y "junit"; opcional con "console" y "markdown" (sin ella, el reporte se
+# escribe en stdout; p. ej. `pypex analyze -f markdown . >> $GITHUB_STEP_SUMMARY`).
 # output_path: "reporte.html"
+
+# Nivel mínimo de los resultados del reporte SARIF: medium, high o very_high
+# (equivale a --sarif-min-level). Solo aplica con output_format "sarif"; por
+# defecto se emiten desde medium (note, warning y error).
+# sarif_min_level: "high"
+
+# Nivel mínimo para que una entidad sea un test fallido (<failure>) en el reporte
+# JUnit XML: medium, high o very_high (equivale a --junit-min-level). Solo aplica
+# con output_format "junit"; por defecto, high. Útil en Jenkins (plugin JUnit) o
+# GitLab CI (artifacts:reports:junit):
+#   pypex analyze -f junit --junit-min-level medium -o pypex-junit.xml ./src
+# junit_min_level: "medium"
+
+# Procesos con los que se analizan los archivos en paralelo (equivale a
+# -j/--jobs). 1 = secuencial; los resultados son idénticos con cualquier valor.
+jobs: 1
+
+# Directorio de la caché incremental de análisis (equivale a --cache-dir). Los
+# resultados de cada archivo se guardan por hash de su contenido (y del de los
+# archivos que importa): en el siguiente análisis solo se reanalizan los archivos
+# que cambiaron, con un resultado idéntico al de un análisis sin caché. Una ruta
+# relativa se resuelve desde el directorio de este archivo. --no-cache la
+# desactiva puntualmente. Sin caché por defecto.
+# cache_dir: ".pypex_cache"
 
 # Perfil de umbrales: strict, normal, permissive (equivale a --thresholds-profile)
 # Selecciona el informe básico/avanzado y escala los umbrales por defecto
@@ -34,17 +76,38 @@ max_file_size: 1048576  # 1 MiB
 thresholds_profile: "normal"
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Puertas de calidad (CI/CD)
+# ──────────────────────────────────────────────────────────────────────────────
+# El reporte se genera siempre; después, si alguna puerta no se cumple, se
+# informa por stderr y `pypex analyze` termina con código de salida 1.
+# Desactivadas por defecto.
+
+# Falla si alguna entidad alcanza este nivel de complejidad (o uno superior) en
+# alguna métrica, según el perfil de umbrales: medium (v >= low),
+# high (v >= medium) o very_high (v >= high). Equivale a --fail-on.
+# fail_on: "high"
+
+# Falla si la puntuación de calidad del proyecto (0-100) es inferior a este
+# valor. Equivale a --min-score.
+# min_score: 80
+
+# Falla si algún archivo no se pudo analizar (p. ej. por un error de sintaxis)
+# o hubo errores de análisis. Equivale a --strict-parse / --no-strict-parse.
+strict_parse: false
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Métricas
 # ──────────────────────────────────────────────────────────────────────────────
-# Sin `metrics` se calculan las 16 métricas disponibles. Descomenta para
+# Sin `metrics` se calculan las 18 métricas disponibles. Descomenta para
 # restringir el análisis; `exclude_metrics` se resta del resultado.
 #
 # Métricas disponibles:
-#   advanced_coupling            cognitive_complexity
-#   comprehension_complexity     cyclomatic_complexity
-#   design_complexity            essential_complexity
-#   exception_handling_complexity fan_in_out
-#   generator_complexity         halstead
+#   abc_metric                   advanced_coupling
+#   cognitive_complexity         comprehension_complexity
+#   cyclomatic_complexity        design_complexity
+#   essential_complexity         exception_handling_complexity
+#   fan_in_out                   generator_complexity
+#   halstead                     inheritance_depth
 #   lcom4                        lines_of_code
 #   logical_complexity           nested_comprehension_depth
 #   nesting_depth                parameter_count
@@ -106,8 +169,10 @@ thresholds:
   exception_handling_complexity: {low: 3,   medium: 6,    high: 9}
   generator_complexity:          {low: 3,   medium: 6,    high: 10}
   design_complexity:             {low: 5,   medium: 10,   high: 20}
+  inheritance_depth:             {low: 2,   medium: 4,    high: 6}
   lines_of_code:                 {low: 30,  medium: 75,   high: 150}
   parameter_count:               {low: 3,   medium: 5,    high: 7}
+  abc_metric:                    {low: 15,  medium: 30,   high: 60}
   fan_in_out:                    {low: 5,   medium: 10,   high: 20}
   advanced_coupling:             {low: 5,   medium: 10,   high: 20}
   lcom4:                         {low: 2,   medium: 3,    high: 4}

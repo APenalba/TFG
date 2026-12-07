@@ -232,19 +232,26 @@ def _complexity_summary(
     distribution = {"low": 0, "medium": 0, "high": 0}
     totals = {"cyclomatic_complexity": 0, "cognitive_complexity": 0}
 
-    for file_result in results.files.values():
-        for entity in _iter_all_entities(file_result.entities):
-            if entity.entity_type not in ("function", "method"):
-                continue
-            cognitive = entity.metrics.get_metric_value("cognitive_complexity")
-            if cognitive is not None:
-                totals["cognitive_complexity"] += int(cognitive)
-            cyclomatic = entity.metrics.get_metric_value("cyclomatic_complexity")
-            if cyclomatic is not None:
-                totals["cyclomatic_complexity"] += int(cyclomatic)
-                distribution[_complexity_band(cyclomatic, thresholds)] += 1
+    for entity in _iter_callables(results):
+        cognitive = extract_metric_scalar(entity, "cognitive_complexity")
+        if cognitive is not None:
+            totals["cognitive_complexity"] += int(cognitive)
+        cyclomatic = extract_metric_scalar(entity, "cyclomatic_complexity")
+        if cyclomatic is not None:
+            totals["cyclomatic_complexity"] += int(cyclomatic)
+            distribution[_complexity_band(cyclomatic, thresholds)] += 1
 
     return distribution, totals
+
+
+def _iter_callables(results: ProjectAnalysisResult) -> Iterator[EntityAnalysisResult]:
+    """Funciones y métodos de los archivos analizados correctamente."""
+    for file_result in results.files.values():
+        if not file_result.was_successful:
+            continue
+        for entity in _iter_all_entities(file_result.entities):
+            if entity.entity_type in ("function", "method"):
+                yield entity
 
 
 def _complexity_band(value: float, thresholds: dict[str, float]) -> str:

@@ -1,5 +1,6 @@
 """Análisis derivados que alimentan el reporte JSON (errores, dependencias, patrones)."""
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,7 @@ from pypex.core.results import (
     FileAnalysisResult,
     ProjectAnalysisResult,
 )
-from pypex.reporters._quality import metric_scalar, threshold_band
+from pypex.reporters._quality import is_finite_number, metric_scalar, threshold_band
 
 # Métodos a partir de los cuales (sin incluirlo) una clase se considera grande
 _LARGE_CLASS_METHOD_COUNT = 10
@@ -35,6 +36,8 @@ _SCALAR_KEYS: dict[str, tuple[str, ...]] = {
 _DEFAULT_SCALAR_KEYS: tuple[str, ...] = ("total", "sum")
 
 _COMPLEXITY_LEVELS = ("low", "medium", "high", "very_high")
+# Clase de un valor de complejidad que no es un número finito
+_UNKNOWN_COMPLEXITY = "unknown"
 
 
 def scalar_of(metric_name: str, value: Any) -> int | float | None:
@@ -82,10 +85,13 @@ def error_analysis(results: ProjectAnalysisResult) -> dict[str, Any]:
 
 
 def _complexities(file_result: FileAnalysisResult) -> list[float]:
-    """Complejidades ciclomáticas no nulas de las entidades y métodos de un archivo."""
+    """Complejidades ciclomáticas de las entidades y métodos de un archivo.
+
+    Incluye los ceros (``value is not None``) y descarta NaN, infinitos y booleanos.
+    """
     items = (item for entity in file_result.entities for item in (entity, *entity.children))
     values = (item.metrics.get_metric_value("cyclomatic_complexity") for item in items)
-    return [value for value in values if value]
+    return [value for value in values if value is not None and is_finite_number(value)]
 
 
 def extended_file_metrics(file_result: FileAnalysisResult) -> dict[str, Any]:
@@ -112,7 +118,9 @@ def extended_file_metrics(file_result: FileAnalysisResult) -> dict[str, Any]:
 
 
 def classify_complexity(value: float) -> str:
-    """Clasifica un valor de complejidad en categorías."""
+    """Clasifica un valor de complejidad en categorías (``unknown`` si no es finito)."""
+    if not is_finite_number(value):
+        return _UNKNOWN_COMPLEXITY
     from pypex.metrics.thresholds import get_threshold_config
 
     thresholds = get_threshold_config().get_thresholds("cyclomatic_complexity")
@@ -149,7 +157,8 @@ def file_dependencies(file_result: FileAnalysisResult) -> dict[str, Any]:
 
 
 def _numeric(value: Any) -> float:
-    return value if isinstance(value, (int, float)) else 0
+    """El valor si es un número finito (no booleano); 0 en otro caso."""
+    return value if is_finite_number(value) else 0
 
 
 def _module_fan_out(fan: Any) -> Any:
@@ -273,7 +282,7 @@ def _class_size_metrics(entity: EntityAnalysisResult) -> dict[str, Any]:
         )
         or 0,
         "lines_of_code": scalar_of("lines_of_code", metrics.get("lines_of_code")) or 0,
-        "cbo": coupling.get("cbo", 0) if isinstance(coupling, dict) else 0,
+        "cbo": _numeric(coupling.get("cbo", 0)) if isinstance(coupling, dict) else 0,
     }
 
 
@@ -301,7 +310,7 @@ def thresholds_info() -> dict[str, Any]:
 
         threshold_config = get_threshold_config()
 
-        info: dict[str, Any] = {"active_profile": threshold_config._active_profile}
+        info: dict[str, Any] = {"active_profile": threshold_config.active_profile}
         for metric_name in get_registry().get_available_metrics():
             try:
                 info[metric_name] = threshold_config.get_thresholds(metric_name)
@@ -313,10 +322,28 @@ def thresholds_info() -> dict[str, Any]:
         return {}
 
 
+def strict_json(value: Any) -> Any:
+    """Copia de ``value`` apta para JSON estricto (RFC 8259).
+
+    Los ``float`` no finitos (``NaN``, ``Infinity``, ``-Infinity``) pasan a ``None``
+    (``null``) en cualquier nivel de diccionarios, listas, tuplas y conjuntos; los
+    booleanos y el resto de valores se conservan.
+    """
+    match value:
+        case float():
+            return value if math.isfinite(value) else None
+        case dict():
+            return {key: strict_json(item) for key, item in value.items()}
+        case list() | tuple() | set() | frozenset():
+            return [strict_json(item) for item in value]
+        case _:
+            return value
+
+
 def json_default(obj: Any) -> Any:
-    """Serializador para objetos no serializables por defecto."""
+    """Serializador para objetos no serializables por defecto (ya saneado)."""
     if isinstance(obj, Path):
         return str(obj)
-    if isinstance(obj, set):
-        return list(obj)
-    return obj.__dict__ if hasattr(obj, "__dict__") else str(obj)
+    if isinstance(obj, (set, frozenset)):
+        return strict_json(list(obj))
+    return strict_json(obj.__dict__) if hasattr(obj, "__dict__") else str(obj)

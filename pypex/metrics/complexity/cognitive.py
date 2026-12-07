@@ -9,12 +9,66 @@ from pypex.metrics._ast_utils import (
     _NESTED_DEF_NODES,
     is_elif_branch,
     iter_function_body,
+    walk_function_body,
 )
 from pypex.metrics.base import BaseMetric
 from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+
+def _method_receivers(func_node: astroid_nodes.FunctionDef) -> set[str]:
+    """Nombres con los que un método se llama a sí mismo: su primer parámetro y su clase.
+
+    ``@staticmethod`` no recibe instancia ni clase, así que solo cuenta el nombre de la
+    clase (``Clase.metodo()``).
+    """
+    receivers = {func_node.parent.name}
+    positional = [*func_node.args.posonlyargs, *(func_node.args.args or [])]
+    if positional and func_node.type != "staticmethod":
+        receivers.add(positional[0].name)
+    return receivers
+
+
+def _calls_itself(call: astroid_nodes.Call, func_node: astroid_nodes.FunctionDef) -> bool:
+    """Indica si ``call`` es una llamada directa de la función ``func_node`` a sí misma.
+
+    En una función, ``nombre()`` solo es recursiva si el nombre se resuelve a la propia
+    definición (no a una variable o función local que la oculte). En un método,
+    ``nombre()`` no lo es (el ámbito de clase no es visible): solo ``self.nombre()``,
+    ``cls.nombre()`` o ``Clase.nombre()``.
+    """
+    if isinstance(func_node.parent, astroid_nodes.ClassDef):
+        return _is_receiver_call(call.func, func_node)
+    return _is_name_call(call.func, func_node)
+
+
+def _is_receiver_call(callee: astroid_nodes.NodeNG, func_node: astroid_nodes.FunctionDef) -> bool:
+    """``self.<nombre>``, ``cls.<nombre>`` o ``Clase.<nombre>`` del propio método."""
+    match callee:
+        case astroid_nodes.Attribute(expr=astroid_nodes.Name(name=receiver), attrname=attrname):
+            return attrname == func_node.name and receiver in _method_receivers(func_node)
+        case _:
+            return False
+
+
+def _is_name_call(callee: astroid_nodes.NodeNG, func_node: astroid_nodes.FunctionDef) -> bool:
+    """``<nombre>`` que se resuelve a la propia definición de la función."""
+    if not isinstance(callee, astroid_nodes.Name) or callee.name != func_node.name:
+        return False
+    _, definitions = callee.lookup(callee.name)
+    return func_node in definitions
+
+
+def _is_directly_recursive(func_node: astroid_nodes.NodeNG) -> bool:
+    """Indica si una función o método se llama directamente a sí mismo en su cuerpo."""
+    if not isinstance(func_node, astroid_nodes.FunctionDef):  # incluye AsyncFunctionDef
+        return False
+    return any(
+        isinstance(node, astroid_nodes.Call) and _calls_itself(node, func_node)
+        for node in walk_function_body(func_node)
+    )
 
 
 class CognitiveComplexity(BaseMetric):
@@ -40,10 +94,14 @@ class CognitiveComplexity(BaseMetric):
     ### Incremento híbrido (+1 sin penalización de anidamiento):
     - cada `elif` y el `else` de un `if`
     - el `else` de `for` / `while` / `try`
+    - cada guarda `if` de un `case` (`case x if cond:`)
 
     ### Incremento fundamental (+1):
     - cada secuencia de operadores booleanos iguales leída de izquierda a derecha:
       `a and b and c` → +1, `a and b or c` → +2, `a and (b or c) and d` → +3
+    - la recursión directa: +1 (una sola vez) si la función se llama a sí misma por su
+      nombre, o un método mediante `self.<nombre>()`, `cls.<nombre>()` o
+      `Clase.<nombre>()`. La recursión indirecta (`a` → `b` → `a`) no se detecta.
 
     ### Estructuras que incrementan el anidamiento de su cuerpo:
     - `if` / `elif` / `else`, expresión condicional y lambdas en línea
@@ -51,8 +109,8 @@ class CognitiveComplexity(BaseMetric):
     - `except` y `else` de `try` (el cuerpo de `try` y `finally` no anidan)
     - cada `case` de un `match`
 
-    Las condiciones de `if` / `elif` y las cabeceras de los bucles se evalúan al nivel de la
-    estructura, no dentro de ella.
+    Las condiciones de `if` / `elif` / expresión condicional, las guardas de `case` y las
+    cabeceras de los bucles se evalúan al nivel de la estructura, no dentro de ella.
     Las funciones y clases anidadas no se suman a la función contenedora.
 
     ### Algoritmo paso a paso:
@@ -211,9 +269,14 @@ class CognitiveComplexity(BaseMetric):
             return complexity
 
     def _complexity_if_exp(self, node: astroid_nodes.IfExp, nesting_level: int) -> int:
-        """Expresión condicional: +1 (con anidamiento) y sus partes un nivel más adentro."""
-        parts = [node.test, node.body, node.orelse]
-        return 1 + nesting_level + self._sum_nodes(parts, nesting_level + 1)
+        """Expresión condicional: +1 (con anidamiento) y sus ramas un nivel más adentro.
+
+        Como en ``_complexity_if``, la condición se evalúa al nivel de la propia
+        expresión: solo sus ramas quedan anidadas.
+        """
+        test = self._calculate_cognitive_complexity_astroid(node.test, nesting_level)
+        branches = self._sum_nodes([node.body, node.orelse], nesting_level + 1)
+        return 1 + nesting_level + test + branches
 
     def _complexity_loop(
         self, node: astroid_nodes.For | astroid_nodes.While, nesting_level: int
@@ -226,13 +289,18 @@ class CognitiveComplexity(BaseMetric):
         return 1 + nesting_level + header + self._complexity_loop_blocks(node, nesting_level)
 
     def _complexity_match(self, node: astroid_nodes.Match, nesting_level: int) -> int:
-        """``match``: +1 (con anidamiento), el sujeto y la guarda y el cuerpo de cada ``case``."""
+        """``match``: +1 (con anidamiento), el sujeto y la guarda y el cuerpo de cada ``case``.
+
+        Cada guarda (``case x if cond``) es una condición más: suma +1 sin anidamiento
+        (como un ``elif``) y su expresión se evalúa al nivel del ``match``, igual que la
+        condición de un ``if``.
+        """
         complexity = 1 + nesting_level
         complexity += self._calculate_cognitive_complexity_astroid(node.subject, nesting_level)
         for case in node.cases:
             if case.guard is not None:
-                complexity += self._calculate_cognitive_complexity_astroid(
-                    case.guard, nesting_level + 1
+                complexity += 1 + self._calculate_cognitive_complexity_astroid(
+                    case.guard, nesting_level
                 )
             complexity += self._sum_nodes(case.body, nesting_level + 1)
         return complexity
@@ -307,9 +375,11 @@ class CognitiveComplexity(BaseMetric):
         logger.debug(f"Calculando complejidad cognitiva para función: {function.name}")
 
         # Calcular directamente desde el nodo AST si está disponible
-        if function.astroid_node is not None:
-            complexity = self._sum_nodes(iter_function_body(function.astroid_node), 0)
-            return float(complexity)
+        node = function.astroid_node
+        if node is not None:
+            complexity = self._sum_nodes(iter_function_body(node), 0)
+            # Recursión directa: incremento fundamental (SonarSource)
+            return float(complexity + _is_directly_recursive(node))
 
         # Fallback: función sin AST detectable
         logger.debug(f"No hay nodo AST disponible para {function.name}")

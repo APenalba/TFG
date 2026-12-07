@@ -231,6 +231,45 @@ class TestConfigureLogging:
         assert not any(isinstance(h, logging.FileHandler) for h in parent.handlers)
 
 
+@pytest.mark.usefixtures("clean_logging_state")
+class TestConfigureLoggingPreservesState:
+    @staticmethod
+    def _file_handlers():
+        parent = logging.getLogger("pypex")
+        return [h for h in parent.handlers if isinstance(h, logging.FileHandler)]
+
+    def test_omitting_log_file_keeps_active_file(self, tmp_path):
+        log_file = tmp_path / "keep.log"
+        configure_logging(log_file=log_file)
+
+        configure_logging(console_level=logging.WARNING)
+
+        assert [h.baseFilename for h in self._file_handlers()] == [str(log_file)]
+        assert logging_service._active_log_file == log_file
+        _new_logger("keep").warning("sigue escribiendo")
+        for handler in self._file_handlers():
+            handler.flush()
+        assert "sigue escribiendo" in log_file.read_text(encoding="utf-8")
+
+    def test_explicit_none_still_clears_active_file(self, tmp_path):
+        configure_logging(log_file=tmp_path / "gone.log")
+
+        configure_logging(log_file=None)
+
+        assert self._file_handlers() == []
+        assert logging_service._active_log_file is None
+
+    def test_does_not_modify_root_logger(self, tmp_path):
+        root = logging.getLogger()
+        handlers_before = list(root.handlers)
+        level_before = root.level
+
+        configure_logging(console_level=logging.DEBUG, log_file=tmp_path / "r.log")
+
+        assert root.handlers == handlers_before
+        assert root.level == level_before
+
+
 @pytest.mark.parametrize(
     "manager",
     [
@@ -391,13 +430,14 @@ class TestFallbackPresentationService:
         service.print_error("fallo")
         service.print("a", "b", sep="-")
 
-        assert capsys.readouterr().out.splitlines() == [
+        captured = capsys.readouterr()
+        assert captured.out.splitlines() == [
             "✅ ok",
             "ℹ️ info",
             "⚠️ cuidado",
-            "❌ fallo",
             "a-b",
         ]
+        assert captured.err.splitlines() == ["❌ fallo"]
 
     def test_table_prints_title_headers_and_rows(self, service, capsys):
         table = service.create_table("Métricas", columns=[{"header": "Nombre"}, {"header": "CC"}])
@@ -440,8 +480,10 @@ class TestRichPresentationService:
         from rich.console import Console
 
         output = StringIO()
+        errors = StringIO()
         service = logging_service.RichPresentationService(
-            Console(file=output, width=80, color_system=None)
+            Console(file=output, width=80, color_system=None),
+            error_console=Console(file=errors, width=80, color_system=None),
         )
 
         service.print_success("ok")
@@ -456,9 +498,30 @@ class TestRichPresentationService:
         service.print("libre")
 
         text = output.getvalue()
-        for expected in ("✅ ok", "ℹ️ info", "⚠️ cuidado", "❌ fallo", "Tabla", "fila", "Panel"):
+        for expected in ("✅ ok", "ℹ️ info", "⚠️ cuidado", "Tabla", "fila", "Panel"):
             assert expected in text
         assert "contenido" in text and "libre" in text
+        assert "fallo" not in text
+        assert errors.getvalue().strip() == "❌ fallo"
+
+    def test_errors_go_to_stderr_by_default(self, capsys):
+        from rich.console import Console
+
+        service = logging_service.RichPresentationService(
+            Console(file=sys.stdout, color_system=None)
+        )
+        service.print_info("info")
+        service.print_error("fallo")
+
+        captured = capsys.readouterr()
+        assert "info" in captured.out and "fallo" not in captured.out
+        assert "❌ fallo" in captured.err
+
+    def test_default_consoles_target_stdout_and_stderr(self):
+        service = logging_service.RichPresentationService()
+
+        assert service.console.stderr is False
+        assert service.error_console.stderr is True
 
 
 class TestPresentationServiceSelection:

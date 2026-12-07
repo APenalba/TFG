@@ -126,7 +126,8 @@ class TestModuleEntity:
         mod = analyze(FUNCS_SRC)
         assert (mod.name, mod.line_start, mod.line_end) == ("sample", 1, 18)
         assert mod.docstring.startswith("Modulo de ejemplo.")
-        assert (mod.docstring_sloc, mod.comment_sloc) == (3, 1)
+        # El docstring ocupa 4 líneas físicas (incluida la del cierre ``"""``)
+        assert (mod.docstring_sloc, mod.comment_sloc) == (4, 1)
         assert [f.name for f in mod.functions] == ["helper", "documented"]
         assert mod.classes == []
 
@@ -266,6 +267,27 @@ def f():
         json = next(i for i in imports if i.line == 11)
         assert ujson.is_conditional and ujson.aliases == {"ujson": "json"}
         assert json.is_conditional
+
+    def test_imports_inside_match_case_are_conditional(self, analyze):
+        mod = analyze(
+            "import sys\n"
+            "match sys.platform:\n"
+            "    case 'win32':\n"
+            "        import winreg\n"
+            "    case _:\n"
+            "        from posix import getpid\n"
+            "def f(kind):\n"
+            "    match kind:\n"
+            "        case 1:\n"
+            "            import json\n"
+            "    import csv\n"
+        )
+        by_module = {i.module: i for i in mod.imports}
+        assert by_module["winreg"].is_conditional
+        assert by_module["posix"].is_conditional
+        assert by_module["json"].is_conditional
+        assert not by_module["sys"].is_conditional
+        assert not by_module["csv"].is_conditional
 
     def test_import_inside_function_is_collected_not_conditional(self, analyze):
         item = next(i for i in analyze(self.SRC).imports if i.module == "re")
@@ -456,6 +478,21 @@ class TestFunctions:
             and square.docstring is None
         )
 
+    def test_annotated_module_level_lambda(self, analyze):
+        mod = analyze(
+            "from typing import Callable\n"
+            "inc: Callable[[int], int] = lambda x: x + 1\n"
+            "pending: Callable[[], None]\n"
+            "pair: tuple = (lambda: 1, lambda: 2)\n"
+            "if True:\n"
+            "    neg: Callable[[int], int] = lambda v: -v\n"
+        )
+        assert [f.name for f in mod.functions] == ["inc", "neg"]
+        inc = _func(mod, "inc")
+        assert inc.is_lambda and not inc.is_method and inc.line_start == 2
+        assert [p.name for p in inc.parameters] == ["x"]
+        assert mod.variables["inc"] == "Callable[[int], int]"
+
     def test_decorators_name_args_and_lines(self, analyze):
         src = """import functools
 
@@ -482,7 +519,7 @@ def by_subscript():
         decs = _func(mod, "decorated").decorators
         assert [(d.name, d.args, d.line_start) for d in decs] == [
             ("deco", [], 8),
-            ("functools.lru_cache", [], 9),
+            ("functools.lru_cache", ["maxsize=None"], 9),
             ("functools.partial", ["print", "'x'", "1"], 10),
         ]
         assert _func(mod, "by_subscript").decorators[0].name == "reg['k']"

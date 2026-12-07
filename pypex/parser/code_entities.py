@@ -71,6 +71,43 @@ class DecoratorEntity:
     line_end: int = 0
 
 
+def _parameter_text(param: Parameter) -> str:
+    """Texto de un parámetro con su prefijo (``*``/``**``), anotación y valor por defecto."""
+    prefix = "**" if param.is_variadic_keyword else "*" if param.is_variadic_positional else ""
+    text = f"{prefix}{param.name}"
+    if param.annotation:
+        text += f": {param.annotation}"
+    if param.default_value is not None:
+        text += f" = {param.default_value}"
+    return text
+
+
+def _signature_parts(parameters: list[Parameter]) -> list[str]:
+    """Parámetros de una firma como texto, con los marcadores ``/`` y ``*`` necesarios.
+
+    El ``/`` va tras el último parámetro solo posicional. El ``*`` aislado va antes del
+    primer parámetro solo por nombre cuando la firma no tiene ``*args``, que ya los separa.
+    """
+    parts = [_parameter_text(param) for param in parameters]
+    star_index = _bare_star_index(parameters)
+    if star_index is not None:
+        parts.insert(star_index, "*")
+    last_posonly = max(
+        (index for index, param in enumerate(parameters) if param.is_positional_only),
+        default=None,
+    )
+    if last_posonly is not None:
+        parts.insert(last_posonly + 1, "/")
+    return parts
+
+
+def _bare_star_index(parameters: list[Parameter]) -> int | None:
+    """Posición del ``*`` aislado: el primer parámetro solo por nombre si no hay ``*args``."""
+    if any(param.is_variadic_positional for param in parameters):
+        return None
+    return next((index for index, param in enumerate(parameters) if param.is_keyword_only), None)
+
+
 @dataclass
 class Function(CodeEntity):
     """Representa una función o método en el código fuente."""
@@ -105,16 +142,13 @@ class Function(CodeEntity):
 
     @property
     def signature(self) -> str:
-        """Genera una representación en cadena de la firma de la función."""
-        params_str_list = []
-        for p in self.parameters:
-            param_str = p.name
-            if p.annotation:
-                param_str += f": {p.annotation}"
-            if p.default_value is not None:
-                param_str += f" = {p.default_value}"
-            params_str_list.append(param_str)
+        """Genera una representación en cadena de la firma de la función.
 
+        Conserva los marcadores de la firma original: ``/`` tras los parámetros solo
+        posicionales, ``*args`` y ``**kwargs`` y un ``*`` suelto antes de los parámetros
+        solo por nombre cuando no hay ``*args``.
+        """
+        params_str_list = _signature_parts(self.parameters)
         signature_str = (
             f"{'async ' if self.is_async else ''}def {self.name}({', '.join(params_str_list)})"
         )
