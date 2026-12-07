@@ -13,6 +13,7 @@ Note:
 """
 
 import ast
+import io
 import os
 import sys
 from pathlib import Path
@@ -246,8 +247,9 @@ class Project(IProject):
     def parse_file(self, file_path: Path) -> Module | None:
         """Parsea un archivo Python y crea un objeto Module completo.
 
-        Este método utiliza Astroid para realizar un análisis completo del archivo,
-        extrayendo todas las entidades de código (funciones, clases, imports, etc.).
+        El archivo se lee una sola vez (con la codificación PEP 263 del parser) y ese
+        texto se reutiliza en el parseo con Astroid, el visitante y el fallback a AST
+        estándar. Si Astroid falla, el módulo conserva la información básica.
 
         Args:
             file_path: Ruta al archivo Python.
@@ -255,81 +257,31 @@ class Project(IProject):
         Returns:
             Optional[Module]: Objeto Module si el parseo fue exitoso, None en caso contrario.
         """
-        if not isinstance(file_path, Path):
-            file_path = Path(file_path)
-
+        file_path = Path(file_path)
         logger.debug(f"Parseando archivo: {file_path}")
 
         try:
-            # Validar que el archivo existe y es accesible
-            if not file_path.exists():
-                self._add_parsing_error(file_path, f"El archivo {file_path} no existe")
+            source = self._read_module_source(file_path)
+            if source is None:
                 return None
 
-            if not file_path.is_file():
-                self._add_parsing_error(file_path, f"La ruta {file_path} no es un archivo")
-                return None
-
-            # Leer el contenido del archivo
-            try:
-                content = self.file_processor.read_file(file_path)
-            except Exception as e:
-                self._add_parsing_error(file_path, f"Error leyendo archivo: {str(e)}")
-                return None
-
-            # Obtener información básica del archivo
-            line_count = len(content.splitlines()) if content else 0
-            module_name = self.get_module_name(file_path)
-
-            # Crear módulo base con información básica
             module = Module(
-                name=module_name,
+                name=self.get_module_name(file_path),
                 line_start=1,
-                line_end=line_count,
+                line_end=len(source.splitlines()) if source else 0,
                 source_file=file_path,
                 path=file_path,
             )
-
-            # Parsear con astroid para extraer entidades detalladas
             try:
-                astroid_module = self.ast_parser.parse_with_astroid(str(file_path))
-
-                if astroid_module:
-                    # Usar AstroidNodeVisitor para extraer entidades completas
-                    visitor = AstroidNodeVisitor(astroid_module, str(file_path))
-                    detailed_module = visitor.analyze()
-
-                    if detailed_module:
-                        # Actualizar el módulo con información detallada
-                        module = self._merge_module_data(module, detailed_module)
-                        module.astroid_node = astroid_module
-                    else:
-                        logger.warning(f"AstroidNodeVisitor no pudo analizar {file_path}")
-
-                else:
-                    logger.warning(f"Astroid no pudo parsear {file_path}")
-
+                module = self._analyze_with_astroid(module, file_path, source)
             except Exception as e:
-                # Si Astroid falla, intentar extraer información básica con AST estándar
                 logger.warning(
                     f"Error con Astroid en {file_path}: {str(e)}. Usando información básica."
                 )
                 self._add_parsing_error(
                     file_path, f"Análisis avanzado falló: {str(e)}", ErrorSeverity.WARNING
                 )
-
-                try:
-                    # Fallback: usar AST estándar para información básica
-                    ast_tree = self.ast_parser.parse_file(str(file_path))
-                    if ast_tree:
-                        module.ast_node = ast_tree
-                        # Extraer docstring básica si está disponible
-                        module.docstring = ast.get_docstring(ast_tree)
-                except Exception as ast_e:
-                    logger.error(f"También falló el fallback AST para {file_path}: {str(ast_e)}")
-                    self._add_parsing_error(
-                        file_path, f"Análisis básico también falló: {str(ast_e)}"
-                    )
+                self._apply_ast_fallback(module, file_path, source)
 
             logger.debug(f"Archivo {file_path} parseado correctamente")
             return module
@@ -338,6 +290,50 @@ class Project(IProject):
             logger.error(f"Error crítico parseando {file_path}: {str(e)}")
             self._add_parsing_error(file_path, f"Error crítico: {str(e)}")
             return None
+
+    def _read_module_source(self, file_path: Path) -> str | None:
+        """Lee el código fuente del archivo; registra el error y devuelve None si no puede."""
+        if not file_path.exists():
+            self._add_parsing_error(file_path, f"El archivo {file_path} no existe")
+            return None
+        if not file_path.is_file():
+            self._add_parsing_error(file_path, f"La ruta {file_path} no es un archivo")
+            return None
+        try:
+            return self.ast_parser.read_source(file_path)
+        except Exception as e:
+            self._add_parsing_error(file_path, f"Error leyendo archivo: {str(e)}")
+            return None
+
+    def _analyze_with_astroid(self, module: Module, file_path: Path, source: str) -> Module:
+        """Completa ``module`` con las entidades que extrae AstroidNodeVisitor."""
+        astroid_module = self.ast_parser.parse_with_astroid(str(file_path), source=source)
+        if not astroid_module:
+            logger.warning(f"Astroid no pudo parsear {file_path}")
+            return module
+
+        visitor = AstroidNodeVisitor(
+            astroid_module, str(file_path), source_lines=io.StringIO(source).readlines()
+        )
+        detailed_module = visitor.analyze()
+        if not detailed_module:
+            logger.warning(f"AstroidNodeVisitor no pudo analizar {file_path}")
+            return module
+
+        module = self._merge_module_data(module, detailed_module)
+        module.astroid_node = astroid_module
+        return module
+
+    def _apply_ast_fallback(self, module: Module, file_path: Path, source: str) -> None:
+        """Añade a ``module`` el AST estándar y su docstring cuando Astroid ha fallado."""
+        try:
+            ast_tree = self.ast_parser.parse_file(str(file_path), source=source)
+            if ast_tree:
+                module.ast_node = ast_tree
+                module.docstring = ast.get_docstring(ast_tree)
+        except Exception as ast_e:
+            logger.error(f"También falló el fallback AST para {file_path}: {str(ast_e)}")
+            self._add_parsing_error(file_path, f"Análisis básico también falló: {str(ast_e)}")
 
     def _merge_module_data(self, basic_module: Module, detailed_module: Module) -> Module:
         """Combina información básica con datos detallados del módulo.
