@@ -481,3 +481,125 @@ def test_calculate_return_types(entity_type, expected_result_type):
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+class BareMetric(BaseMetric):
+    """Métrica que no redefine nada: usa todos los comportamientos por defecto."""
+
+    def __init__(self, name: str = "cyclomatic_complexity"):
+        super().__init__(name, "Métrica sin cálculos propios")
+
+
+class DirectMetric(IMetric):
+    """Implementación directa de IMetric que delega en los cuerpos por defecto."""
+
+    def __init__(self, result=None, name: str = "cyclomatic_complexity"):
+        self._result = result
+        self._name = name
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def description(self) -> str:
+        return "directa"
+
+    def calculate(self, entity):
+        return self._result
+
+    def calculate_function(self, function):
+        return None
+
+    def calculate_class(self, cls):
+        return None
+
+    def calculate_module(self, module):
+        return None
+
+    def calculate_project(self, project):
+        return None
+
+    def get_thresholds(self):
+        return super().get_thresholds()
+
+    def get_default_thresholds(self):
+        return {"low": 1.0, "medium": 2.0, "high": 3.0}
+
+    def interpret(self, value, component=None, entity_type=None):
+        return super().interpret(value, component, entity_type)
+
+
+def _cc_thresholds() -> dict[str, float]:
+    from pypex.metrics.thresholds import get_threshold_config
+
+    return get_threshold_config().get_thresholds("cyclomatic_complexity")
+
+
+class TestBaseMetricDefaults:
+    def test_entity_specific_calculations_default_to_none(self):
+        metric = BareMetric()
+
+        assert metric.calculate(Function(name="f")) is None
+        assert metric.calculate(Class(name="C")) is None
+        assert metric.calculate(Module(name="m")) is None
+        assert metric.calculate_project(Project(name="p")) is None
+        assert metric.get_aggregated_value(Class(name="C")) == 0.0
+
+    def test_generic_default_thresholds_warn(self, caplog):
+        metric = BareMetric("sin_umbrales")
+
+        with caplog.at_level("WARNING", logger="pypex"):
+            thresholds = metric.get_default_thresholds()
+
+        assert thresholds == {"low": 5.0, "medium": 10.0, "high": 15.0}
+        assert any("umbrales genéricos" in r.getMessage() for r in caplog.records)
+
+    def test_thresholds_for_entity_default_to_metric_thresholds(self):
+        assert BareMetric().get_thresholds_for_entity("class") == _cc_thresholds()
+
+    def test_count_high_values_uses_medium_threshold(self):
+        medium = _cc_thresholds()["medium"]
+
+        count = BareMetric().count_high_values([medium - 1, medium, medium + 5])
+
+        assert count == 2
+
+    def test_aggregate_result_without_numbers_is_none(self):
+        metric = BareMetric()
+
+        assert metric.aggregate_result({"label": "x", "flag": True}) is None
+        assert metric.aggregate_result({"max": 4.0, "average": 2.0}) == 4.0
+        assert metric.aggregate_result({"a": 1, "b": 2.5}) == 3.5
+
+
+class TestIMetricDefaultBodies:
+    def test_thresholds_and_interpretation_come_from_threshold_config(self):
+        metric = DirectMetric()
+        thresholds = _cc_thresholds()
+
+        assert metric.get_thresholds() == thresholds
+        assert metric.get_thresholds_for_entity("function") == thresholds
+        assert metric.interpret(0) == ComplexityLevel.LOW.value
+        assert metric.interpret(thresholds["high"]) == ComplexityLevel.VERY_HIGH.value
+
+    @pytest.mark.parametrize(
+        ("result", "expected"),
+        [
+            (None, 0.0),
+            (7, 7.0),
+            ({"sum": 4, "other": 100}, 4.0),
+            ({"a": 1.5, "b": 2}, 3.5),
+        ],
+    )
+    def test_get_aggregated_value(self, result, expected):
+        assert DirectMetric(result).get_aggregated_value(Function(name="f")) == expected
+
+    def test_get_aggregated_value_without_numbers_warns_and_returns_zero(self, caplog):
+        metric = DirectMetric({"label": "sin números"})
+
+        with caplog.at_level("WARNING", logger="pypex"):
+            value = metric.get_aggregated_value(Function(name="f"))
+
+        assert value == 0.0
+        assert any("valor agregado" in r.getMessage() for r in caplog.records)
