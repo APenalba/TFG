@@ -15,6 +15,7 @@ import dataclasses
 import io
 import pickle
 from collections.abc import Iterator
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -229,12 +230,28 @@ def rebuild_module_entity(
         return None
 
 
+def _memoization_scope(engine: MetricsEngine) -> AbstractContextManager[Any]:
+    """Ámbito de memoización del motor, o uno vacío si el motor no lo ofrece.
+
+    Los motores sin un ``memoization_scope`` que devuelva un gestor de contexto
+    (p. ej. dobles de prueba) se usan sin memoización.
+    """
+    factory = getattr(engine, "memoization_scope", None)
+    scope = factory() if callable(factory) else None
+    return scope if isinstance(scope, AbstractContextManager) else nullcontext()
+
+
 def apply_module_metrics(
     engine: MetricsEngine, module_entity: ModuleEntity, result: FileAnalysisResult
 ) -> None:
-    """Rellena las métricas del módulo y sus entidades (funciones y clases)."""
-    result.module_metrics = engine.calculate_all_for_module(module_entity)
-    result.entities = engine.get_entities_from_module(module_entity)
+    """Rellena las métricas del módulo y sus entidades (funciones y clases).
+
+    Ambas llamadas comparten un mismo ámbito de memoización del motor, de modo que
+    cada métrica calcula cada entidad del archivo una sola vez.
+    """
+    with _memoization_scope(engine):
+        result.module_metrics = engine.calculate_all_for_module(module_entity)
+        result.entities = engine.get_entities_from_module(module_entity)
 
 
 def apply_ast_fallback(

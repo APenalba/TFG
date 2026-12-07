@@ -1030,3 +1030,136 @@ def test_example_config_documents_junit_min_level() -> None:
 
     for key in ("junit", "junit_min_level", "--junit-min-level"):
         assert key in text
+
+
+# --- Caché incremental de análisis (--cache-dir / --no-cache / cache_dir) ------------
+
+
+def _cache_entries(cache_dir: Path) -> list[Path]:
+    return sorted((cache_dir / "entries").rglob("*.json"))
+
+
+def _deterministic_report(report_path: Path) -> dict:
+    """Secciones del reporte JSON que no dependen de tiempos ni fechas."""
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    return {
+        "files": _files_without_timings(report_path),
+        "quality_reports": report["quality_reports"],
+        "hot_spots": report["hot_spots"],
+    }
+
+
+def test_warm_cache_matches_uncached_in_real_process(project: Path, tmp_path: Path) -> None:
+    cache = tmp_path / "pypex-cache"
+    common = ("analyze", str(project), "--no-config", "-f", "json")
+
+    def report(name: str, *args: str) -> dict:
+        out = tmp_path / f"{name}.json"
+        result = run_module(*common, "-o", str(out), *args)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return _deterministic_report(out)
+
+    uncached = report("uncached")
+    cold = report("cold", "--cache-dir", str(cache))
+    entries = _cache_entries(cache)
+    warm = report("warm", "--cache-dir", str(cache))
+    warm_parallel = report("warm_parallel", "--cache-dir", str(cache), "-j", "2")
+
+    assert entries, "la caché debe guardar entradas tras el primer análisis"
+    assert cold == uncached
+    assert warm == uncached
+    assert warm_parallel == uncached
+    # El análisis en caliente no añade entradas: todo se sirve desde la caché
+    assert _cache_entries(cache) == entries
+
+
+def test_cache_invalidates_changed_files_in_real_process(project: Path, tmp_path: Path) -> None:
+    cache = tmp_path / "pypex-cache"
+    common = ("analyze", str(project), "--no-config", "-f", "json")
+    out = tmp_path / "report.json"
+
+    first = run_module(*common, "-o", str(out), "--cache-dir", str(cache))
+    assert first.returncode == 0, first.stdout + first.stderr
+
+    worker = project / "pkg" / "worker.py"
+    worker.write_text(
+        worker.read_text(encoding="utf-8")
+        + "\n\ndef branchy(a, b, c):\n    if a:\n        return b\n    elif b:\n"
+        "        return c\n    return a or b or c\n",
+        encoding="utf-8",
+    )
+
+    warm = run_module(*common, "-o", str(out), "--cache-dir", str(cache))
+    assert warm.returncode == 0, warm.stdout + warm.stderr
+    warm_report = _deterministic_report(out)
+
+    uncached = run_module(*common, "-o", str(out), "--no-cache")
+    assert uncached.returncode == 0, uncached.stdout + uncached.stderr
+    assert warm_report == _deterministic_report(out)
+    worker_entities = next(
+        entry["entities"]
+        for path, entry in warm_report["files"].items()
+        if path.endswith("worker.py")
+    )
+    assert "branchy" in json.dumps(worker_entities)
+
+
+def test_cache_dir_from_discovered_config_in_real_process(gated_repo: Path) -> None:
+    (gated_repo / ".pypex.yaml").write_text("cache_dir: .pypex_cache\n", encoding="utf-8")
+    src = gated_repo / "src"
+    cache = gated_repo / ".pypex_cache"
+
+    # Desde otro directorio de trabajo: la ruta es relativa al archivo de configuración
+    disabled = run_module("analyze", str(src), "--verbosity", "quiet", "--no-cache", cwd=src)
+    assert disabled.returncode == 0, disabled.stdout + disabled.stderr
+    assert not cache.exists()
+
+    cold = run_module("analyze", str(src), "--verbosity", "quiet", cwd=src)
+    assert cold.returncode == 0, cold.stdout + cold.stderr
+    assert _cache_entries(cache)
+    assert not (src / ".pypex_cache").exists()
+
+    warm = run_module("analyze", str(src), "--verbosity", "quiet", cwd=src)
+    assert warm.returncode == 0, warm.stdout + warm.stderr
+    assert warm.stdout == cold.stdout == disabled.stdout
+
+
+def test_cli_cache_dir_overrides_config_in_real_process(gated_repo: Path, tmp_path: Path) -> None:
+    (gated_repo / ".pypex.yaml").write_text("cache_dir: from-config\n", encoding="utf-8")
+    cli_cache = tmp_path / "cli-cache"
+
+    result = run_module(
+        "analyze", str(gated_repo / "src"), "--verbosity", "quiet", "--cache-dir", str(cli_cache)
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _cache_entries(cli_cache)
+    assert not (gated_repo / "from-config").exists()
+
+
+def test_invalid_cache_dir_fails_fast(gated_repo: Path, tmp_path: Path) -> None:
+    src = str(gated_repo / "src")
+
+    for value in (3, True, ["x"], ""):
+        cfg = tmp_path / "cache.yaml"
+        cfg.write_text(yaml.safe_dump({"cache_dir": value}), encoding="utf-8")
+        result = run_module("analyze", src, "--config", str(cfg))
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "'cache_dir' debe ser una ruta de directorio" in result.stderr
+
+    not_a_dir = tmp_path / "file.txt"
+    not_a_dir.write_text("x", encoding="utf-8")
+    result = run_module("analyze", src, "--cache-dir", str(not_a_dir))
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "--cache-dir" in result.stderr
+
+
+def test_example_config_and_gitignore_document_cache_dir() -> None:
+    root = Path(__file__).resolve().parents[2]
+    text = (root / "pypex-config.example.yaml").read_text(encoding="utf-8")
+
+    # Documentada pero comentada: sin caché por defecto
+    assert "cache_dir" not in (yaml.safe_load(text) or {})
+    for key in ("# cache_dir:", "--cache-dir", "--no-cache"):
+        assert key in text
+    assert ".pypex_cache/" in (root / ".gitignore").read_text(encoding="utf-8").splitlines()

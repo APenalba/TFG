@@ -47,6 +47,14 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 - **`--junit-min-level medium|high|very_high`** (y la clave `junit_min_level`): nivel mínimo para que una
   entidad sea un test fallido en el reporte JUnit (por defecto, `high`). Como `--sarif-min-level`, se
   valida sin distinguir mayúsculas y se ignora con un aviso si el formato no es `junit`.
+- **Caché incremental de análisis** (`--cache-dir DIR`, `--no-cache` y la clave `cache_dir`;
+  `Analyzer(cache_dir=...)`): los resultados de cada archivo se guardan en JSON por hash de su contenido y
+  del de los archivos del proyecto que importa (más la versión, las métricas activas y los umbrales). Solo se
+  reanalizan los archivos que cambian y los que dependen de ellos, y las métricas de proyecto se reutilizan si
+  no cambió ninguno; el resultado es idéntico al de un análisis sin caché. Sobre el propio `pypex`, un
+  análisis en caliente es ~25× más rápido. Precedencia: `--no-cache` > `--cache-dir` > `cache_dir` > sin
+  caché; un `cache_dir` relativo se resuelve desde el directorio del archivo de configuración y una ruta que
+  existe y no es un directorio se rechaza antes de analizar. `.pypex_cache/` se añade al `.gitignore`.
 - **`ConsoleReporter(width=None)`** detecta el ancho de la terminal (limitado a `[60, 140]`); el valor por
   defecto sigue siendo 80 columnas.
 - **Recorrido recursivo de resultados**: `EntityAnalysisResult.walk()` y
@@ -62,6 +70,12 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
   las entidades problemáticas distintas (4 entidades que fallan 3 métricas son 4, no 12) y, con solo
   conteos por métrica, habla de incidencias («12 incidencias en 3 métricas»).
 - En la metodología del HTML, los pasos numerados de los docstrings se muestran como listas ordenadas.
+- **Memoización acotada en `MetricsEngine`**: dentro de un ámbito (`MetricsEngine.memoization_scope()`,
+  reentrante) cada métrica calcula cada entidad una sola vez, aunque la necesiten su clase, su módulo, la
+  lista de entidades o el proyecto; la caché se vacía al salir del ámbito. El análisis de cada archivo
+  comparte un único ámbito entre `calculate_all_for_module` y `get_entities_from_module`, lo que evita
+  recalcular Halstead y *fan-in/fan-out* de funciones y métodos: el paso de métricas baja entre un 24 % y un
+  35 %, con resultados idénticos.
 - `IASTParser.parse_with_astroid()` declara el parámetro `project_root` (como `ASTParser`), de modo que
   los parsers personalizados reciben la raíz del proyecto para nombrar los módulos fuera de un paquete
   clásico (PEP 420).
