@@ -41,7 +41,7 @@ def fixed_now(monkeypatch):
 
 
 class _StubThresholds:
-    _active_profile = "strict"
+    active_profile = "strict"
 
     def get_thresholds(self, metric_name, profile=None):
         return {"low": 5, "medium": 10, "high": 20}

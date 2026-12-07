@@ -7,6 +7,8 @@ Licencia: MIT
 from pypex.reporters.console_reporter import ConsoleReporter
 from pypex.reporters.html import HTMLReporter
 from pypex.reporters.json_reporter import JSONReporter
+from pypex.reporters.markdown_reporter import MarkdownReporter
+from pypex.reporters.sarif_reporter import SARIFReporter
 
 
 class ReporterRegistry:
@@ -34,8 +36,18 @@ class ReporterRegistry:
 ReporterRegistry.register("json", JSONReporter)
 ReporterRegistry.register("html", HTMLReporter)
 ReporterRegistry.register("console", ConsoleReporter)
+ReporterRegistry.register("sarif", SARIFReporter)
+ReporterRegistry.register("markdown", MarkdownReporter)
 
-__all__ = ["HTMLReporter", "JSONReporter", "ConsoleReporter", "ReporterRegistry", "get_reporter"]
+__all__ = [
+    "ConsoleReporter",
+    "HTMLReporter",
+    "JSONReporter",
+    "MarkdownReporter",
+    "ReporterRegistry",
+    "SARIFReporter",
+    "get_reporter",
+]
 
 
 def get_reporter(name: str, **kwargs):
@@ -43,7 +55,7 @@ def get_reporter(name: str, **kwargs):
     Obtiene una instancia del reporter especificado.
 
     Args:
-        name: Nombre del reporter ('html', 'json', 'console')
+        name: Nombre del reporter ('html', 'json', 'console', 'sarif', 'markdown')
         **kwargs: Argumentos adicionales para el constructor del reporter
 
     Returns:

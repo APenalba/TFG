@@ -310,7 +310,7 @@ def thresholds_info() -> dict[str, Any]:
 
         threshold_config = get_threshold_config()
 
-        info: dict[str, Any] = {"active_profile": threshold_config._active_profile}
+        info: dict[str, Any] = {"active_profile": threshold_config.active_profile}
         for metric_name in get_registry().get_available_metrics():
             try:
                 info[metric_name] = threshold_config.get_thresholds(metric_name)

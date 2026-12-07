@@ -551,7 +551,7 @@ def configuration_lines(results: ProjectAnalysisResult, paint: Paint) -> list[st
     try:
         from pypex.metrics.thresholds import get_threshold_config
 
-        profile = getattr(get_threshold_config(), "_active_profile", "desconocido")
+        profile = get_threshold_config().active_profile
         lines.append(f"   Perfil de umbrales: {paint(profile, Colors.GRAY)}")
     except Exception:
         pass
