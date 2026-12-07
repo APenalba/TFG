@@ -40,6 +40,7 @@ class CognitiveComplexity(BaseMetric):
     ### Incremento híbrido (+1 sin penalización de anidamiento):
     - cada `elif` y el `else` de un `if`
     - el `else` de `for` / `while` / `try`
+    - cada guarda `if` de un `case` (`case x if cond:`)
 
     ### Incremento fundamental (+1):
     - cada secuencia de operadores booleanos iguales leída de izquierda a derecha:
@@ -51,8 +52,8 @@ class CognitiveComplexity(BaseMetric):
     - `except` y `else` de `try` (el cuerpo de `try` y `finally` no anidan)
     - cada `case` de un `match`
 
-    Las condiciones de `if` / `elif` y las cabeceras de los bucles se evalúan al nivel de la
-    estructura, no dentro de ella.
+    Las condiciones de `if` / `elif` / expresión condicional, las guardas de `case` y las
+    cabeceras de los bucles se evalúan al nivel de la estructura, no dentro de ella.
     Las funciones y clases anidadas no se suman a la función contenedora.
 
     ### Algoritmo paso a paso:
@@ -211,9 +212,14 @@ class CognitiveComplexity(BaseMetric):
             return complexity
 
     def _complexity_if_exp(self, node: astroid_nodes.IfExp, nesting_level: int) -> int:
-        """Expresión condicional: +1 (con anidamiento) y sus partes un nivel más adentro."""
-        parts = [node.test, node.body, node.orelse]
-        return 1 + nesting_level + self._sum_nodes(parts, nesting_level + 1)
+        """Expresión condicional: +1 (con anidamiento) y sus ramas un nivel más adentro.
+
+        Como en ``_complexity_if``, la condición se evalúa al nivel de la propia
+        expresión: solo sus ramas quedan anidadas.
+        """
+        test = self._calculate_cognitive_complexity_astroid(node.test, nesting_level)
+        branches = self._sum_nodes([node.body, node.orelse], nesting_level + 1)
+        return 1 + nesting_level + test + branches
 
     def _complexity_loop(
         self, node: astroid_nodes.For | astroid_nodes.While, nesting_level: int
@@ -226,13 +232,18 @@ class CognitiveComplexity(BaseMetric):
         return 1 + nesting_level + header + self._complexity_loop_blocks(node, nesting_level)
 
     def _complexity_match(self, node: astroid_nodes.Match, nesting_level: int) -> int:
-        """``match``: +1 (con anidamiento), el sujeto y la guarda y el cuerpo de cada ``case``."""
+        """``match``: +1 (con anidamiento), el sujeto y la guarda y el cuerpo de cada ``case``.
+
+        Cada guarda (``case x if cond``) es una condición más: suma +1 sin anidamiento
+        (como un ``elif``) y su expresión se evalúa al nivel del ``match``, igual que la
+        condición de un ``if``.
+        """
         complexity = 1 + nesting_level
         complexity += self._calculate_cognitive_complexity_astroid(node.subject, nesting_level)
         for case in node.cases:
             if case.guard is not None:
-                complexity += self._calculate_cognitive_complexity_astroid(
-                    case.guard, nesting_level + 1
+                complexity += 1 + self._calculate_cognitive_complexity_astroid(
+                    case.guard, nesting_level
                 )
             complexity += self._sum_nodes(case.body, nesting_level + 1)
         return complexity

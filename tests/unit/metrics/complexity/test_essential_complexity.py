@@ -117,14 +117,14 @@ def spaghetti_func(data, condition):
         if item == 'error':
             raise ValueError("Error")  # +1 (excepcional)
         if item == 'yield':
-            yield item      # +1 (excepcional)
+            yield item      # +0 (yield no rompe la estructura)
     return True
 """
         func = self.factory.create_function_from_code(code, "spaghetti_func")
 
         result = self.metric.calculate_function(func)
 
-        assert result == 6.0  # 1 (base) + 5 (excepcionales)
+        assert result == 5.0  # 1 (base) + 4 (excepcionales)
 
     def test_function_empty_control_flow(self):
         """Test función sin elementos de control de flujo."""
@@ -294,7 +294,7 @@ def complex(self, items):
     return items
 """
 
-        # Método muy complejo (complejidad 6 - alto)
+        # Método muy complejo (complejidad 5 - alto; el yield no suma)
         very_complex_code = """
 def very_complex(self, data):
     for item in data:
@@ -307,7 +307,7 @@ def very_complex(self, data):
         if item == 'raise':
             raise ValueError("Error")  # +1 (excepcional)
         if item == 'yield':
-            yield item      # +1 (excepcional)
+            yield item      # +0 (yield no rompe la estructura)
     return True
 """
 
@@ -323,8 +323,8 @@ def very_complex(self, data):
 
         result = self.metric.calculate_class(cls)
 
-        assert result["average"] == 3.75  # Valores reales: (2+2+4+6)/4 = 3.75
-        assert result["max"] == 6.0
+        assert result["average"] == 3.5  # (2 + 3 + 4 + 5) / 4; el yield ya no suma
+        assert result["max"] == 5.0
         assert result["min"] == 2.0  # El mínimo es 2.0, no 1.0
         assert result["method_count"] == 4.0
         assert result["high_essential_methods"] == 2.0  # 2 métodos >= 4 (complex y very_complex)
@@ -492,24 +492,19 @@ class TestEssentialComplexityIntegration:
         self.factory = TestEntityFactory()
 
     def test_thresholds_configuration(self):
-        """Verifica que los umbrales están correctamente configurados."""
+        """Los umbrales por defecto son los documentados y crecientes."""
         thresholds = self.metric.get_thresholds()
 
-        assert isinstance(thresholds, dict)
-        # Verificar que hay umbrales para diferentes niveles
+        assert thresholds == {"low": 2.0, "medium": 4.0, "high": 7.0}
+        assert thresholds["low"] < thresholds["medium"] < thresholds["high"]
 
     def test_interpretation_with_known_values(self):
-        """Verifica interpretación con valores conocidos."""
-        test_values = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0]
-
-        for value in test_values:
-            interpretation = self.metric.interpret(value)
-            assert isinstance(interpretation, str), (
-                f"Interpretación debe ser string para valor {value}"
-            )
-            assert len(interpretation) > 0, (
-                f"Interpretación no puede estar vacía para valor {value}"
-            )
+        """Cada valor cae en el nivel de su umbral (el umbral es el inicio del nivel)."""
+        assert self.metric.interpret(1.0) == "Baja"
+        assert self.metric.interpret(3.0) == "Media"
+        assert self.metric.interpret(6.0) == "Alta"
+        assert self.metric.interpret(7.0) == "Muy Alta"
+        assert self.metric.interpret(10.0) == "Muy Alta"
 
     def test_realistic_function_analysis(self):
         """Test con análisis de función realista."""
@@ -697,16 +692,16 @@ def generator_func(items):
             return              # +1 (excepcional)
 
         if item % 2 == 0:
-            yield item          # +1 (excepcional - yield)
+            yield item          # +0 (yield suspende y reanuda en el mismo punto)
         else:
-            yield from [item]   # +1 (excepcional - yield from)
+            yield from [item]   # +0
 """
         func = self.factory.create_function_from_code(generator_code, "generator_func")
 
         result = self.metric.calculate_function(func)
 
-        # Debe contar continue, return, yield y yield from
-        assert result >= 4.0  # Ajustado según el resultado real del análisis AST
+        # Solo cuentan continue y el return temprano: 1 + 2
+        assert result == 3.0
 
     def test_ast_analysis_with_lambda_functions(self):
         """Test análisis AST con funciones lambda."""

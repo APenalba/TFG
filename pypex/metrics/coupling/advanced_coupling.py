@@ -3,7 +3,9 @@
 import builtins
 import sys
 from collections.abc import Iterable
+from dataclasses import dataclass
 
+from pypex.metrics._ast_utils import is_interface_class
 from pypex.metrics.base import BaseMetric, aggregate_with_keys
 from pypex.metrics.thresholds import get_threshold_config, level_for_value
 from pypex.parser.code_entities import (
@@ -21,6 +23,12 @@ logger = get_logger(__name__)
 # Módulos de la biblioteca estándar (incluidos los built-in como ``_io``): las llamadas a
 # ellos no son acoplamiento con otras clases del proyecto (CBO)
 _STDLIB_MODULES = frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
+
+# Nombres de los builtins (``len``, ``print``...), calculados una sola vez
+_BUILTIN_NAMES = frozenset(dir(builtins))
+
+# Imports que no son dependencias reales del módulo (directivas del compilador)
+_NON_DEPENDENCY_MODULES = frozenset({"__future__"})
 
 # Claves con el valor representativo de cada tipo de entidad, por prioridad: CBO en las
 # clases y distancia a la secuencia principal en módulos y proyectos.
@@ -48,13 +56,22 @@ def _absolute_import_name(module: Module, imp: Import) -> str:
     return ".".join(parts)
 
 
-def _referenced_class(call: str, local_variables: Iterable[str], excluded: set[str]) -> str | None:
-    """Clase externa del proyecto a la que se dirige una llamada con receptor, o None.
+def is_builtin_call(call: str) -> bool:
+    """Indica si la llamada es a un builtin (``builtins.*`` o nombre simple de builtin)."""
+    return call == "builtins" or call.startswith("builtins.") or call in _BUILTIN_NAMES
+
+
+def _external_receiver(call: str, local_variables: Iterable[str]) -> str | None:
+    """Receptor externo de una llamada con receptor (``receptor.metodo``), o None.
+
+    El receptor es la clase (o módulo) del proyecto o de una biblioteca de terceros a la
+    que se envía el mensaje. Es None si el receptor es una variable local o un parámetro
+    del método que astroid no pudo inferir, o si es de la biblioteca estándar: esas
+    llamadas no son acoplamiento con otras clases.
 
     Args:
-        call: Llamada con receptor (``receptor.metodo``) que no es a la propia clase.
+        call: Llamada con receptor que no es a la propia clase ni a un builtin.
         local_variables: Variables locales y parámetros del método que hace la llamada.
-        excluded: Clases que no cuentan como colaboradoras (bases y la propia clase).
     """
     target = call.rsplit(".", 1)[0]
     root = target.split(".", 1)[0]
@@ -62,31 +79,137 @@ def _referenced_class(call: str, local_variables: Iterable[str], excluded: set[s
         # self.dep.metodo(): colaborador guardado en la instancia que astroid no pudo
         # inferir (las llamadas propias ya se descartaron)
         return ".".join(target.split(".", 2)[:2])
-    # Receptor local (variable o parámetro) o biblioteca estándar: no es una clase
-    # externa del proyecto
     is_local_or_stdlib = root in local_variables or root in _STDLIB_MODULES
-    return None if is_local_or_stdlib or target in excluded else target
+    return None if is_local_or_stdlib else target
 
 
-def _project_dependencies(module: Module, module_names: set[str]) -> set[str]:
-    """Módulos del proyecto importados por ``module``."""
-    resolved: set[str] = set()
+def _imported_names(imp: Import) -> list[str]:
+    """Nombres originales importados por un ``from ... import`` (sin sus alias)."""
+    original_by_alias = {alias: original for original, alias in imp.aliases.items()}
+    return [original_by_alias.get(name, name) for name in imp.names if name != "*"]
+
+
+def _longest_project_prefix(name: str, module_names: set[str]) -> str | None:
+    """Módulo del proyecto más específico que es prefijo de ``name`` (``a.b.c`` → ``a.b``)."""
+    parts = name.split(".")
+    for end in range(len(parts), 0, -1):
+        candidate = ".".join(parts[:end])
+        if candidate in module_names:
+            return candidate
+    return None
+
+
+def _import_targets(module: Module, imp: Import, module_names: set[str]) -> set[str]:
+    """Módulos del proyecto de los que depende ``module`` por la sentencia ``imp``.
+
+    ``from paquete import submodulo`` depende del submódulo, y solo del paquete
+    (``__init__``) si importa también algún nombre que no es un submódulo (o ``*``).
+    ``import a.b.c`` depende del módulo del proyecto más específico de la ruta.
+    """
+    imported = _absolute_import_name(module, imp)
+    if not imp.is_from:
+        target = _longest_project_prefix(imported, module_names)
+        return set() if target is None else {target}
+
+    names = _imported_names(imp)
+    submodules = {
+        f"{imported}.{name}" if imported else name
+        for name in names
+        if (f"{imported}.{name}" if imported else name) in module_names
+    }
+    imports_symbols = imp.is_wildcard_import or len(submodules) < len(names)
+    if imports_symbols:
+        target = _longest_project_prefix(imported, module_names) if imported else None
+        if target is not None:
+            submodules.add(target)
+    return submodules
+
+
+def _isolated_internal_targets(imported: str, imp: Import) -> list[str]:
+    """Módulos internos de un import cuando no se conocen los módulos del proyecto.
+
+    ``from . import a, b`` (sin módulo) importa submódulos del paquete: ``paquete.a`` y
+    ``paquete.b``. En el resto de casos la dependencia es el módulo importado.
+    """
+    if imp.is_from and not imp.module and imported:
+        return [f"{imported}.{name}" for name in _imported_names(imp)] or [imported]
+    return [imported] if imported else []
+
+
+@dataclass(frozen=True)
+class ModuleDependencies:
+    """Dependencias de un módulo separadas en internas (del proyecto) y externas.
+
+    Las internas son módulos del proyecto; las externas, paquetes de primer nivel de
+    terceros o de la biblioteca estándar (``import os.path`` y ``import os`` son una
+    sola dependencia, ``os``).
+    """
+
+    internal: frozenset[str]
+    external: frozenset[str]
+
+    @property
+    def efferent(self) -> int:
+        """Ce: número de dependencias distintas del módulo."""
+        return len(self.internal) + len(self.external)
+
+
+def module_dependencies(module: Module, module_names: set[str] | None = None) -> ModuleDependencies:
+    """Dependencias internas y externas de ``module``.
+
+    Args:
+        module: Módulo cuyos imports se analizan.
+        module_names: Módulos del proyecto. Sin ellos (cálculo de un módulo aislado) son
+            internos los imports relativos y los del mismo paquete de primer nivel.
+    """
+    internal: set[str] = set()
+    external: set[str] = set()
+    in_package = "." in module.name or module.is_package_init
+    package_root = module.name.split(".", 1)[0] if in_package else None
     for imp in module.imports:
         imported = _absolute_import_name(module, imp)
-        candidates = [f"{imported}.{name}" if imported else name for name in imp.names]
-        resolved.update(name for name in (imported, *candidates) if name in module_names)
-    return resolved
+        top_level = imported.split(".", 1)[0]
+        if top_level in _NON_DEPENDENCY_MODULES:
+            continue
+        if module_names is not None:
+            targets = _import_targets(module, imp, module_names)
+            if targets:
+                internal |= targets
+            elif imp.is_relative:
+                # Relativo a un módulo que no se ha analizado: sigue siendo del proyecto
+                internal.update(name for name in (imported,) if name)
+            elif top_level:
+                external.add(top_level)
+        elif imp.is_relative or (package_root is not None and top_level == package_root):
+            internal.update(_isolated_internal_targets(imported, imp))
+        elif top_level:
+            external.add(top_level)
+    internal.discard(module.name)
+    return ModuleDependencies(frozenset(internal), frozenset(external))
 
 
-def _count_afferent_coupling(modules: list[Module]) -> dict[str, int]:
+def _project_dependencies(modules: list[Module]) -> dict[str, ModuleDependencies]:
+    """Dependencias de cada módulo del proyecto, resueltas contra todos sus módulos."""
+    module_names = {module.name for module in modules}
+    return {module.name: module_dependencies(module, module_names) for module in modules}
+
+
+def _count_afferent_coupling(
+    dependencies: dict[str, ModuleDependencies],
+) -> dict[str, int]:
     """Ca de cada módulo: cuántos otros módulos del proyecto dependen de él."""
-    ca_counts = {module.name: 0 for module in modules}
-    module_names = set(ca_counts)
-    for module in modules:
-        for dep in _project_dependencies(module, module_names):
-            if dep != module.name:
+    ca_counts = dict.fromkeys(dependencies, 0)
+    for deps in dependencies.values():
+        for dep in deps.internal:
+            if dep in ca_counts:
                 ca_counts[dep] += 1
     return ca_counts
+
+
+def _martin_metrics(ca: float, ce: float, abstractness: float) -> tuple[float, float]:
+    """Inestabilidad I = Ce / (Ca + Ce) y distancia a la secuencia principal |A + I - 1|."""
+    instability = ce / (ca + ce) if ca + ce > 0 else 0.0
+    return instability, abs(abstractness + instability - 1.0)
 
 
 class AdvancedCouplingMetric(BaseMetric):
@@ -338,11 +461,7 @@ class AdvancedCouplingMetric(BaseMetric):
     @staticmethod
     def _is_builtin_call(call: str) -> bool:
         """Indica si la llamada es a un builtin (``builtins.*`` o nombre simple de builtin)."""
-        return (
-            call == "builtins"
-            or call.startswith("builtins.")
-            or ("." not in call and call in dir(builtins))
-        )
+        return is_builtin_call(call)
 
     @staticmethod
     def _is_own_class_call(call: str, own_method_names: set[str], own_prefixes: set[str]) -> bool:
@@ -381,23 +500,29 @@ class AdvancedCouplingMetric(BaseMetric):
 
         # CBO: clases base + clases externas referenciadas desde los métodos
         external_classes: set[str] = set()
-        # RFC: métodos propios + métodos externos llamados (conjunto de respuesta)
+        # RFC: métodos propios + métodos externos llamados (conjunto de respuesta); los
+        # builtins (len, print, list.append...) no amplían la respuesta de la clase
         external_methods: set[str] = set()
-        # MPC: llamadas con receptor a métodos de otros objetos
+        # MPC: llamadas con receptor a métodos de otras clases (no a variables locales
+        # sin inferir ni a la biblioteca estándar)
         mpc = 0
         excluded = base_classes_set | own_prefixes
 
         for method in cls.methods:
             for call in method.calls:
-                if self._is_own_class_call(call, own_method_names, own_prefixes):
+                if is_builtin_call(call) or self._is_own_class_call(
+                    call, own_method_names, own_prefixes
+                ):
                     continue
                 external_methods.add(call)
-                # Solo las llamadas con receptor que no son builtins cuentan para MPC y CBO
-                if "." in call and not self._is_builtin_call(call):
-                    mpc += 1
-                    target = _referenced_class(call, method.local_variables, excluded)
-                    if target is not None:
-                        external_classes.add(target)
+                if "." not in call:
+                    continue
+                receiver = _external_receiver(call, method.local_variables)
+                if receiver is None:
+                    continue
+                mpc += 1
+                if receiver not in excluded:
+                    external_classes.add(receiver)
 
         cbo = len(base_classes_set | external_classes)
         rfc = len(cls.methods) + len(external_methods)
@@ -415,7 +540,9 @@ class AdvancedCouplingMetric(BaseMetric):
         """Calcula métricas de acoplamiento avanzadas para un módulo (Ca, Ce, I, A, D).
 
         Nota: Para Ca (Afferent Coupling) se necesita información de todo el proyecto,
-        por lo que esta implementación simplificada no puede calcularlo completamente.
+        así que aquí vale 0; ``calculate_project`` lo calcula con todos los módulos. Sin
+        el proyecto, son dependencias internas los imports relativos y los del mismo
+        paquete de primer nivel.
 
         Args:
             module: Módulo a analizar.
@@ -424,32 +551,25 @@ class AdvancedCouplingMetric(BaseMetric):
             Optional[Dict[str, float]]: Métricas de acoplamiento del módulo.
         """
         logger.debug(f"Calculando acoplamiento avanzado para módulo: {module.name}")
+        return self._module_coupling(module, module_dependencies(module), ca=0)
 
-        # Ce: Efferent Coupling - módulos que este módulo importa
-        ce = len({d for d in module.dependencies if d})
-
-        # Ca: Afferent Coupling - no se puede calcular sin contexto del proyecto
-        # Se deja en 0 y se calculará en calculate_project
-        ca = 0.0
-
-        # Abstractness: clases abstractas / total de clases
+    @staticmethod
+    def _module_coupling(
+        module: Module, dependencies: ModuleDependencies, ca: int
+    ) -> dict[str, float]:
+        """Ca, Ce (interno y externo), I, A y D de un módulo con sus dependencias."""
+        # Abstractness: clases abstractas (incluidos los Protocol) / total de clases
         total_classes = len(module.classes)
-        abstract_classes = sum(1 for cls in module.classes if cls.is_abstract_class)
-        abstractness = 0.0
-        if total_classes > 0:
-            abstractness = abstract_classes / total_classes
+        abstract_classes = sum(1 for cls in module.classes if is_interface_class(cls))
+        abstractness = _mean(abstract_classes, total_classes)
 
-        # Instability: Ce / (Ca + Ce)
-        instability = 0.0
-        if ca + ce > 0:
-            instability = ce / (ca + ce)
-
-        # Distance from Main Sequence: |A + I - 1|
-        distance = abs(abstractness + instability - 1.0)
-
+        ce = dependencies.efferent
+        instability, distance = _martin_metrics(ca, ce, abstractness)
         return {
-            "ca": ca,  # Se actualizará en calculate_project
+            "ca": float(ca),
             "ce": float(ce),
+            "ce_internal": float(len(dependencies.internal)),
+            "ce_external": float(len(dependencies.external)),
             "instability": instability,
             "abstractness": abstractness,
             "distance_main_sequence": distance,
@@ -472,8 +592,9 @@ class AdvancedCouplingMetric(BaseMetric):
         """
         logger.debug(f"Calculando acoplamiento avanzado para proyecto: {project.name}")
 
-        ca_counts = _count_afferent_coupling(project.modules)
-        module_stats = self._collect_module_stats(project.modules, ca_counts)
+        dependencies = _project_dependencies(project.modules)
+        ca_counts = _count_afferent_coupling(dependencies)
+        module_stats = self._collect_module_stats(project.modules, dependencies, ca_counts)
         total_cbo, total_rfc, total_mpc = self._sum_class_metrics(project.modules)
 
         module_count = len(project.modules)
@@ -497,6 +618,8 @@ class AdvancedCouplingMetric(BaseMetric):
             "module_count": float(module_count),
             "class_count": float(class_count),
             "total_dependencies": float(sum(all_ce)),
+            "internal_dependencies": float(sum(module_stats["ce_internal"])),
+            "external_dependencies": float(sum(module_stats["ce_external"])),
             # Máximos (para identificar outliers)
             "max_ca": float(max(all_ca, default=0)),
             "max_ce": float(max(all_ce, default=0)),
@@ -504,37 +627,28 @@ class AdvancedCouplingMetric(BaseMetric):
         }
 
     def _collect_module_stats(
-        self, modules: list[Module], ca_counts: dict[str, int]
+        self,
+        modules: list[Module],
+        dependencies: dict[str, ModuleDependencies],
+        ca_counts: dict[str, int],
     ) -> dict[str, list[float]]:
-        """Reúne las métricas por módulo, recalculadas con el Ca de todo el proyecto."""
-        stats: dict[str, list[float]] = {
-            "ca": [],
-            "ce": [],
-            "instability": [],
-            "abstractness": [],
-            "distance": [],
+        """Reúne las métricas de cada módulo con el Ca y el Ce de todo el proyecto."""
+        keys = {
+            "ca": "ca",
+            "ce": "ce",
+            "ce_internal": "ce_internal",
+            "ce_external": "ce_external",
+            "instability": "instability",
+            "abstractness": "abstractness",
+            "distance": "distance_main_sequence",
         }
-
+        stats: dict[str, list[float]] = {key: [] for key in keys}
         for module in modules:
-            module_metrics = self.calculate_module(module)
-            if not module_metrics:
-                continue
-
-            ca = ca_counts.get(module.name, 0)
-            ce = module_metrics["ce"]
-
-            # Recalcular instability con Ca correcto
-            instability = ce / (ca + ce) if ca + ce > 0 else 0.0
-
-            # Recalcular distance con instability correcto
-            abstractness = module_metrics["abstractness"]
-
-            stats["ca"].append(ca)
-            stats["ce"].append(ce)
-            stats["instability"].append(instability)
-            stats["abstractness"].append(abstractness)
-            stats["distance"].append(abs(abstractness + instability - 1.0))
-
+            module_metrics = self._module_coupling(
+                module, dependencies[module.name], ca_counts.get(module.name, 0)
+            )
+            for key, component in keys.items():
+                stats[key].append(module_metrics[component])
         return stats
 
     def _sum_class_metrics(self, modules: list[Module]) -> tuple[float, float, float]:

@@ -15,6 +15,7 @@ Note:
 """
 
 import ast
+import tokenize
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +50,8 @@ def _calculate_sloc(filepath: Path, start_line: int, end_line: int) -> int:
     if not filepath or not filepath.exists():
         return 0
     try:
-        with open(filepath, encoding="utf-8") as f:
+        # tokenize.open respeta la codificación declarada (PEP 263)
+        with tokenize.open(filepath) as f:
             lines = f.readlines()
         start, end = _clamp_line_range(filepath, start_line, end_line, len(lines))
         return sum(1 for line in lines[start - 1 : end] if _is_source_line(line))

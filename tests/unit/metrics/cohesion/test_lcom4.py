@@ -659,24 +659,19 @@ class TestLCOM4Integration:
         self.factory = TestEntityFactory()
 
     def test_thresholds_configuration(self):
-        """Verifica que los umbrales están correctamente configurados."""
+        """Los umbrales por defecto son los documentados y crecientes."""
         thresholds = self.metric.get_thresholds()
 
-        assert isinstance(thresholds, dict)
-        # Verificar que hay umbrales para diferentes niveles
+        assert thresholds == {"low": 2.0, "medium": 3.0, "high": 4.0}
+        assert thresholds["low"] < thresholds["medium"] < thresholds["high"]
 
     def test_interpretation_with_known_values(self):
-        """Verifica interpretación con valores conocidos."""
-        test_values = [1.0, 2.0, 3.0, 4.0, 5.0]
-
-        for value in test_values:
-            interpretation = self.metric.interpret(value)
-            assert isinstance(interpretation, str), (
-                f"Interpretación debe ser string para valor {value}"
-            )
-            assert len(interpretation) > 0, (
-                f"Interpretación no puede estar vacía para valor {value}"
-            )
+        """Cada valor cae en el nivel de su umbral (el umbral es el inicio del nivel)."""
+        assert self.metric.interpret(1.0) == "Baja"
+        assert self.metric.interpret(2.0) == "Media"
+        assert self.metric.interpret(3.0) == "Alta"
+        assert self.metric.interpret(4.0) == "Muy Alta"
+        assert self.metric.interpret(7.0) == "Muy Alta"
 
     def test_realistic_class_analysis(self):
         """Test con análisis de clase realista."""

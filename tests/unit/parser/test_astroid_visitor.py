@@ -126,7 +126,8 @@ class TestModuleEntity:
         mod = analyze(FUNCS_SRC)
         assert (mod.name, mod.line_start, mod.line_end) == ("sample", 1, 18)
         assert mod.docstring.startswith("Modulo de ejemplo.")
-        assert (mod.docstring_sloc, mod.comment_sloc) == (3, 1)
+        # El docstring ocupa 4 líneas físicas (incluida la del cierre ``"""``)
+        assert (mod.docstring_sloc, mod.comment_sloc) == (4, 1)
         assert [f.name for f in mod.functions] == ["helper", "documented"]
         assert mod.classes == []
 
@@ -482,7 +483,7 @@ def by_subscript():
         decs = _func(mod, "decorated").decorators
         assert [(d.name, d.args, d.line_start) for d in decs] == [
             ("deco", [], 8),
-            ("functools.lru_cache", [], 9),
+            ("functools.lru_cache", ["maxsize=None"], 9),
             ("functools.partial", ["print", "'x'", "1"], 10),
         ]
         assert _func(mod, "by_subscript").decorators[0].name == "reg['k']"

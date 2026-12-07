@@ -10,18 +10,50 @@ from pypex.services.logging_service import get_logger
 logger = get_logger(__name__)
 
 
-def _is_in_tail_position(return_node: astroid_nodes.Return, stmts: list) -> bool:
-    """Indica si ``return_node`` es la última sentencia ejecutada de ``stmts``.
+# Saltos que rompen la estructura del flujo de control. ``yield`` no está: suspende la
+# función y la reanuda en el mismo punto, sin alterar la estructura del grafo.
+_UNSTRUCTURED_JUMP_NODES = (astroid_nodes.Break, astroid_nodes.Continue, astroid_nodes.Raise)
 
-    Solo se mira la última sentencia del bloque; si es una estructura con ramas se
-    comprueba recursivamente la cola de cada rama. Los bucles nunca son posición final.
+
+def _tail_return_ids(stmts: list) -> set[int]:
+    """Identificadores de los ``return`` en posición final de ``stmts``.
+
+    Un ``return`` está en posición final si es la última sentencia del bloque o, si la
+    última sentencia es una estructura con ramas, si está en posición final de alguna
+    rama. Los bucles nunca son posición final. Se recorre solo la cola de cada bloque.
     """
-    if not stmts:
-        return False
-    last = stmts[-1]
-    return last is return_node or any(
-        _is_in_tail_position(return_node, block) for block in _tail_blocks(last)
-    )
+    tail_ids: set[int] = set()
+    pending = [stmts]
+    while pending:
+        block = pending.pop()
+        if not block:
+            continue
+        last = block[-1]
+        if isinstance(last, astroid_nodes.Return):
+            tail_ids.add(id(last))
+        pending.extend(_tail_blocks(last))
+    return tail_ids
+
+
+def _is_in_tail_position(return_node: astroid_nodes.Return, stmts: list) -> bool:
+    """Indica si ``return_node`` es la última sentencia ejecutada de ``stmts``."""
+    return id(return_node) in _tail_return_ids(stmts)
+
+
+def _try_tail_blocks(stmt: astroid_nodes.Try | astroid_nodes.TryStar) -> list[list]:
+    """Bloques de un ``try`` que terminan la sentencia.
+
+    Con ``finally``, el último código que se ejecuta es siempre el del ``finally``: un
+    ``return`` en otra rama lo salta y no es final. Sin ``finally``, terminan los
+    ``except`` y el ``else``; el cuerpo del ``try`` solo si no hay ``else`` (un ``return``
+    en el cuerpo salta el ``else``).
+    """
+    if stmt.finalbody:
+        return [stmt.finalbody]
+    handlers = [handler.body for handler in stmt.handlers]
+    if stmt.orelse:
+        return [*handlers, stmt.orelse]
+    return [stmt.body, *handlers]
 
 
 def _tail_blocks(stmt: astroid_nodes.NodeNG) -> list[list]:
@@ -38,8 +70,7 @@ def _tail_blocks(stmt: astroid_nodes.NodeNG) -> list[list]:
         case astroid_nodes.With():
             return [stmt.body]
         case astroid_nodes.Try() | astroid_nodes.TryStar():
-            handlers = [handler.body for handler in stmt.handlers]
-            return [stmt.body, *handlers, stmt.orelse, stmt.finalbody]
+            return _try_tail_blocks(stmt)
         case _:
             return []
 
@@ -78,10 +109,13 @@ class EssentialComplexityMetric(BaseMetric):
 
     ### Elementos que contribuyen:
     - **Elementos excepcionales**: is_exceptional_flow = True
-    - **Return statements**: return fuera del final de función
+    - **Return statements**: return fuera del final de función (un return en el
+      ``try`` con ``else`` o ``finally`` tampoco es final: salta esos bloques)
     - **Break/Continue**: en bucles anidados
     - **Raise statements**: manejo de excepciones no estructurado
-    - **Yield expressions**: en lugares no esperados
+
+    ``yield`` y ``yield from`` no cuentan: suspenden la función y la reanudan en el mismo
+    punto, sin saltar a otra parte del grafo de control.
 
     ## Interpretación de valores:
 
@@ -199,34 +233,21 @@ class EssentialComplexityMetric(BaseMetric):
         Returns:
             int: Número de elementos de flujo excepcional.
         """
+        body = list(iter_function_body(func_node))
+        # Los return finales se localizan una sola vez por función
+        tail_returns = _tail_return_ids(body)
         exceptional_count = 0
-
-        def count_exceptional_elements(node):
-            nonlocal exceptional_count
+        pending = list(body)
+        while pending:
+            node = pending.pop()
             if isinstance(node, _NESTED_DEF_NODES):
-                return
-
-            if isinstance(
-                node,
-                (
-                    astroid_nodes.Break,
-                    astroid_nodes.Continue,
-                    astroid_nodes.Raise,
-                    astroid_nodes.Yield,
-                    astroid_nodes.YieldFrom,
-                ),
-            ):
+                continue
+            if isinstance(node, _UNSTRUCTURED_JUMP_NODES):
                 exceptional_count += 1
-            elif isinstance(node, astroid_nodes.Return):
+            elif isinstance(node, astroid_nodes.Return) and id(node) not in tail_returns:
                 # Un return en posición final no rompe la estructura
-                if not self._is_final_return(node, func_node):
-                    exceptional_count += 1
-
-            for child in node.get_children():
-                count_exceptional_elements(child)
-
-        for stmt in iter_function_body(func_node):
-            count_exceptional_elements(stmt)
+                exceptional_count += 1
+            pending.extend(node.get_children())
 
         return exceptional_count
 

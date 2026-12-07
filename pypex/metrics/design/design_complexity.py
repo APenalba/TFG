@@ -2,7 +2,11 @@
 
 from astroid import nodes
 
-from pypex.metrics._ast_utils import _COMPREHENSION_NODES, _NESTED_DEF_NODES
+from pypex.metrics._ast_utils import (
+    _COMPREHENSION_NODES,
+    _NESTED_DEF_NODES,
+    is_irrefutable_pattern,
+)
 from pypex.metrics.base import BaseMetric
 from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
@@ -10,6 +14,57 @@ from pypex.services.logging_service import get_logger
 logger = get_logger(__name__)
 
 _TRY_NODES = (nodes.Try, nodes.TryStar)
+
+
+def _call_containment(roots: list[nodes.NodeNG]) -> dict[int, bool]:
+    """Indica, para cada nodo (por ``id``), si su subárbol contiene una llamada.
+
+    Un único recorrido en postorden (O(N)): cada nodo combina el resultado de sus hijos.
+    No se entra en funciones ni clases anidadas (tienen su propio iv(G)); las lambdas
+    en línea sí se recorren porque son parte de la expresión.
+    """
+    contains: dict[int, bool] = {}
+    pending: list[tuple[nodes.NodeNG, bool]] = [(root, False) for root in roots]
+    while pending:
+        node, children_done = pending.pop()
+        if isinstance(node, _NESTED_DEF_NODES):
+            contains[id(node)] = False
+            continue
+        children = list(node.get_children())
+        if not children_done:
+            pending.append((node, True))
+            pending.extend((child, False) for child in children)
+            continue
+        contains[id(node)] = isinstance(node, nodes.Call) or any(
+            contains.get(id(child), False) for child in children
+        )
+    return contains
+
+
+def _governed_tests(node: nodes.NodeNG) -> list[nodes.NodeNG]:
+    """Condiciones de ``node`` que deciden si se ejecuta el resto de la construcción.
+
+    La condición de ``if``/``while``/expresión condicional, la guarda de un ``case`` y
+    los filtros ``if`` de una comprensión.
+    """
+    match node:
+        case nodes.If() | nodes.While() | nodes.IfExp():
+            return [node.test]
+        case nodes.MatchCase():
+            return [node.guard] if node.guard is not None else []
+        case nodes.Comprehension():
+            return list(node.ifs)
+        case _:
+            return []
+
+
+def _decision_owner(node: nodes.NodeNG) -> nodes.NodeNG:
+    """Construcción cuyas llamadas gobiernan las condiciones de ``node``.
+
+    Los filtros ``if`` cuelgan de cada ``for`` (``Comprehension``) de una comprensión,
+    pero la decisión es de la comprensión entera.
+    """
+    return node.parent if isinstance(node, nodes.Comprehension) else node
 
 
 def _branch_count(node: nodes.NodeNG) -> int:
@@ -23,7 +78,7 @@ def _branch_count(node: nodes.NodeNG) -> int:
         case nodes.If() | nodes.IfExp() | nodes.For() | nodes.While():  # For incluye AsyncFor
             return 1
         case nodes.MatchCase():
-            irrefutable = isinstance(node.pattern, nodes.MatchAs) and node.pattern.pattern is None
+            irrefutable = is_irrefutable_pattern(node.pattern)
             return (0 if irrefutable else 1) + (1 if node.guard is not None else 0)
         case nodes.BoolOp():
             return max(len(node.values) - 1, 0)
@@ -66,7 +121,9 @@ class DesignComplexityMetric(BaseMetric):
       tiene guarda (``if``) y contiene llamadas
     - Comprensiones y generadores: +1 por cada ``if`` del filtro si la comprensión
       contiene llamadas
-    - Operadores booleanos (``and`` / ``or``): +(operandos - 1) si contienen llamadas
+    - Operadores booleanos (``and`` / ``or``): +(operandos - 1) si contienen llamadas o
+      si forman la condición de una construcción que gobierna llamadas
+      (``if a and b: guardar()`` suma 2: el ``if`` y el ``and``)
 
     Las funciones, lambdas y clases anidadas no se recorren: tienen su propio iv(G).
 
@@ -146,42 +203,79 @@ class DesignComplexityMetric(BaseMetric):
         if root is None:
             return 1.0
 
+        roots = [root.body] if isinstance(root, nodes.Lambda) else list(root.body)
+        # Un recorrido calcula qué subárboles llaman; otro, de arriba abajo, cuenta las
+        # decisiones sabiendo si cada expresión es condición de una construcción que llama
+        contains_call = _call_containment(roots)
         decisions = 0
-        stack = [root.body] if isinstance(root, nodes.Lambda) else list(root.body)
+        stack: list[tuple[nodes.NodeNG, bool]] = [(node, False) for node in roots]
         while stack:
-            node = stack.pop()
+            node, governed = stack.pop()
             if isinstance(node, _NESTED_DEF_NODES):
                 continue
-            decisions += self._decision_points(node)
-            stack.extend(node.get_children())
+            decisions += self._decision_points(node, contains_call, governed)
+            stack.extend(self._children_with_governance(node, contains_call, governed))
 
         return float(1 + decisions)
 
-    def _decision_points(self, node: nodes.NodeNG) -> int:
-        """Puntos de decisión que aporta ``node`` y que contienen o gobiernan llamadas."""
-        if isinstance(node, _TRY_NODES):
-            return self._try_decision_points(node)
-        branches = _branch_count(node)
-        return branches if branches and self._contains_call(node) else 0
+    @staticmethod
+    def _children_with_governance(
+        node: nodes.NodeNG, contains_call: dict[int, bool], governed: bool
+    ) -> list[tuple[nodes.NodeNG, bool]]:
+        """Hijos de ``node`` y si forman parte de una condición que gobierna llamadas.
 
-    def _try_decision_points(self, node: nodes.Try | nodes.TryStar) -> int:
+        Una condición gobierna llamadas si su construcción las contiene; las subexpresiones
+        de una condición gobernada (``not (a and b)``) también lo están.
+        """
+        owner_calls = contains_call.get(id(_decision_owner(node)), False)
+        governing_ids = {id(test) for test in _governed_tests(node)} if owner_calls else set()
+        return [
+            (child, id(child) in governing_ids or (governed and not child.is_statement))
+            for child in node.get_children()
+        ]
+
+    def _decision_points(
+        self,
+        node: nodes.NodeNG,
+        contains_call: dict[int, bool] | None = None,
+        governed: bool = False,
+    ) -> int:
+        """Puntos de decisión que aporta ``node`` y que contienen o gobiernan llamadas.
+
+        Args:
+            node: Nodo a evaluar.
+            contains_call: Resultado de ``_call_containment`` (se calcula si falta).
+            governed: Si ``node`` forma parte de la condición de una construcción que llama.
+        """
+        if contains_call is None:
+            contains_call = _call_containment([node])
+        if isinstance(node, _TRY_NODES):
+            return self._try_decision_points(node, contains_call)
+        branches = _branch_count(node)
+        if not branches:
+            return 0
+        if contains_call.get(id(node), False):
+            return branches
+        # Un and/or sin llamadas cuenta si es la condición que decide una llamada
+        return branches if governed and isinstance(node, nodes.BoolOp) else 0
+
+    @staticmethod
+    def _try_decision_points(
+        node: nodes.Try | nodes.TryStar, contains_call: dict[int, bool]
+    ) -> int:
         """Cada ``except`` cuenta si el bloque protegido (``try``/``else``) o él mismo llama."""
-        protected_calls = any(self._contains_call(s) for s in (*node.body, *node.orelse))
+        protected_calls = any(
+            contains_call.get(id(stmt), False) for stmt in (*node.body, *node.orelse)
+        )
         return sum(
-            1 for handler in node.handlers if protected_calls or self._contains_call(handler)
+            1
+            for handler in node.handlers
+            if protected_calls or contains_call.get(id(handler), False)
         )
 
     def _contains_call(self, node: nodes.NodeNG) -> bool:
         """Indica si el subárbol contiene una llamada, sin entrar en funciones o clases anidadas."""
-        stack = [node]
-        while stack:
-            current = stack.pop()
-            if isinstance(current, nodes.Call):
-                return True
-            if isinstance(current, _NESTED_DEF_NODES):
-                continue
-            stack.extend(current.get_children())
-        return False
+        return _call_containment([node]).get(id(node), False)
 
     def calculate_class(self, cls: Class) -> dict[str, float]:
         """Calcula estadísticas de complejidad de diseño para una clase."""

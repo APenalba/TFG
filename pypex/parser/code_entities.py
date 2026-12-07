@@ -71,6 +71,35 @@ class DecoratorEntity:
     line_end: int = 0
 
 
+def _parameter_text(param: Parameter) -> str:
+    """Texto de un parámetro con su prefijo (``*``/``**``), anotación y valor por defecto."""
+    prefix = "**" if param.is_variadic_keyword else "*" if param.is_variadic_positional else ""
+    text = f"{prefix}{param.name}"
+    if param.annotation:
+        text += f": {param.annotation}"
+    if param.default_value is not None:
+        text += f" = {param.default_value}"
+    return text
+
+
+def _signature_parts(parameters: list[Parameter]) -> list[str]:
+    """Parámetros de una firma como texto, con los marcadores ``/`` y ``*`` necesarios."""
+    parts: list[str] = []
+    seen_posonly = seen_star = False
+    for param in parameters:
+        if seen_posonly and not param.is_positional_only:
+            parts.append("/")
+            seen_posonly = False
+        if param.is_keyword_only and not seen_star:
+            parts.append("*")
+        seen_star = seen_star or param.is_keyword_only or param.is_variadic_positional
+        seen_posonly = seen_posonly or param.is_positional_only
+        parts.append(_parameter_text(param))
+    if seen_posonly:
+        parts.append("/")
+    return parts
+
+
 @dataclass
 class Function(CodeEntity):
     """Representa una función o método en el código fuente."""
@@ -105,16 +134,13 @@ class Function(CodeEntity):
 
     @property
     def signature(self) -> str:
-        """Genera una representación en cadena de la firma de la función."""
-        params_str_list = []
-        for p in self.parameters:
-            param_str = p.name
-            if p.annotation:
-                param_str += f": {p.annotation}"
-            if p.default_value is not None:
-                param_str += f" = {p.default_value}"
-            params_str_list.append(param_str)
+        """Genera una representación en cadena de la firma de la función.
 
+        Conserva los marcadores de la firma original: ``/`` tras los parámetros solo
+        posicionales, ``*args`` y ``**kwargs`` y un ``*`` suelto antes de los parámetros
+        solo por nombre cuando no hay ``*args``.
+        """
+        params_str_list = _signature_parts(self.parameters)
         signature_str = (
             f"{'async ' if self.is_async else ''}def {self.name}({', '.join(params_str_list)})"
         )

@@ -28,6 +28,7 @@ from pypex.parser._astroid_helpers import (
     decorator_parts,
     decorator_qname,
     defined_instance_attributes,
+    docstring_line_count,
     docstring_text,
     function_signature_fields,
     future_imports,
@@ -36,6 +37,7 @@ from pypex.parser._astroid_helpers import (
     iter_scope_statements,
     module_variables,
     parent_line_number,
+    read_source_lines,
 )
 from pypex.parser.code_entities import (
     Class,
@@ -79,8 +81,8 @@ class AstroidNodeVisitor:
 
         if self.source_lines_cache is None and self.file_path and self.file_path.exists():
             try:
-                with open(self.file_path, encoding="utf-8") as f:
-                    self.source_lines_cache = f.readlines()
+                # Respeta la codificación declarada en el archivo (PEP 263)
+                self.source_lines_cache = read_source_lines(self.file_path)
                 logger.debug(
                     f"Cache de líneas de código creado: {len(self.source_lines_cache)} líneas"
                 )
@@ -189,14 +191,13 @@ class AstroidNodeVisitor:
         entity_node: astroid_nodes.NodeNG,
         entity_docstring_node: astroid_nodes.Const | None,
     ) -> dict[str, int]:
-        docstring_sloc = 0
         docstring_lines = range(0)
         if entity_docstring_node and isinstance(entity_docstring_node.value, str):
-            docstring_sloc = len(entity_docstring_node.value.splitlines())
             docstring_lines = range(
                 self._get_line_number(entity_docstring_node, "lineno", -1),
                 self._get_line_number(entity_docstring_node, "end_lineno", -1) + 1,
             )
+        docstring_sloc = docstring_line_count(entity_docstring_node, docstring_lines)
 
         counts = count_source_lines(
             self._entity_source_lines(entity_node),
