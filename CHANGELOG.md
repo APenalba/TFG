@@ -38,12 +38,26 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 - **`--sarif-min-level medium|high|very_high`** (y la clave `sarif_min_level`): nivel mínimo de los
   resultados del reporte SARIF, para que el *code scanning* de CI muestre solo los hallazgos graves
   (`-f sarif --sarif-min-level high`).
+- **Formato JUnit XML** (`-f junit`, requiere `--output`): `JUnitReporter` (solo biblioteca estándar) genera
+  un informe de tests para Jenkins, GitLab CI y Azure DevOps: `<testsuites name="PyPex">`, una
+  `<testsuite>` por archivo, un `<testcase>` por entidad, `<failure type="complexity">` con las métricas
+  que alcanzan el nivel mínimo (los mismos umbrales que SARIF), `<error type="parse_error">` para los
+  archivos no analizables y una suite adicional con los errores globales graves. Las rutas son relativas al
+  directorio de trabajo y se sustituyen los caracteres que XML 1.0 no admite.
+- **`--junit-min-level medium|high|very_high`** (y la clave `junit_min_level`): nivel mínimo para que una
+  entidad sea un test fallido en el reporte JUnit (por defecto, `high`). Como `--sarif-min-level`, se
+  valida sin distinguir mayúsculas y se ignora con un aviso si el formato no es `junit`.
+- **`ConsoleReporter(width=None)`** detecta el ancho de la terminal (limitado a `[60, 140]`); el valor por
+  defecto sigue siendo 80 columnas.
 - **Recorrido recursivo de resultados**: `EntityAnalysisResult.walk()` y
   `FileAnalysisResult.iter_entities()` recorren las entidades a cualquier profundidad; los errores, los
   puntos críticos y las ubicaciones de `--fail-on` los usan.
 
 ### Cambiado
 
+- `print_error()` de los servicios de presentación escribe en `stderr` (Rich usa una consola de errores
+  propia, `Console(stderr=True)`), de modo que los errores nunca se mezclan con un reporte escrito en stdout
+  (p. ej. `-f markdown >> "$GITHUB_STEP_SUMMARY"`).
 - La recomendación general ya no suma las entidades de cada métrica: con listas de entidades cuenta
   las entidades problemáticas distintas (4 entidades que fallan 3 métricas son 4, no 12) y, con solo
   conteos por métrica, habla de incidencias («12 incidencias en 3 métricas»).

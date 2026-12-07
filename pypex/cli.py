@@ -6,7 +6,7 @@ y genera reportes detallados sobre la calidad y mantenibilidad del código.
 
 Características principales:
 - 17 métricas de complejidad diferentes
-- Múltiples formatos de reporte (HTML, JSON, SARIF, Markdown y consola)
+- Múltiples formatos de reporte (HTML, JSON, SARIF, JUnit XML, Markdown y consola)
 - Análisis a nivel de función, clase, módulo y proyecto
 - Configuración flexible con perfiles de umbrales
 - Filtros y exclusiones personalizables
@@ -29,6 +29,9 @@ Ejemplos de uso:
     pypex analyze -f sarif -o pypex.sarif ./src
     pypex analyze -f sarif --sarif-min-level high -o pypex.sarif ./src
     pypex analyze -f markdown ./src >> "$GITHUB_STEP_SUMMARY"
+
+    # JUnit XML para Jenkins, GitLab CI o Azure DevOps
+    pypex analyze -f junit --junit-min-level medium -o pypex-junit.xml ./src
 
     # Análisis en paralelo con 4 procesos
     pypex analyze --jobs 4 ./src
@@ -71,7 +74,7 @@ from pypex.services.logging_service import (
 
 logger = get_logger(__name__)
 
-_FORMATS = ("html", "json", "console", "sarif", "markdown")
+_FORMATS = ("html", "json", "console", "sarif", "markdown", "junit")
 # Formatos que se escriben a stdout si no se indica ``--output``; el resto lo exige
 _STDOUT_FORMATS = ("console", "markdown")
 _THRESHOLD_PROFILES = ("strict", "normal", "permissive")
@@ -81,8 +84,12 @@ _VERBOSITY_LEVELS = ("quiet", "normal", "verbose", "debug")
 # ``v < low``: Baja | ``v < medium``: Media | ``v < high``: Alta | ``v >= high``: Muy alta
 _FAIL_ON_THRESHOLD_LEVELS = {"medium": "low", "high": "medium", "very_high": "high"}
 _FAIL_ON_LEVELS = tuple(_FAIL_ON_THRESHOLD_LEVELS)
-# Niveles PyPex mínimos de ``--sarif-min-level`` (los de ``SARIFReporter``)
+# Niveles PyPex mínimos de ``--sarif-min-level`` y ``--junit-min-level`` (los de
+# ``SARIFReporter`` y ``JUnitReporter``)
 _SARIF_MIN_LEVELS = _FAIL_ON_LEVELS
+_JUNIT_MIN_LEVELS = _FAIL_ON_LEVELS
+# Formato -> ajuste de ``_AnalysisSettings`` con el ``min_level`` de su reporter
+_MIN_LEVEL_SETTINGS = {"sarif": "sarif_min_level", "junit": "junit_min_level"}
 
 # Entidades o errores que se detallan como máximo en el mensaje de una puerta fallida
 _GATE_DETAIL_LIMIT = 5
@@ -147,6 +154,7 @@ _STR_CONFIG_KEYS = (
     "log_file",
     "fail_on",
     "sarif_min_level",
+    "junit_min_level",
 )
 _STR_LIST_CONFIG_KEYS = ("ignore_patterns", "metrics", "exclude_metrics")
 
@@ -320,7 +328,7 @@ def main(verbose: bool, log_file: str | None = None):
     🎯 CARACTERÍSTICAS PRINCIPALES:
     • 17 métricas de complejidad diferentes (ciclomática, cognitiva, etc.)
     • Análisis multi-nivel: función, clase, módulo y proyecto
-    • Múltiples formatos de salida: HTML, JSON, SARIF, Markdown y consola
+    • Múltiples formatos de salida: HTML, JSON, SARIF, JUnit XML, Markdown y consola
     • Configuración flexible con archivos YAML/JSON o pyproject.toml ([tool.pypex])
     • Puertas de calidad para CI/CD (--fail-on, --min-score, --strict-parse)
     • Perfiles de umbrales personalizables (strict/normal/permissive)
@@ -393,6 +401,12 @@ class _AnalysisSettings:
     gates: _QualityGates = _QualityGates()
     jobs: int = 1
     sarif_min_level: str | None = None
+    junit_min_level: str | None = None
+
+    def min_level_for(self, output_format: str) -> str | None:
+        """``min_level`` configurado para el reporter de ``output_format`` (o None)."""
+        setting = _MIN_LEVEL_SETTINGS.get(output_format)
+        return None if setting is None else getattr(self, setting)
 
 
 def _require_python_path(path: str) -> None:
@@ -464,6 +478,7 @@ _CHOICE_OPTIONS: dict[str, tuple[tuple[str, ...], str]] = {
     "verbosity": (_VERBOSITY_LEVELS, "Verbosidad inválida"),
     "fail_on": (_FAIL_ON_LEVELS, "Nivel de fail_on inválido"),
     "sarif_min_level": (_SARIF_MIN_LEVELS, "Nivel de sarif_min_level inválido"),
+    "junit_min_level": (_JUNIT_MIN_LEVELS, "Nivel de junit_min_level inválido"),
 }
 
 
@@ -510,6 +525,7 @@ def _resolve_settings(ctx: click.Context, file_config: dict[str, Any]) -> _Analy
         # ``--jobs`` no tiene valor por defecto en Click para que el archivo pueda fijarlo
         jobs=_resolve_option(ctx, file_config, "jobs") or 1,
         sarif_min_level=_resolve_optional_choice(ctx, file_config, "sarif_min_level"),
+        junit_min_level=_resolve_optional_choice(ctx, file_config, "junit_min_level"),
     )
 
 
@@ -605,11 +621,17 @@ def _apply_settings(settings: _AnalysisSettings) -> None:
     logger.info(
         f"Usando perfil de umbrales: {settings.thresholds_profile} (para selección de análisis)"
     )
-    if settings.sarif_min_level and settings.output_format != "sarif":
-        logger.warning(
-            f"--sarif-min-level solo aplica al formato sarif; se ignora con "
-            f"'{settings.output_format}'"
-        )
+    _warn_unused_min_levels(settings)
+
+
+def _warn_unused_min_levels(settings: _AnalysisSettings) -> None:
+    """Avisa de los ``--<formato>-min-level`` indicados para otro formato de reporte."""
+    for output_format in _MIN_LEVEL_SETTINGS:
+        if output_format != settings.output_format and settings.min_level_for(output_format):
+            logger.warning(
+                f"--{output_format}-min-level solo aplica al formato {output_format}; "
+                f"se ignora con '{settings.output_format}'"
+            )
 
 
 def _resolve_ignore_patterns(cli_ignore: tuple, file_config: dict[str, Any]) -> Any:
@@ -700,9 +722,8 @@ def _run_analysis(
 
 def _reporter_options(settings: _AnalysisSettings) -> dict[str, Any]:
     """Argumentos adicionales del reporter del formato elegido."""
-    if settings.output_format == "sarif" and settings.sarif_min_level:
-        return {"min_level": settings.sarif_min_level}
-    return {}
+    min_level = settings.min_level_for(settings.output_format)
+    return {"min_level": min_level} if min_level else {}
 
 
 def _write_report(
@@ -974,9 +995,9 @@ def _analyze_path(ctx: click.Context, path: str) -> list[str]:
     "-o",
     default=None,
     help=(
-        "Archivo de salida del reporte. Obligatorio con los formatos html, json y sarif; "
-        "con console (sin colores) y markdown guarda el reporte en el archivo en lugar "
-        "de escribirlo en la salida estándar."
+        "Archivo de salida del reporte. Obligatorio con los formatos html, json, sarif y "
+        "junit; con console (sin colores) y markdown guarda el reporte en el archivo en "
+        "lugar de escribirlo en la salida estándar."
     ),
     metavar="ARCHIVO",
 )
@@ -1090,6 +1111,15 @@ def _analyze_path(ctx: click.Context, path: str) -> list[str]:
         "(por defecto, medium). Solo aplica con --format sarif."
     ),
 )
+@click.option(
+    "--junit-min-level",
+    default=None,
+    type=click.Choice(_JUNIT_MIN_LEVELS, case_sensitive=False),
+    help=(
+        "Nivel de complejidad mínimo para que una entidad sea un test fallido en el "
+        "reporte JUnit XML (por defecto, high). Solo aplica con --format junit."
+    ),
+)
 @click.pass_context
 def analyze(ctx: click.Context, path: str, **_options: Any):
     """📊 Analiza código Python y genera reportes de complejidad.
@@ -1119,6 +1149,11 @@ def analyze(ctx: click.Context, path: str, **_options: Any):
       pypex analyze -f markdown ./src >> "$GITHUB_STEP_SUMMARY"
 
     \b
+    JUnit XML para Jenkins, GitLab CI o Azure DevOps:
+      pypex analyze -f junit -o pypex-junit.xml ./src
+      pypex analyze -f junit --junit-min-level medium -o pypex-junit.xml ./src
+
+    \b
     Análisis en paralelo (varios procesos):
       pypex analyze --jobs 4 ./src
 
@@ -1143,6 +1178,7 @@ def analyze(ctx: click.Context, path: str, **_options: Any):
     • html: Reporte web interactivo con gráficos y navegación (requiere --output)
     • json: Datos estructurados para procesamiento automático (requiere --output)
     • sarif: SARIF 2.1.0 para GitHub code scanning y otros visores (requiere --output)
+    • junit: JUnit XML para Jenkins, GitLab CI y Azure DevOps (requiere --output)
     • markdown: Resumen GFM para PRs y $GITHUB_STEP_SUMMARY (stdout sin --output)
     • console: Reporte formateado en la terminal con colores e iconos (por defecto)
 

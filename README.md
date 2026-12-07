@@ -43,7 +43,7 @@
 
 PyPex is a static code analyzer for Python that computes 17 complexity, size, coupling, cohesion, and design
 metrics over the [astroid](https://github.com/pylint-dev/astroid) AST, and presents them in the console, as
-JSON, SARIF, or Markdown, or as a self-contained HTML report. Originally created as a Bachelor's Thesis (TFG) at the University of
+JSON, SARIF, JUnit XML, or Markdown, or as a self-contained HTML report. Originally created as a Bachelor's Thesis (TFG) at the University of
 Barcelona, it can be used both as a command-line tool and as a Python library.
 
 Use cases:
@@ -51,7 +51,8 @@ Use cases:
 - Pinpoint functions, classes, and modules that are good candidates for refactoring.
 - Check project complexity against configurable thresholds.
 - Gate CI pipelines on complexity level, quality score, or parse errors (`--fail-on`, `--min-score`, `--strict-parse`).
-- Publish findings to GitHub code scanning (SARIF) or a pull request / job summary (Markdown).
+- Publish findings to GitHub code scanning (SARIF), Jenkins / GitLab CI test reports (JUnit XML), or a pull
+  request / job summary (Markdown).
 - Export structured JSON data for external tooling.
 
 ---
@@ -60,7 +61,7 @@ Use cases:
 
 - **17 metrics** grouped into structural complexity, Python-specific constructs, size, coupling & cohesion, and design. Each metric documents exactly what it counts and how it differs from other tools (see [Metrics Methodology](#metrics-methodology)).
 - **Four analysis levels**: function/method, class, module, and project. Not every metric applies at every level; the [Available Metrics](#available-metrics) tables specify each one.
-- **Five output formats**: console (ANSI colors and four verbosity levels), JSON, SARIF 2.1.0 (GitHub code scanning), GitHub-flavored Markdown (PR comments and `$GITHUB_STEP_SUMMARY`), and a self-contained HTML report with inline SVG charts and CSV export.
+- **Six output formats**: console (ANSI colors and four verbosity levels), JSON, SARIF 2.1.0 (GitHub code scanning), JUnit XML (Jenkins, GitLab CI, Azure DevOps), GitHub-flavored Markdown (PR comments and `$GITHUB_STEP_SUMMARY`), and a self-contained HTML report with inline SVG charts and CSV export.
 - **CI quality gates**: `--fail-on`, `--min-score`, and `--strict-parse` exit with code 1 after writing the report.
 - **Configurable thresholds** per metric (`low`/`medium`/`high`) and three built-in profiles (`strict`, `normal`, `permissive`).
 - **Flexible configuration** via YAML, JSON, or `pyproject.toml` (`[tool.pypex]`), discovered automatically from the analyzed path, plus CLI flags (CLI flags take precedence).
@@ -114,6 +115,9 @@ pypex analyze --format json --output metrics.json ./src
 pypex analyze --format sarif --output pypex.sarif ./src
 pypex analyze --format markdown ./src >> "$GITHUB_STEP_SUMMARY"
 
+# JUnit XML for Jenkins / GitLab CI test reports
+pypex analyze --format junit --output pypex-junit.xml ./src
+
 # CI quality gates: exit code 1 if any gate fails
 pypex analyze --fail-on high --min-score 80 --strict-parse ./src
 
@@ -132,10 +136,31 @@ pypex analyze --ignore "**/tests/**" --ignore "**/migrations/**" ./src
 pypex thresholds
 ```
 
-Output of `pypex analyze --verbosity quiet pypex` on this repository:
+Output of `pypex analyze pypex` on this repository (excerpt; no entity reaches the `high` level, so
+`--fail-on high` passes and the JUnit report has 0 failures):
 
 ```text
-✅ pypex: 76/76 archivos, 19453 LOC, Calidad: 100.0/100
+════════════════════════════════════════════════════════════════════════════════
+                      🔍 Reporte de análisis PyPex - pypex
+════════════════════════════════════════════════════════════════════════════════
+
+📊 Resumen:
+   Archivos analizados: 82 | Correctos: 82 | Fallidos: 0 | Tasa de éxito: 100.0%
+   Total LOC: 23,411 | Tiempo de análisis: 4.49s
+
+💎 Puntuación de calidad: 100.0/100 (Excelente)
+...
+📁 Resumen de archivos:
+   ✅ Archivos sin problemas (82):
+...
+✅ ¡Excelente! No hay recomendaciones.
+...
+```
+
+With `--verbosity quiet`:
+
+```text
+✅ pypex: 82/82 archivos, 23411 LOC, Calidad: 100.0/100
 ```
 
 ---
@@ -386,8 +411,8 @@ pypex analyze [OPTIONS] PATH
 
 | Option | Description |
 |--------|-------------|
-| `-o`, `--output FILE` | Output file path. Required for `html`, `json`, and `sarif`; with `console` (plain text, no ANSI colors) or `markdown`, writes to the file instead of stdout |
-| `-f`, `--format` | `console` (default), `html`, `json`, `sarif`, or `markdown` |
+| `-o`, `--output FILE` | Output file path. Required for `html`, `json`, `sarif`, and `junit`; with `console` (plain text, no ANSI colors) or `markdown`, writes to the file instead of stdout |
+| `-f`, `--format` | `console` (default), `html`, `json`, `sarif`, `markdown`, or `junit` |
 | `-c`, `--config FILE` | YAML, JSON, or `pyproject.toml` (`[tool.pypex]`) configuration file. When omitted, one is discovered automatically (see [Configuration](#configuration)) |
 | `--no-config` | Disable automatic config file discovery |
 | `--verbosity` | `quiet`, `normal` (default), `verbose`, or `debug` (applies to `console` only) |
@@ -401,6 +426,7 @@ pypex analyze [OPTIONS] PATH
 | `--strict-parse` / `--no-strict-parse` | Exit with code 1 if any file failed to parse or any analysis error occurred (default: off) |
 | `-j`, `--jobs N` | Number of worker processes used to analyze files in parallel (default: `jobs` from the config file, or `1` = sequential). Results are identical to a sequential run |
 | `--sarif-min-level LEVEL` | Lowest level reported as a SARIF result: `medium` (default), `high`, or `very_high`. Only applies to `--format sarif` |
+| `--junit-min-level LEVEL` | Lowest level that turns an entity into a failed JUnit test case: `medium`, `high` (default), or `very_high`. Only applies to `--format junit` |
 
 Explicit CLI flags override the config file, which in turn overrides defaults.
 
@@ -436,6 +462,9 @@ pypex analyze --thresholds-profile strict \
 # GitHub Actions: code scanning upload, job summary, and gates
 pypex analyze --format sarif --sarif-min-level high --output pypex.sarif ./src
 pypex analyze --format markdown --fail-on very_high --min-score 80 ./src >> "$GITHUB_STEP_SUMMARY"
+
+# Jenkins / GitLab CI: JUnit XML test report with failures from the medium level
+pypex analyze --format junit --junit-min-level medium --output pypex-junit.xml ./src
 ```
 
 ### `pypex thresholds`
@@ -494,10 +523,10 @@ cyclomatic_complexity = { low = 8, medium = 15, high = 30 }
 Summary (the full file also includes thresholds for all 17 metrics):
 
 ```yaml
-# Format: console, html, json, sarif, markdown (same as --format)
+# Format: console, html, json, sarif, markdown, junit (same as --format)
 output_format: "console"
 
-# Report path (same as --output; required for html, json, and sarif;
+# Report path (same as --output; required for html, json, sarif, and junit;
 # console and markdown print to stdout without it)
 # output_path: "report.html"
 
@@ -512,6 +541,9 @@ jobs: 1
 
 # Lowest SARIF result level: medium, high, very_high (same as --sarif-min-level)
 # sarif_min_level: "high"
+
+# Lowest level that fails a JUnit test case: medium, high, very_high (same as --junit-min-level)
+# junit_min_level: "medium"
 
 # strict, normal, permissive (same as --thresholds-profile)
 thresholds_profile: "normal"
@@ -563,7 +595,7 @@ Passing `--metrics` / `--exclude-metrics` on the CLI overrides `metrics` / `excl
 ANSI-colored text output with icons and four verbosity levels (see [`pypex analyze`](#pypex-analyze)). Rich tables and panels are used only in `pypex thresholds`. With `--verbosity quiet`:
 
 ```text
-✅ pypex: 76/76 archivos, 19453 LOC, Calidad: 100.0/100
+✅ pypex: 82/82 archivos, 23411 LOC, Calidad: 100.0/100
 ```
 
 ### HTML (`html`)
@@ -678,6 +710,38 @@ relative to the working directory (`%SRCROOT%`), so run PyPex from the repositor
     sarif_file: pypex.sarif
 ```
 
+### JUnit XML (`junit`)
+
+```bash
+pypex analyze --format junit --output pypex-junit.xml ./project
+```
+
+JUnit XML test report for Jenkins, GitLab CI, Azure DevOps, and any other CI server that understands JUnit
+(requires `--output` or `output_path`). The project is `<testsuites name="PyPex">`, each analyzed file is a
+`<testsuite>`, and each entity (function, class, method) is a `<testcase>`. An entity with at least one metric at
+the `high` level or above under the active profile gets a `<failure type="complexity">` listing those metrics; a
+file that could not be parsed gets an `<error type="parse_error">`. `--junit-min-level medium` (or
+`junit_min_level: medium`) also fails entities at the `medium` level, and `very_high` only the worst ones. Levels
+use the same thresholds as SARIF. Paths are relative to the working directory, so run PyPex from the repository
+root in CI:
+
+```yaml
+# GitLab CI
+pypex:
+  script:
+    - uv run pypex analyze --format junit --junit-min-level medium --output pypex-junit.xml ./src
+  artifacts:
+    when: always
+    reports:
+      junit: pypex-junit.xml
+```
+
+```groovy
+// Jenkins (JUnit plugin)
+sh 'uv run pypex analyze --format junit --output pypex-junit.xml ./src'
+junit 'pypex-junit.xml'
+```
+
 ### Markdown (`markdown`)
 
 ```bash
@@ -784,6 +848,7 @@ pypex/
 │   ├── console_reporter.py  # Console output
 │   ├── json_reporter.py     # JSON export
 │   ├── sarif_reporter.py    # SARIF 2.1.0 (code scanning)
+│   ├── junit_reporter.py    # JUnit XML (Jenkins, GitLab CI)
 │   ├── markdown_reporter.py # GitHub-flavored Markdown summary
 │   └── html/                # HTML report
 │       ├── html_reporter.py           # Entry point: model → page

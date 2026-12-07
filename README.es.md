@@ -43,7 +43,7 @@
 
 PyPex es un analizador estático de código Python que calcula 17 métricas de complejidad, tamaño, acoplamiento,
 cohesión y diseño sobre el AST de [astroid](https://github.com/pylint-dev/astroid), y las presenta en consola,
-JSON, SARIF, Markdown o un informe HTML autocontenido. Nació como Trabajo de Fin de Grado (TFG) y se usa como herramienta de
+JSON, SARIF, JUnit XML, Markdown o un informe HTML autocontenido. Nació como Trabajo de Fin de Grado (TFG) y se usa como herramienta de
 línea de comandos o como librería.
 
 Casos de uso:
@@ -51,7 +51,8 @@ Casos de uso:
 - Localizar funciones, clases y módulos candidatos a refactorización.
 - Comparar la complejidad de un proyecto frente a umbrales configurables.
 - Detener un pipeline de CI según el nivel de complejidad, la puntuación de calidad o los errores de análisis (`--fail-on`, `--min-score`, `--strict-parse`).
-- Publicar los resultados en el *code scanning* de GitHub (SARIF) o en un *pull request* o resumen de job (Markdown).
+- Publicar los resultados en el *code scanning* de GitHub (SARIF), en los informes de tests de Jenkins o GitLab CI
+  (JUnit XML) o en un *pull request* o resumen de job (Markdown).
 - Generar datos estructurados (JSON) para integrarlos en otras herramientas.
 
 ---
@@ -60,7 +61,7 @@ Casos de uso:
 
 - **17 métricas** agrupadas en complejidad estructural, específicas de Python, tamaño, acoplamiento y cohesión, y diseño. Cada una documenta qué cuenta y en qué difiere de otras herramientas (ver [Metodología](#metodología-de-las-métricas)).
 - **Cuatro niveles de análisis**: función/método, clase, módulo y proyecto. No todas las métricas se calculan en todos los niveles; la tabla de [métricas](#métricas-disponibles) lo indica.
-- **Cinco formatos de salida**: consola (con colores ANSI y cuatro niveles de verbosidad), JSON, SARIF 2.1.0 (*code scanning* de GitHub), Markdown de GitHub (comentarios de PR y `$GITHUB_STEP_SUMMARY`) e informe HTML autocontenido con gráficos SVG en línea y exportación a CSV.
+- **Seis formatos de salida**: consola (con colores ANSI y cuatro niveles de verbosidad), JSON, SARIF 2.1.0 (*code scanning* de GitHub), JUnit XML (Jenkins, GitLab CI, Azure DevOps), Markdown de GitHub (comentarios de PR y `$GITHUB_STEP_SUMMARY`) e informe HTML autocontenido con gráficos SVG en línea y exportación a CSV.
 - **Puertas de calidad para CI**: `--fail-on`, `--min-score` y `--strict-parse` terminan con código 1 después de escribir el reporte.
 - **Umbrales configurables** por métrica (`low`/`medium`/`high`) y tres perfiles (`strict`, `normal`, `permissive`).
 - **Configuración por archivo** YAML, JSON o `pyproject.toml` (`[tool.pypex]`), que se descubre automáticamente desde la ruta analizada, y por opciones de línea de comandos (estas últimas tienen precedencia).
@@ -114,6 +115,9 @@ pypex analyze --format json --output datos.json ./src
 pypex analyze --format sarif --output pypex.sarif ./src
 pypex analyze --format markdown ./src >> "$GITHUB_STEP_SUMMARY"
 
+# JUnit XML para los informes de tests de Jenkins o GitLab CI
+pypex analyze --format junit --output pypex-junit.xml ./src
+
 # Puertas de calidad para CI: código de salida 1 si alguna no se cumple
 pypex analyze --fail-on high --min-score 80 --strict-parse ./src
 
@@ -132,10 +136,31 @@ pypex analyze --ignore "**/tests/**" --ignore "**/migrations/**" ./src
 pypex thresholds
 ```
 
-Salida de `pypex analyze --verbosity quiet pypex` sobre este repositorio:
+Salida de `pypex analyze pypex` sobre este repositorio (extracto; ninguna entidad alcanza el nivel `high`,
+así que `--fail-on high` se cumple y el reporte JUnit no tiene fallos):
 
 ```text
-✅ pypex: 76/76 archivos, 19453 LOC, Calidad: 100.0/100
+════════════════════════════════════════════════════════════════════════════════
+                      🔍 Reporte de análisis PyPex - pypex
+════════════════════════════════════════════════════════════════════════════════
+
+📊 Resumen:
+   Archivos analizados: 82 | Correctos: 82 | Fallidos: 0 | Tasa de éxito: 100.0%
+   Total LOC: 23,411 | Tiempo de análisis: 4.49s
+
+💎 Puntuación de calidad: 100.0/100 (Excelente)
+...
+📁 Resumen de archivos:
+   ✅ Archivos sin problemas (82):
+...
+✅ ¡Excelente! No hay recomendaciones.
+...
+```
+
+Con `--verbosity quiet`:
+
+```text
+✅ pypex: 82/82 archivos, 23411 LOC, Calidad: 100.0/100
 ```
 
 ---
@@ -392,8 +417,8 @@ pypex analyze [OPCIONES] RUTA
 
 | Opción | Descripción |
 |--------|-------------|
-| `-o`, `--output ARCHIVO` | Archivo de salida del reporte. Obligatorio con `html`, `json` y `sarif`; con `console` (sin colores) o `markdown` escribe el reporte en el archivo en lugar de imprimirlo por stdout |
-| `-f`, `--format` | `console` (por defecto), `html`, `json`, `sarif` o `markdown` |
+| `-o`, `--output ARCHIVO` | Archivo de salida del reporte. Obligatorio con `html`, `json`, `sarif` y `junit`; con `console` (sin colores) o `markdown` escribe el reporte en el archivo en lugar de imprimirlo por stdout |
+| `-f`, `--format` | `console` (por defecto), `html`, `json`, `sarif`, `markdown` o `junit` |
 | `-c`, `--config ARCHIVO` | Archivo de configuración YAML, JSON o `pyproject.toml` (`[tool.pypex]`). Sin esta opción se busca uno automáticamente (ver [Configuración](#configuración)) |
 | `--no-config` | Desactiva la búsqueda automática del archivo de configuración |
 | `--verbosity` | `quiet`, `normal` (por defecto), `verbose` o `debug`. Solo aplica al formato `console` |
@@ -407,6 +432,7 @@ pypex analyze [OPCIONES] RUTA
 | `--strict-parse` / `--no-strict-parse` | Sale con código 1 si algún archivo no se pudo analizar o hubo errores de análisis (desactivado por defecto) |
 | `-j`, `--jobs N` | Procesos con los que se analizan los archivos en paralelo (por defecto, `jobs` del archivo de configuración o `1`, secuencial). Los resultados son idénticos a los de un análisis secuencial |
 | `--sarif-min-level NIVEL` | Nivel mínimo de los resultados SARIF: `medium` (por defecto), `high` o `very_high`. Solo aplica con `--format sarif` |
+| `--junit-min-level NIVEL` | Nivel mínimo para que una entidad sea un test fallido en el reporte JUnit: `medium`, `high` (por defecto) o `very_high`. Solo aplica con `--format junit` |
 
 Las opciones explícitas tienen precedencia sobre el archivo de configuración, y este sobre los valores por defecto.
 
@@ -442,6 +468,9 @@ pypex analyze --thresholds-profile strict \
 # GitHub Actions: subida a code scanning, resumen del job y puertas de calidad
 pypex analyze --format sarif --sarif-min-level high --output pypex.sarif ./src
 pypex analyze --format markdown --fail-on very_high --min-score 80 ./src >> "$GITHUB_STEP_SUMMARY"
+
+# Jenkins / GitLab CI: informe de tests JUnit XML con fallos desde el nivel medium
+pypex analyze --format junit --junit-min-level medium --output pypex-junit.xml ./src
 ```
 
 ### `pypex thresholds`
@@ -500,10 +529,10 @@ cyclomatic_complexity = { low = 8, medium = 15, high = 30 }
 Resumen de su contenido (el archivo completo incluye además los umbrales de las 17 métricas):
 
 ```yaml
-# Formato: console, html, json, sarif, markdown (equivale a --format)
+# Formato: console, html, json, sarif, markdown, junit (equivale a --format)
 output_format: "console"
 
-# Ruta del reporte (equivale a --output; obligatoria con html, json y sarif;
+# Ruta del reporte (equivale a --output; obligatoria con html, json, sarif y junit;
 # sin ella, console y markdown escriben en stdout)
 # output_path: "reporte.html"
 
@@ -518,6 +547,9 @@ jobs: 1
 
 # Nivel mínimo de los resultados SARIF: medium, high, very_high (equivale a --sarif-min-level)
 # sarif_min_level: "high"
+
+# Nivel mínimo de los tests fallidos JUnit: medium, high, very_high (equivale a --junit-min-level)
+# junit_min_level: "medium"
 
 # strict, normal, permissive (equivale a --thresholds-profile)
 thresholds_profile: "normal"
@@ -569,7 +601,7 @@ Con la opción `--metrics`/`--exclude-metrics` en la CLI se sustituye lo definid
 Salida en texto con colores ANSI e iconos, y cuatro niveles de verbosidad (ver [`pypex analyze`](#pypex-analyze)). No usa tablas de Rich; las tablas y paneles de Rich solo aparecen en `pypex thresholds`. Con `--verbosity quiet`:
 
 ```text
-✅ pypex: 76/76 archivos, 19453 LOC, Calidad: 100.0/100
+✅ pypex: 82/82 archivos, 23411 LOC, Calidad: 100.0/100
 ```
 
 ### HTML (`html`)
@@ -684,6 +716,38 @@ raíz del repositorio. `--sarif-min-level high` (o `sarif_min_level: high`) emit
     sarif_file: pypex.sarif
 ```
 
+### JUnit XML (`junit`)
+
+```bash
+pypex analyze --format junit --output pypex-junit.xml ./proyecto
+```
+
+Informe de tests JUnit XML para Jenkins, GitLab CI, Azure DevOps y cualquier otro servidor de CI que entienda
+JUnit (requiere `--output` o `output_path`). El proyecto es `<testsuites name="PyPex">`, cada archivo analizado
+es una `<testsuite>` y cada entidad (función, clase, método) un `<testcase>`. Una entidad con alguna métrica en
+nivel `high` o superior con el perfil activo recibe un `<failure type="complexity">` con esas métricas; un
+archivo que no se pudo analizar, un `<error type="parse_error">`. `--junit-min-level medium` (o
+`junit_min_level: medium`) hace fallar también las entidades de nivel `medium`, y `very_high` solo las peores.
+Los niveles usan los mismos umbrales que SARIF. Las rutas son relativas al directorio de trabajo, así que en CI
+conviene ejecutar PyPex desde la raíz del repositorio:
+
+```yaml
+# GitLab CI
+pypex:
+  script:
+    - uv run pypex analyze --format junit --junit-min-level medium --output pypex-junit.xml ./src
+  artifacts:
+    when: always
+    reports:
+      junit: pypex-junit.xml
+```
+
+```groovy
+// Jenkins (plugin JUnit)
+sh 'uv run pypex analyze --format junit --output pypex-junit.xml ./src'
+junit 'pypex-junit.xml'
+```
+
 ### Markdown (`markdown`)
 
 ```bash
@@ -790,6 +854,7 @@ pypex/
 │   ├── console_reporter.py  # Salida en consola
 │   ├── json_reporter.py     # Exportación JSON
 │   ├── sarif_reporter.py    # SARIF 2.1.0 (code scanning)
+│   ├── junit_reporter.py    # JUnit XML (Jenkins, GitLab CI)
 │   ├── markdown_reporter.py # Resumen en Markdown de GitHub
 │   └── html/                # Informe HTML
 │       ├── html_reporter.py           # Punto de entrada: modelo → página

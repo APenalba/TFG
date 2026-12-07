@@ -1747,7 +1747,7 @@ class TestLoggingConfigApplied:
 
 
 class TestOutputRequiredFailFast:
-    @pytest.mark.parametrize("output_format", ["json", "html", "sarif"])
+    @pytest.mark.parametrize("output_format", ["json", "html", "sarif", "junit"])
     def test_missing_output_fails_before_analysis(self, tmp_path, output_format):
         with patch("pypex.cli._run_analysis") as run_analysis:
             result = CliRunner().invoke(
@@ -1946,7 +1946,7 @@ class TestRepositoryUrls:
         result = CliRunner().invoke(main, ["analyze", "--help"], env={"COLUMNS": "200"})
 
         text = " ".join(result.output.split())
-        assert "Obligatorio con los formatos html, json y sarif" in text
+        assert "Obligatorio con los formatos html, json, sarif y junit" in text
         assert "markdown" in text
 
 
@@ -1956,7 +1956,7 @@ class TestSarifAndMarkdownFormats:
     def test_format_choice_lists_new_formats(self):
         from pypex.cli import _FORMATS
 
-        assert _FORMATS == ("html", "json", "console", "sarif", "markdown")
+        assert _FORMATS == ("html", "json", "console", "sarif", "markdown", "junit")
 
     def test_sarif_writes_valid_sarif_log(self, tmp_path):
         out = tmp_path / "pypex.sarif"
@@ -2785,6 +2785,7 @@ class TestJobsOption:
 
         assert "-j, --jobs N" in result.output
         assert "--sarif-min-level" in result.output
+        assert "--junit-min-level" in result.output
 
 
 # --- Nivel mínimo del reporte SARIF (--sarif-min-level) -------------------------------
@@ -2943,7 +2944,7 @@ class TestReporterOptions:
     """``_reporter_options`` solo pasa ``min_level`` al reporter SARIF."""
 
     @staticmethod
-    def _settings(output_format, sarif_min_level):
+    def _settings(output_format, sarif_min_level, junit_min_level=None):
         from pypex.cli import _AnalysisSettings
 
         return _AnalysisSettings(
@@ -2953,6 +2954,7 @@ class TestReporterOptions:
             verbosity="normal",
             output="out",
             sarif_min_level=sarif_min_level,
+            junit_min_level=junit_min_level,
         )
 
     @pytest.mark.parametrize(
@@ -2963,6 +2965,7 @@ class TestReporterOptions:
             ("json", "high", {}),
             ("html", None, {}),
             ("markdown", "very_high", {}),
+            ("junit", "high", {}),
         ],
     )
     def test_options(self, output_format, level, expected):
@@ -2970,8 +2973,388 @@ class TestReporterOptions:
 
         assert _reporter_options(self._settings(output_format, level)) == expected
 
-    def test_settings_default_to_sequential_without_sarif_level(self):
+    @pytest.mark.parametrize(
+        ("output_format", "sarif_level", "junit_level", "expected"),
+        [
+            ("junit", None, "medium", {"min_level": "medium"}),
+            ("junit", "very_high", "medium", {"min_level": "medium"}),
+            ("junit", "high", None, {}),
+            ("junit", None, None, {}),
+            ("sarif", "very_high", "medium", {"min_level": "very_high"}),
+            ("json", None, "medium", {}),
+            ("console", None, "high", {}),
+        ],
+    )
+    def test_junit_options(self, output_format, sarif_level, junit_level, expected):
+        from pypex.cli import _reporter_options
+
+        settings = self._settings(output_format, sarif_level, junit_level)
+        assert _reporter_options(settings) == expected
+
+    @pytest.mark.parametrize(
+        ("output_format", "expected"),
+        [("sarif", "high"), ("junit", "medium"), ("json", None), ("console", None)],
+    )
+    def test_min_level_for(self, output_format, expected):
+        settings = self._settings("json", "high", "medium")
+
+        assert settings.min_level_for(output_format) == expected
+
+    def test_settings_default_to_sequential_without_min_levels(self):
         settings = self._settings("json", None)
 
         assert settings.jobs == 1
         assert settings.sarif_min_level is None
+        assert settings.junit_min_level is None
+
+
+# --- Formato JUnit XML (-f junit) y --junit-min-level ---------------------------------
+
+
+def _junit_failures(root):
+    """Nombres de los testcases con ``<failure>`` del reporte JUnit."""
+    return sorted(
+        case.get("name") for case in root.iter("testcase") if case.find("failure") is not None
+    )
+
+
+class TestJunitFormat:
+    """``-f junit``: informe JUnit XML con un testcase por entidad."""
+
+    @staticmethod
+    def _junit(tmp_path, *args, src=None):
+        """Ejecuta ``-f junit`` (solo ``parameter_count``) y devuelve la raíz del XML."""
+        import xml.etree.ElementTree as ET
+
+        out = tmp_path / "reports" / "pypex-junit.xml"
+        src = src or _gate_project(
+            tmp_path, _LEVEL_SOURCES["medium"], _LEVEL_SOURCES["high"], _LEVEL_SOURCES["very_high"]
+        )
+        result = _run_analyze(
+            str(src), "-f", "junit", "-o", str(out), "-m", "parameter_count", *args
+        )
+        assert result.exit_code == 0, result.output
+        return ET.parse(out).getroot()
+
+    def test_writes_valid_junit_xml(self, tmp_path):
+        root = self._junit(tmp_path)
+
+        assert root.tag == "testsuites"
+        assert root.get("name") == "PyPex"
+        suites = root.findall("testsuite")
+        assert len(suites) == 4
+        assert root.get("tests") == "4"
+        assert sorted(case.get("name") for case in root.iter("testcase")) == [
+            "add",
+            "eight",
+            "four",
+            "six",
+        ]
+
+    def test_default_level_is_high(self, tmp_path):
+        root = self._junit(tmp_path)
+
+        assert _junit_failures(root) == ["eight", "six"]
+        assert root.get("failures") == "2"
+        assert root.get("errors") == "0"
+
+    def test_format_is_case_insensitive(self, tmp_path):
+        import xml.etree.ElementTree as ET
+
+        out = tmp_path / "r.xml"
+        result = _run_analyze(str(_gate_project(tmp_path)), "-f", "JUNIT", "-o", str(out))
+
+        assert result.exit_code == 0, result.output
+        assert ET.parse(out).getroot().tag == "testsuites"
+
+    def test_parse_errors_are_junit_errors(self, tmp_path):
+        root = self._junit(tmp_path, src=_gate_project(tmp_path, _BROKEN_SOURCE))
+
+        assert root.get("errors") == "1"
+        error = next(root.iter("error"))
+        assert error.get("type") == "parse_error"
+
+    def test_announces_generated_report(self, tmp_path):
+        out = tmp_path / "r.xml"
+        result = CliRunner().invoke(
+            main, ["analyze", str(_gate_project(tmp_path)), "-f", "junit", "-o", str(out)]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "Reporte generado exitosamente" in result.output
+        assert "Formato: JUNIT" in result.output
+
+    def test_missing_output_fails_before_analysis(self, tmp_path):
+        with patch("pypex.cli._run_analysis") as run_analysis:
+            result = _run_analyze(str(_gate_project(tmp_path)), "-f", "junit")
+
+        assert result.exit_code == 1
+        assert "Formato 'junit' requiere especificar --output/-o" in result.output
+        run_analysis.assert_not_called()
+
+    def test_format_and_output_from_config_file(self, tmp_path):
+        import xml.etree.ElementTree as ET
+
+        out = tmp_path / "cfg-junit.xml"
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(
+            yaml.safe_dump({"format": "junit", "output_path": str(out)}), encoding="utf-8"
+        )
+
+        result = _run_analyze(str(_gate_project(tmp_path)), "-c", str(cfg))
+
+        assert result.exit_code == 0, result.output
+        assert ET.parse(out).getroot().tag == "testsuites"
+
+    def test_config_format_without_output_fails(self, tmp_path):
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text("output_format: junit\n", encoding="utf-8")
+
+        result = _run_analyze(str(_gate_project(tmp_path)), "-c", str(cfg))
+
+        assert result.exit_code == 1
+        assert "requiere especificar --output" in result.output
+
+    def test_gates_still_apply(self, tmp_path):
+        out = tmp_path / "r.xml"
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["very_high"])
+
+        result = _run_analyze(str(src), "-f", "junit", "-o", str(out), "--fail-on", "very_high")
+
+        assert result.exit_code == 1
+        assert out.exists()
+
+    def test_reporter_error_is_clean_click_error(self, tmp_path):
+        with patch(
+            "pypex.reporters.junit_reporter.JUnitReporter.to_xml",
+            side_effect=RuntimeError("boom"),
+        ):
+            result = _run_analyze(
+                str(_gate_project(tmp_path)), "-f", "junit", "-o", str(tmp_path / "r.xml")
+            )
+
+        assert result.exit_code == 1
+        assert "Error al generar reporte junit: boom" in result.output
+
+    def test_help_documents_format(self):
+        result = CliRunner().invoke(main, ["analyze", "--help"])
+
+        assert "junit" in result.output
+        assert "pypex analyze -f junit" in result.output
+
+
+class TestJunitMinLevelOption:
+    """``--junit-min-level``: nivel mínimo de los testcases fallidos del reporte JUnit."""
+
+    _junit = staticmethod(TestJunitFormat._junit)
+
+    @pytest.mark.parametrize(
+        ("level", "expected"),
+        [
+            ("medium", ["eight", "four", "six"]),
+            ("high", ["eight", "six"]),
+            ("very_high", ["eight"]),
+        ],
+    )
+    def test_level_filters_failures(self, tmp_path, level, expected):
+        root = self._junit(tmp_path, "--junit-min-level", level)
+
+        assert _junit_failures(root) == expected
+        assert root.get("failures") == str(len(expected))
+
+    def test_failure_message_names_level(self, tmp_path):
+        root = self._junit(tmp_path, "--junit-min-level", "medium")
+
+        messages = [failure.get("message") for failure in root.iter("failure")]
+        assert messages and all("nivel media o superior" in m for m in messages)
+
+    def test_choice_is_case_insensitive(self, tmp_path):
+        root = self._junit(tmp_path, "--junit-min-level", "VERY_HIGH")
+
+        assert _junit_failures(root) == ["eight"]
+
+    @pytest.mark.parametrize("value", ["low", "critical", ""])
+    def test_invalid_choice_is_usage_error(self, tmp_path, value):
+        result = _run_analyze(
+            str(_gate_project(tmp_path)),
+            "-f",
+            "junit",
+            "-o",
+            str(tmp_path / "x.xml"),
+            "--junit-min-level",
+            value,
+        )
+
+        assert result.exit_code == 2
+        assert "--junit-min-level" in result.output
+
+    def test_value_from_config_file(self, tmp_path):
+        cfg = tmp_path / "junit.yaml"
+        cfg.write_text("junit_min_level: medium\n", encoding="utf-8")
+
+        root = self._junit(tmp_path, "-c", str(cfg))
+
+        assert _junit_failures(root) == ["eight", "four", "six"]
+
+    def test_config_value_is_case_insensitive(self, tmp_path):
+        cfg = tmp_path / "junit.yaml"
+        cfg.write_text("junit_min_level: Very_High\n", encoding="utf-8")
+
+        assert _junit_failures(self._junit(tmp_path, "-c", str(cfg))) == ["eight"]
+
+    def test_cli_overrides_config_file(self, tmp_path):
+        cfg = tmp_path / "junit.yaml"
+        cfg.write_text("junit_min_level: very_high\n", encoding="utf-8")
+
+        root = self._junit(tmp_path, "-c", str(cfg), "--junit-min-level", "medium")
+
+        assert _junit_failures(root) == ["eight", "four", "six"]
+
+    def test_null_config_value_keeps_default(self, tmp_path):
+        cfg = tmp_path / "junit.yaml"
+        cfg.write_text("junit_min_level: null\n", encoding="utf-8")
+
+        assert _junit_failures(self._junit(tmp_path, "-c", str(cfg))) == ["eight", "six"]
+
+    def test_sarif_min_level_does_not_affect_junit(self, tmp_path):
+        import pypex.cli as cli_module
+
+        with patch.object(cli_module.logger, "warning") as warning:
+            root = self._junit(tmp_path, "--sarif-min-level", "medium")
+
+        assert _junit_failures(root) == ["eight", "six"]
+        messages = [str(call.args[0]) for call in warning.call_args_list]
+        assert any("--sarif-min-level solo aplica al formato sarif" in m for m in messages)
+        assert not any("--junit-min-level" in m for m in messages)
+
+    def test_junit_min_level_does_not_affect_sarif(self, tmp_path):
+        import pypex.cli as cli_module
+
+        with patch.object(cli_module.logger, "warning") as warning:
+            run = TestSarifMinLevelOption._sarif(tmp_path, "--junit-min-level", "very_high")
+
+        assert run["properties"]["minLevel"] == "medium"
+        messages = [str(call.args[0]) for call in warning.call_args_list]
+        assert any("--junit-min-level solo aplica al formato junit" in m for m in messages)
+        assert not any("--sarif-min-level" in m for m in messages)
+
+    @pytest.mark.parametrize(
+        ("value", "message"),
+        [
+            ("low", "Nivel de junit_min_level inválido: 'low'"),
+            ("critical", "Nivel de junit_min_level inválido"),
+            (3, "'junit_min_level' debe ser una cadena de texto"),
+            (True, "'junit_min_level' debe ser una cadena de texto"),
+            (["high"], "'junit_min_level' debe ser una cadena de texto"),
+        ],
+    )
+    def test_invalid_config_values_are_rejected(self, tmp_path, value, message):
+        cfg = tmp_path / "junit.yaml"
+        cfg.write_text(yaml.safe_dump({"junit_min_level": value}), encoding="utf-8")
+
+        result = _run_analyze(
+            str(_gate_project(tmp_path)),
+            "-f",
+            "junit",
+            "-o",
+            str(tmp_path / "x.xml"),
+            "-c",
+            str(cfg),
+        )
+
+        assert result.exit_code == 1
+        assert message in result.output
+        assert "Traceback" not in result.output
+
+    def test_invalid_config_value_rejected_with_other_formats(self, tmp_path):
+        cfg = tmp_path / "junit.yaml"
+        cfg.write_text("junit_min_level: low\n", encoding="utf-8")
+
+        result = _run_analyze(str(_gate_project(tmp_path)), "-c", str(cfg))
+
+        assert result.exit_code == 1
+        assert "Nivel de junit_min_level inválido" in result.output
+
+    @pytest.mark.parametrize("output_format", ["json", "sarif", "html"])
+    def test_ignored_with_other_formats(self, tmp_path, output_format):
+        import pypex.cli as cli_module
+
+        out = tmp_path / f"report.{output_format}"
+        with patch.object(cli_module.logger, "warning") as warning:
+            result = _run_analyze(
+                str(_gate_project(tmp_path)),
+                "-f",
+                output_format,
+                "-o",
+                str(out),
+                "--junit-min-level",
+                "high",
+            )
+
+        assert result.exit_code == 0, result.output
+        assert out.exists()
+        messages = [str(call.args[0]) for call in warning.call_args_list]
+        assert any(
+            f"--junit-min-level solo aplica al formato junit; se ignora con '{output_format}'" in m
+            for m in messages
+        )
+
+    def test_ignored_with_console_format(self, tmp_path):
+        import pypex.cli as cli_module
+
+        with patch.object(cli_module.logger, "warning") as warning:
+            result = _run_analyze(str(_gate_project(tmp_path)), "--junit-min-level", "high")
+
+        assert result.exit_code == 0, result.output
+        messages = [str(call.args[0]) for call in warning.call_args_list]
+        assert any("--junit-min-level solo aplica al formato junit" in m for m in messages)
+
+    def test_no_warning_with_junit_format(self, tmp_path):
+        import pypex.cli as cli_module
+
+        with patch.object(cli_module.logger, "warning") as warning:
+            self._junit(tmp_path, "--junit-min-level", "high")
+
+        messages = [str(call.args[0]) for call in warning.call_args_list]
+        assert not any("min-level" in m for m in messages)
+
+    def test_reporter_receives_min_level(self, tmp_path):
+        from pypex.reporters import JUnitReporter, ReporterRegistry
+
+        out = tmp_path / "r.xml"
+        with patch.dict(ReporterRegistry._registry, {"junit": Mock(wraps=JUnitReporter)}):
+            reporter_cls = ReporterRegistry._registry["junit"]
+            result = _run_analyze(
+                str(_gate_project(tmp_path)),
+                "-f",
+                "junit",
+                "-o",
+                str(out),
+                "--junit-min-level",
+                "very_high",
+            )
+
+        assert result.exit_code == 0, result.output
+        reporter_cls.assert_called_once_with(out, min_level="very_high")
+
+    def test_reporter_default_without_level(self, tmp_path):
+        from pypex.reporters import JUnitReporter, ReporterRegistry
+
+        out = tmp_path / "r.xml"
+        with patch.dict(ReporterRegistry._registry, {"junit": Mock(wraps=JUnitReporter)}):
+            reporter_cls = ReporterRegistry._registry["junit"]
+            result = _run_analyze(str(_gate_project(tmp_path)), "-f", "junit", "-o", str(out))
+
+        assert result.exit_code == 0, result.output
+        reporter_cls.assert_called_once_with(out)
+
+    def test_combines_with_jobs(self, tmp_path):
+        root = self._junit(tmp_path, "--junit-min-level", "medium", "--jobs", "2")
+
+        assert _junit_failures(root) == ["eight", "four", "six"]
+
+    def test_help_documents_option(self):
+        result = CliRunner().invoke(main, ["analyze", "--help"])
+
+        assert "--junit-min-level" in result.output
+        assert "Solo aplica con --format junit" in " ".join(result.output.split())

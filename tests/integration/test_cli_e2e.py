@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import click
@@ -235,6 +236,41 @@ def test_sarif_requires_output(project: Path) -> None:
     assert result.exit_code != 0 and "requiere especificar --output" in result.output
 
 
+def test_junit_report_is_valid_and_points_to_sources(project: Path, tmp_path: Path) -> None:
+    report_path = tmp_path / "junit" / "pypex-junit.xml"
+    result = invoke(
+        str(project),
+        "--format",
+        "junit",
+        "--output",
+        str(report_path),
+        "--junit-min-level",
+        "medium",
+        "--thresholds-profile",
+        "strict",
+    )
+    assert result.exit_code == 0, result.output
+    text = report_path.read_text(encoding="utf-8")
+    assert text.startswith('<?xml version="1.0" encoding="UTF-8"?>')
+    root = ET.fromstring(text)
+    assert root.tag == "testsuites" and root.get("name") == "PyPex"
+    suites = root.findall("testsuite")
+    assert len(suites) == len(list(project.rglob("*.py")))
+    assert int(root.get("tests", "0")) == sum(int(s.get("tests", "0")) for s in suites) > 0
+    assert int(root.get("failures", "0")) >= 1 and root.get("errors") == "0"
+    for case in root.iter("testcase"):
+        assert case.get("file", "").endswith(".py")
+        assert int(case.get("line", "0")) >= 1
+    failure = next(root.iter("failure"))
+    assert failure.get("type") == "complexity"
+    assert "nivel media o superior" in failure.get("message", "")
+
+
+def test_junit_requires_output(project: Path) -> None:
+    result = invoke(str(project), "--format", "junit")
+    assert result.exit_code != 0 and "requiere especificar --output" in result.output
+
+
 def test_markdown_report_to_stdout_in_real_process(project: Path) -> None:
     result = run_module("analyze", str(project), "-f", "markdown")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -448,7 +484,7 @@ def test_errors_non_python_missing_report_invalid_metric_and_partial_syntax(
     result = invoke(str(non_python))
     assert result.exit_code != 0 and ".py" in result.output
 
-    for output_format in ("json", "html", "sarif"):
+    for output_format in ("json", "html", "sarif", "junit"):
         result = invoke(str(project), "--format", output_format)
         assert result.exit_code != 0 and "requiere especificar --output" in result.output
 
@@ -857,4 +893,140 @@ def test_example_config_documents_jobs_and_sarif_min_level() -> None:
 
     assert config["jobs"] == 1
     for key in ("--jobs", "sarif_min_level", "--sarif-min-level"):
+        assert key in text
+
+
+def test_junit_min_level_in_real_process(gated_repo: Path, tmp_path: Path) -> None:
+    src = gated_repo / "src"
+    (src / "medium.py").write_text("def four(a, b, c, d):\n    return a\n", encoding="utf-8")
+    (src / "high.py").write_text("def six(a, b, c, d, e, f):\n    return a\n", encoding="utf-8")
+    (src / "broken.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
+    report_path = tmp_path / "pypex-junit.xml"
+
+    def junit(*args: str) -> tuple[list[str], ET.Element]:
+        result = run_module(
+            "analyze",
+            "src",
+            "-f",
+            "junit",
+            "-o",
+            str(report_path),
+            "-m",
+            "parameter_count",
+            *args,
+            cwd=gated_repo,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Traceback" not in result.stderr
+        root = ET.parse(report_path).getroot()
+        failed = sorted(
+            case.get("name", "")
+            for case in root.iter("testcase")
+            if case.find("failure") is not None
+        )
+        return failed, root
+
+    failed, root = junit()
+    assert failed == ["configure", "six"]
+    assert root.get("errors") == "1" and next(root.iter("error")).get("type") == "parse_error"
+    files = {case.get("file") for case in root.iter("testcase")}
+    assert "src/complex.py" in files
+    assert junit("--junit-min-level", "medium")[0] == ["configure", "four", "six"]
+    assert junit("--junit-min-level", "VERY_HIGH", "-j", "2")[0] == ["configure"]
+
+    # Archivo de configuración descubierto automáticamente y precedencia del CLI
+    (gated_repo / ".pypex.yaml").write_text("junit_min_level: medium\n", encoding="utf-8")
+    assert junit()[0] == ["configure", "four", "six"]
+    assert junit("--junit-min-level", "very_high")[0] == ["configure"]
+
+    # La puerta --fail-on sigue aplicándose: el reporte se escribe y sale con 1
+    report_path.unlink()
+    gated = run_module(
+        "analyze",
+        "src",
+        "-f",
+        "junit",
+        "-o",
+        str(report_path),
+        "--fail-on",
+        "very_high",
+        cwd=gated_repo,
+    )
+    assert gated.returncode == 1 and report_path.exists()
+
+
+def test_junit_format_and_level_from_config_file(gated_repo: Path, tmp_path: Path) -> None:
+    report_path = tmp_path / "from-config.xml"
+    config_path = tmp_path / "ci.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "output_format": "junit",
+                "output_path": str(report_path),
+                "junit_min_level": "very_high",
+                "metrics": ["parameter_count"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = invoke(str(gated_repo / "src"), "--config", str(config_path))
+
+    assert result.exit_code == 0, result.output
+    root = ET.parse(report_path).getroot()
+    failed = [
+        case.get("name") for case in root.iter("testcase") if case.find("failure") is not None
+    ]
+    assert failed == ["configure"]
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ({"junit_min_level": "low"}, "Nivel de junit_min_level inválido: 'low'"),
+        ({"junit_min_level": 2}, "'junit_min_level' debe ser una cadena de texto"),
+    ],
+)
+def test_invalid_junit_config_fails_cleanly(
+    gated_repo: Path, tmp_path: Path, config: dict, message: str
+) -> None:
+    config_path = tmp_path / "bad.yaml"
+    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    result = invoke(
+        str(gated_repo / "src"),
+        "-f",
+        "junit",
+        "-o",
+        str(tmp_path / "r.xml"),
+        "-c",
+        str(config_path),
+    )
+
+    assert result.exit_code == 1
+    assert message in result.output
+    assert not (tmp_path / "r.xml").exists()
+
+
+def test_invalid_junit_min_level_cli_is_usage_error(gated_repo: Path, tmp_path: Path) -> None:
+    result = run_module(
+        "analyze",
+        str(gated_repo / "src"),
+        "-f",
+        "junit",
+        "-o",
+        str(tmp_path / "r.xml"),
+        "--junit-min-level",
+        "low",
+    )
+
+    assert result.returncode == 2
+    assert "--junit-min-level" in result.stderr
+
+
+def test_example_config_documents_junit_min_level() -> None:
+    example = Path(__file__).resolve().parents[2] / "pypex-config.example.yaml"
+    text = example.read_text(encoding="utf-8")
+
+    for key in ("junit", "junit_min_level", "--junit-min-level"):
         assert key in text
