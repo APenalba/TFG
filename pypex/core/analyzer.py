@@ -422,8 +422,6 @@ class Analyzer(IAnalyzer):
                 path=path_obj,
                 file_processor=self.file_processor,
                 ast_parser=self.parser,
-                ignore_patterns=project_config.get("ignore_patterns"),
-                max_file_size=project_config.get("max_file_size", 1024 * 1024),
             )
             if project_manager.python_files:
                 return project_manager
