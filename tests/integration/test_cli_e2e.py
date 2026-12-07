@@ -460,8 +460,7 @@ def test_syntax_error_file_is_reported_as_failed(partial_project: Path, tmp_path
 class TestConsoleColorDetection:
     """El reporte de consola del CLI autodetecta colores (TTY, NO_COLOR, FORCE_COLOR)."""
 
-    # Solo secuencias de color (SGR); con FORCE_COLOR la barra de progreso de Rich
-    # también emite códigos de control del cursor, que no son colores
+    # Solo secuencias de color (SGR)
     SGR = re.compile(r"\x1b\[[0-9;]*m")
 
     @staticmethod
@@ -479,6 +478,11 @@ class TestConsoleColorDetection:
 
     def test_force_color_enables_ansi_codes(self, project):
         assert self.SGR.search(self._run(project, {"NO_COLOR": "", "FORCE_COLOR": "1"}))
+
+    def test_force_color_keeps_progress_bar_out_of_stdout(self, project):
+        out = self._run(project, {"NO_COLOR": "", "FORCE_COLOR": "1"})
+        # Cualquier secuencia CSI que no sea de color es control de cursor de la barra
+        assert "\x1b[" not in self.SGR.sub("", out)
 
     def test_no_color_wins_over_force_color(self, project):
         assert not self.SGR.search(self._run(project, {"NO_COLOR": "1", "FORCE_COLOR": "1"}))

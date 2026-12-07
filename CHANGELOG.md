@@ -22,6 +22,8 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 - **Seguridad del reporte HTML**: se escapan los datos no confiables y se elimina un XSS
   en la búsqueda.
 - **Reporters de consola y JSON**: salida coherente entre reporters y manejadores de registro corregidos.
+- **Barras de progreso**: se escriben en `stderr`, así que ya no contaminan el reporte al
+  redirigir `stdout`.
 
 ### Cambiado
 
