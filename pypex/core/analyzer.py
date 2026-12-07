@@ -64,6 +64,46 @@ def _split_lines(source: str) -> list[str]:
 _MISSING = object()
 
 
+def _count_file_lines(path: Path) -> int:
+    """Cuenta las líneas leyendo el archivo ignorando errores de codificación."""
+    with open(path, encoding="utf-8", errors="ignore") as f:
+        return sum(1 for _ in f)
+
+
+def _source_kwargs(source: str | None) -> dict[str, str]:
+    """Argumentos para reutilizar el código ya leído en el parser, si lo hay."""
+    return {"source": source} if source is not None else {}
+
+
+def _file_validation_error(path: Path) -> str | None:
+    """Motivo por el que ``path`` no se puede analizar como archivo Python, o None."""
+    if not path.exists() or not path.is_file():
+        return f"El archivo {path} no existe o no es un archivo."
+    if path.suffix != ".py":
+        return f"El archivo {path} no es un archivo Python."
+    return None
+
+
+def _log_progress(idx: int, total_files: int, file_path: Path) -> None:
+    """Registra el progreso periódicamente cuando no hay barra de progreso visual."""
+    if (idx + 1) % 10 == 0 or idx == total_files - 1 or total_files < 10:
+        logger.info(f"Procesando archivo {idx + 1}/{total_files}: {file_path}")
+
+
+def _add_critical_project_error(
+    result: ProjectAnalysisResult, message: str, component: str
+) -> None:
+    """Registra en el log y en el resultado un error que impide analizar el proyecto."""
+    logger.error(message)
+    result.global_errors.append(
+        AnalysisError(message=message, severity=ErrorSeverity.CRITICAL, component=component)
+    )
+
+
+def _elapsed_ms(start_time: float) -> float:
+    return (time.time() - start_time) * 1000
+
+
 class Analyzer(IAnalyzer):
     """Analizador principal para código Python con cálculo de métricas de complejidad.
 
@@ -116,6 +156,7 @@ class Analyzer(IAnalyzer):
         self.parser = parser
         self.file_processor = file_processor
         self.config = get_config()  # Configuración centralizada
+        self.reporters: list[Any] = []
 
         # Configurar clase de proyecto desde configuración o usar por defecto
         self.project_class = Project
@@ -172,6 +213,24 @@ class Analyzer(IAnalyzer):
             return None
         return source if isinstance(source, str) else None
 
+    def _read_file_info(self, path: Path) -> tuple[int, int, str | None]:
+        """Devuelve tamaño, número de líneas y código fuente (None si no se pudo leer).
+
+        El código fuente se lee una sola vez y se reutiliza en el conteo de líneas,
+        el parseo con astroid, el visitor y el fallback a AST estándar.
+        """
+        file_size = 0
+        line_count = 0
+        source: str | None = None
+        try:
+            if path.exists():
+                file_size = path.stat().st_size
+                source = self._read_source(path)
+                line_count = _count_lines(source) if source is not None else _count_file_lines(path)
+        except Exception:
+            pass
+        return file_size, line_count, source
+
     def analyze_file(
         self,
         file_path: str | Path,
@@ -192,24 +251,7 @@ class Analyzer(IAnalyzer):
         """
         start_time = time.time()
         path = Path(file_path)
-
-        # Obtener información del archivo
-        file_size = 0
-        line_count = 0
-        # El código fuente se lee una sola vez y se reutiliza en el conteo de líneas,
-        # el parseo con astroid, el visitor y el fallback a AST estándar
-        source: str | None = None
-        try:
-            if path.exists():
-                file_size = path.stat().st_size
-                source = self._read_source(path)
-                if source is not None:
-                    line_count = _count_lines(source)
-                else:
-                    with open(path, encoding="utf-8", errors="ignore") as f:
-                        line_count = sum(1 for _ in f)
-        except Exception:
-            pass
+        file_size, line_count, source = self._read_file_info(path)
 
         result = FileAnalysisResult(
             file_path=path,
@@ -218,98 +260,25 @@ class Analyzer(IAnalyzer):
             line_count=line_count,
         )
 
-        # Validaciones básicas
-        if not path.exists() or not path.is_file():
+        validation_error = _file_validation_error(path)
+        if validation_error is not None:
             result.errors.append(
                 AnalysisError(
-                    message=f"El archivo {path} no existe o no es un archivo.",
+                    message=validation_error,
                     severity=ErrorSeverity.CRITICAL,
                     component="file_analyzer",
                     file_path=str(path),
                 )
             )
-            result.analysis_time_ms = (time.time() - start_time) * 1000
-            return result
-
-        if path.suffix != ".py":
-            result.errors.append(
-                AnalysisError(
-                    message=f"El archivo {path} no es un archivo Python.",
-                    severity=ErrorSeverity.CRITICAL,
-                    component="file_analyzer",
-                    file_path=str(path),
-                )
-            )
-            result.analysis_time_ms = (time.time() - start_time) * 1000
+            result.analysis_time_ms = _elapsed_ms(start_time)
             return result
 
         logger.debug(f"Analizando archivo: {path}")
 
         try:
-            # Intentar análisis con Astroid
-            detailed_module_entity: ModuleEntity | None = None
-            try:
-                logger.debug(f"Intentando análisis con astroid para {path}")
-                if source is not None:
-                    astroid_tree_root = self.parser.parse_with_astroid(str(path), source=source)
-                else:
-                    astroid_tree_root = self.parser.parse_with_astroid(str(path))
-                astroid_visitor = AstroidNodeVisitor(
-                    astroid_tree_root,
-                    str(path),
-                    source_lines=_split_lines(source) if source is not None else None,
-                )
-                detailed_module_entity = astroid_visitor.analyze()
-
-                if detailed_module_entity:
-                    engine = self._ensure_metrics_engine()
-
-                    # Métricas del módulo
-                    result.module_metrics = engine.calculate_all_for_module(detailed_module_entity)
-
-                    # Entidades (funciones y clases)
-                    result.entities = engine.get_entities_from_module(detailed_module_entity)
-
-                logger.debug(f"Análisis con astroid completado para {path}")
-
-            except Exception as e_astroid:
-                logger.warning(
-                    f"No se pudo realizar análisis avanzado con astroid para {path}: {str(e_astroid)}. "
-                    f"Utilizando AST estándar como alternativa."
-                )
-                result.errors.append(
-                    AnalysisError(
-                        message=f"Astroid analysis failed: {str(e_astroid)}",
-                        severity=ErrorSeverity.WARNING,
-                        component="astroid_parser",
-                        file_path=str(path),
-                    )
-                )
-
-                try:
-                    ast_tree = (
-                        self.parser.parse_file(str(path), source=source)
-                        if source is not None
-                        else self.parser.parse_file(str(path))
-                    )
-                    ast_visitor = ASTNodeVisitor()
-                    ast_visitor.visit(ast_tree)
-                    basic_metrics = ast_visitor.get_metrics()
-                    result.basic_ast_data = basic_metrics
-                except Exception as e_ast:
-                    logger.error(f"Fallback a AST estándar también falló para {path}: {str(e_ast)}")
-                    result.errors.append(
-                        AnalysisError(
-                            message=f"AST fallback failed: {str(e_ast)}",
-                            severity=ErrorSeverity.ERROR,
-                            component="ast_parser",
-                            file_path=str(path),
-                        )
-                    )
-
+            module_entity = self._analyze_module(path, source, result)
             if self._module_cache is not None:
-                self._module_cache[path.resolve()] = detailed_module_entity
-
+                self._module_cache[path.resolve()] = module_entity
         except Exception as e_critical:
             logger.error(f"Error crítico al analizar {file_path}: {str(e_critical)}")
             result.errors.append(
@@ -321,8 +290,79 @@ class Analyzer(IAnalyzer):
                 )
             )
 
-        result.analysis_time_ms = (time.time() - start_time) * 1000
+        result.analysis_time_ms = _elapsed_ms(start_time)
         return result
+
+    def _analyze_module(
+        self, path: Path, source: str | None, result: FileAnalysisResult
+    ) -> ModuleEntity | None:
+        """Calcula las métricas del módulo con Astroid o, si falla, con AST estándar.
+
+        Returns:
+            La entidad de módulo construida por Astroid (aunque fallen sus métricas), o
+            None si Astroid no pudo construirla.
+        """
+        module_entity: ModuleEntity | None = None
+        try:
+            logger.debug(f"Intentando análisis con astroid para {path}")
+            astroid_tree_root = self.parser.parse_with_astroid(str(path), **_source_kwargs(source))
+            astroid_visitor = AstroidNodeVisitor(
+                astroid_tree_root,
+                str(path),
+                source_lines=_split_lines(source) if source is not None else None,
+            )
+            module_entity = astroid_visitor.analyze()
+            if module_entity:
+                self._apply_module_metrics(module_entity, result)
+            logger.debug(f"Análisis con astroid completado para {path}")
+        except Exception as e_astroid:
+            self._analyze_with_ast_fallback(path, source, result, e_astroid)
+        return module_entity
+
+    def _apply_module_metrics(
+        self, module_entity: ModuleEntity, result: FileAnalysisResult
+    ) -> None:
+        """Rellena las métricas del módulo y sus entidades (funciones y clases)."""
+        engine = self._ensure_metrics_engine()
+        result.module_metrics = engine.calculate_all_for_module(module_entity)
+        result.entities = engine.get_entities_from_module(module_entity)
+
+    def _analyze_with_ast_fallback(
+        self,
+        path: Path,
+        source: str | None,
+        result: FileAnalysisResult,
+        astroid_error: Exception,
+    ) -> None:
+        """Registra el fallo de Astroid y extrae métricas básicas con AST estándar."""
+        logger.warning(
+            f"No se pudo realizar análisis avanzado con astroid para {path}: {str(astroid_error)}. "
+            f"Utilizando AST estándar como alternativa."
+        )
+        result.errors.append(
+            AnalysisError(
+                message=f"Astroid analysis failed: {str(astroid_error)}",
+                severity=ErrorSeverity.WARNING,
+                component="astroid_parser",
+                file_path=str(path),
+            )
+        )
+
+        try:
+            ast_tree = self.parser.parse_file(str(path), **_source_kwargs(source))
+            ast_visitor = ASTNodeVisitor()
+            ast_visitor.visit(ast_tree)
+            result.basic_ast_data = ast_visitor.get_metrics()
+        except Exception as e_ast:
+            logger.error(f"Fallback a AST estándar también falló para {path}: {str(e_ast)}")
+            result.errors.append(
+                AnalysisError(
+                    message=f"AST fallback failed: {str(e_ast)}",
+                    severity=ErrorSeverity.ERROR,
+                    component="ast_parser",
+                    file_path=str(path),
+                )
+            )
 
     def analyze_project(
         self,
@@ -346,32 +386,37 @@ class Analyzer(IAnalyzer):
         path_obj = Path(path)
         # Resolver para que rutas como "." produzcan un nombre de proyecto real
         resolved_path = path_obj.resolve()
-        project_name = resolved_path.name or "current_project"
 
-        # Crear resultado del proyecto
         result = ProjectAnalysisResult(
-            project_name=project_name,
+            project_name=resolved_path.name or "current_project",
             root_path=resolved_path,
             analysis_timestamp=datetime.now().isoformat(),
         )
 
-        # Validaciones básicas
         if not path_obj.exists() or not path_obj.is_dir():
-            error_msg = f"El directorio del proyecto {path_obj} no existe o no es un directorio."
-            logger.error(error_msg)
-            result.global_errors.append(
-                AnalysisError(
-                    message=error_msg,
-                    severity=ErrorSeverity.CRITICAL,
-                    component="project_analyzer",
-                )
+            _add_critical_project_error(
+                result,
+                f"El directorio del proyecto {path_obj} no existe o no es un directorio.",
+                "project_analyzer",
             )
-            result.analysis_time_ms = (time.time() - start_time) * 1000
-            return result
+        else:
+            logger.info(f"Analizando proyecto en: {path_obj}")
+            project_config = config or self.config.get_all()
+            project_manager = self._create_project_manager(path_obj, project_config, result)
+            if project_manager is not None:
+                module_entities = self._analyze_project_files(
+                    project_manager.python_files, project_config, result
+                )
+                if module_entities:
+                    self._calculate_project_metrics(result, module_entities)
 
-        logger.info(f"Analizando proyecto en: {path_obj}")
+        result.analysis_time_ms = _elapsed_ms(start_time)
+        return result
 
-        project_config = config or self.config.get_all()
+    def _create_project_manager(
+        self, path_obj: Path, project_config: dict[str, Any], result: ProjectAnalysisResult
+    ) -> Project | None:
+        """Crea el gestor del proyecto; None (con el error registrado) si no es válido."""
         try:
             project_manager = self.project_class(
                 path=path_obj,
@@ -380,113 +425,102 @@ class Analyzer(IAnalyzer):
                 ignore_patterns=project_config.get("ignore_patterns"),
                 max_file_size=project_config.get("max_file_size", 1024 * 1024),
             )
-            if not project_manager.python_files:
-                raise InvalidProjectError(
-                    f"El directorio {path_obj} no contiene archivos Python válidos."
-                )
+            if project_manager.python_files:
+                return project_manager
+            message = f"El directorio {path_obj} no contiene archivos Python válidos."
         except InvalidProjectError as ipe:
-            logger.error(str(ipe))
-            result.global_errors.append(
-                AnalysisError(
-                    message=str(ipe),
-                    severity=ErrorSeverity.CRITICAL,
-                    component="project_manager",
-                )
-            )
-            result.analysis_time_ms = (time.time() - start_time) * 1000
-            return result
+            message = str(ipe)
         except Exception as e_proj_init:
-            error_msg = f"Error al inicializar el gestor de proyecto: {e_proj_init}"
-            logger.error(error_msg)
-            result.global_errors.append(
-                AnalysisError(
-                    message=error_msg,
-                    severity=ErrorSeverity.CRITICAL,
-                    component="project_manager",
-                )
-            )
-            result.analysis_time_ms = (time.time() - start_time) * 1000
-            return result
+            message = f"Error al inicializar el gestor de proyecto: {e_proj_init}"
+        _add_critical_project_error(result, message, "project_manager")
+        return None
 
-        # Procesar archivos
-        processed_module_entities: list[ModuleEntity] = []
-        file_iter = project_manager.python_files
-        total_files = len(project_manager.python_files)
+    def _analyze_project_files(
+        self,
+        python_files: list[Path],
+        project_config: dict[str, Any],
+        result: ProjectAnalysisResult,
+    ) -> list[ModuleEntity]:
+        """Analiza cada archivo del proyecto y devuelve las entidades de módulo obtenidas."""
+        module_entities: list[ModuleEntity] = []
+        total_files = len(python_files)
         result.total_files = total_files
-
         use_progress_bar = not project_config.get("no_progress_bar", False)
-        progress_manager = get_progress_manager()
 
         self._module_cache = {}
         try:
-            with progress_manager.create_progress_bar(
+            with get_progress_manager().create_progress_bar(
                 total=total_files,
                 description="Analizando archivos del proyecto...",
                 disable=not use_progress_bar,
             ) as progress_bar:
-                for idx, file_path_obj in enumerate(file_iter):
-                    file_path_str = str(file_path_obj)
-
-                    # Actualizar descripción de la barra de progreso
+                for idx, file_path_obj in enumerate(python_files):
                     progress_bar.update(0, description=f"Analizando: {file_path_obj.name}")
-
-                    # Si no hay barra de progreso visual, logear el progreso periodicamente
                     if not use_progress_bar:
-                        if (idx + 1) % 10 == 0 or idx == total_files - 1 or total_files < 10:
-                            logger.info(
-                                f"Procesando archivo {idx + 1}/{total_files}: {file_path_str}"
-                            )
-
-                    file_analysis_result = self.analyze_file(file_path_obj, project_config)
-                    result.files[file_path_str] = file_analysis_result
-
-                    if file_analysis_result.was_successful:
-                        result.successful_files += 1
-                        # Recopilar entidades de módulo para métricas de proyecto,
-                        # reutilizando la entidad ya parseada en analyze_file
-                        cached_module = self._module_cache.pop(file_path_obj.resolve(), _MISSING)
-                        if cached_module is not _MISSING:
-                            if cached_module is not None:
-                                processed_module_entities.append(
-                                    cast("ModuleEntity", cached_module)
-                                )
-                        else:
-                            # analyze_file sustituido (p. ej. en tests o subclases): reparsear
-                            self._collect_module_entity(
-                                file_path_obj,
-                                file_analysis_result,
-                                processed_module_entities,
-                            )
-                    else:
-                        result.failed_files += 1
-
-                    result.total_lines_of_code += file_analysis_result.line_count
+                        _log_progress(idx, total_files, file_path_obj)
+                    self._analyze_project_file(
+                        file_path_obj, project_config, result, module_entities
+                    )
                     progress_bar.update(1)
         finally:
             self._module_cache = None
+        return module_entities
 
-        # Calcular métricas a nivel de proyecto si hay módulos procesados
-        if processed_module_entities:
-            try:
-                project_entity = ProjectEntity(
-                    name=project_name,
-                    root_path=resolved_path,
-                    modules=processed_module_entities,
-                )
-                engine = self._ensure_metrics_engine()
-                result.project_metrics = engine.calculate_all_for_project(project_entity)
-            except Exception as e_proj_metrics:
-                logger.error(f"Error al calcular métricas a nivel de proyecto: {e_proj_metrics}")
-                result.global_errors.append(
-                    AnalysisError(
-                        message=f"Error calculando métricas de proyecto: {e_proj_metrics}",
-                        severity=ErrorSeverity.WARNING,
-                        component="project_metrics",
-                    )
-                )
+    def _analyze_project_file(
+        self,
+        file_path: Path,
+        project_config: dict[str, Any],
+        result: ProjectAnalysisResult,
+        module_entities: list[ModuleEntity],
+    ) -> None:
+        """Analiza un archivo del proyecto y acumula su resultado en ``result``."""
+        file_result = self.analyze_file(file_path, project_config)
+        result.files[str(file_path)] = file_result
 
-        result.analysis_time_ms = (time.time() - start_time) * 1000
-        return result
+        if file_result.was_successful:
+            result.successful_files += 1
+            self._take_module_entity(file_path, file_result, module_entities)
+        else:
+            result.failed_files += 1
+
+        result.total_lines_of_code += file_result.line_count
+
+    def _take_module_entity(
+        self,
+        file_path: Path,
+        file_result: FileAnalysisResult,
+        module_entities: list[ModuleEntity],
+    ) -> None:
+        """Añade la entidad de módulo ya parseada en ``analyze_file`` para las métricas de proyecto."""
+        cache = self._module_cache if self._module_cache is not None else {}
+        cached_module = cache.pop(file_path.resolve(), _MISSING)
+        if cached_module is _MISSING:
+            # analyze_file sustituido (p. ej. en tests o subclases): reparsear
+            self._collect_module_entity(file_path, file_result, module_entities)
+        elif cached_module is not None:
+            module_entities.append(cast("ModuleEntity", cached_module))
+
+    def _calculate_project_metrics(
+        self, result: ProjectAnalysisResult, module_entities: list[ModuleEntity]
+    ) -> None:
+        """Calcula las métricas a nivel de proyecto a partir de sus módulos."""
+        try:
+            project_entity = ProjectEntity(
+                name=result.project_name,
+                root_path=result.root_path,
+                modules=module_entities,
+            )
+            engine = self._ensure_metrics_engine()
+            result.project_metrics = engine.calculate_all_for_project(project_entity)
+        except Exception as e_proj_metrics:
+            logger.error(f"Error al calcular métricas a nivel de proyecto: {e_proj_metrics}")
+            result.global_errors.append(
+                AnalysisError(
+                    message=f"Error calculando métricas de proyecto: {e_proj_metrics}",
+                    severity=ErrorSeverity.WARNING,
+                    component="project_metrics",
+                )
+            )
 
     def _collect_module_entity(
         self,
