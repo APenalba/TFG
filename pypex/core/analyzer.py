@@ -14,6 +14,12 @@ procesos independientes (``ProcessPoolExecutor``). Cada proceso devuelve el
 orden de los archivos y las métricas de proyecto se calculan en el proceso principal,
 así que el resultado es idéntico al del análisis secuencial.
 
+Con ``cache_dir`` los resultados de los archivos de un proyecto se guardan en una caché
+en disco (``_cache.AnalysisCache``) por hash de su contenido y del de los archivos que
+importan. En el siguiente análisis solo se vuelven a analizar los archivos que cambiaron
+(o que dependen de uno que cambió); las métricas de proyecto se reutilizan si no cambió
+ninguno. El resultado es idéntico al de un análisis sin caché.
+
 Classes:
     Analyzer: Coordinador principal del proceso de análisis
 
@@ -34,11 +40,12 @@ import time
 from collections.abc import Iterator
 from concurrent.futures import Future, ProcessPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypedDict, Unpack, cast
 
 import astroid
 
 from pypex.core import _file_analysis, _project_analysis
+from pypex.core._cache import AnalysisCache, ProjectCacheSession, analysis_fingerprint
 from pypex.core.interfaces import (
     FileAnalysisResult,
     IAnalyzer,
@@ -60,6 +67,10 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
+# Entidad de módulo de un archivo del proyecto, o su ruta si su resultado vino de la
+# caché (la entidad se construye después, solo si hace falta)
+_ModuleSlot = ModuleEntity | Path
+
 # Centinela para distinguir "sin entrada en caché" de "Astroid falló" (None)
 _MISSING = object()
 
@@ -80,6 +91,43 @@ def _new_metrics_engine(metrics: list[IMetric] | None) -> MetricsEngine:
     from pypex.metrics.engine import MetricsEngine
 
     return MetricsEngine(specific_metrics=metrics)
+
+
+class AnalyzerOptions(TypedDict, total=False):
+    """Opciones de ``Analyzer``, que se pasan por nombre.
+
+    Attributes:
+        max_workers: Procesos con los que se analizan los archivos de un proyecto. Con 1
+            (por defecto) el análisis es secuencial; con más, los archivos se analizan
+            en paralelo con el mismo resultado.
+        cache_dir: Directorio de la caché en disco de los resultados de los archivos de
+            un proyecto. Con None (por defecto) no se usa caché.
+    """
+
+    max_workers: int
+    cache_dir: Path | str | None
+
+
+def _max_workers(options: AnalyzerOptions) -> int:
+    """Número de procesos de ``options`` (1 por defecto), validando las opciones.
+
+    Raises:
+        TypeError: Si hay una opción desconocida.
+        ValueError: Si ``max_workers`` es menor que 1.
+    """
+    unknown = sorted(set(options) - AnalyzerOptions.__optional_keys__)
+    if unknown:
+        raise TypeError(f"Opciones de Analyzer desconocidas: {', '.join(unknown)}")
+    max_workers = options.get("max_workers", 1)
+    if max_workers < 1:
+        raise ValueError(f"max_workers debe ser >= 1 (recibido: {max_workers})")
+    return max_workers
+
+
+def _new_cache(options: AnalyzerOptions) -> AnalysisCache | None:
+    """Caché en disco del directorio ``cache_dir`` de ``options``, o None si no se pide."""
+    cache_dir = options.get("cache_dir")
+    return AnalysisCache(cache_dir) if cache_dir is not None else None
 
 
 class Analyzer(IAnalyzer):
@@ -119,7 +167,7 @@ class Analyzer(IAnalyzer):
         parser: IASTParser,
         file_processor: IFileProcessor,
         specific_metrics: list[IMetric] | None = None,
-        max_workers: int = 1,
+        **options: Unpack[AnalyzerOptions],
     ):
         """Inicializa el analizador con sus dependencias.
 
@@ -127,20 +175,19 @@ class Analyzer(IAnalyzer):
             parser: Parser de código a utilizar
             file_processor: Procesador de archivos a utilizar
             specific_metrics: Lista opcional de métricas específicas a usar
-            max_workers: Procesos con los que se analizan los archivos de un proyecto.
-                Con 1 (por defecto) el análisis es secuencial; con más, los archivos se
-                analizan en paralelo con el mismo resultado.
+            **options: ``max_workers`` (procesos de análisis, 1 por defecto) y
+                ``cache_dir`` (directorio de la caché en disco, sin caché por defecto);
+                ver ``AnalyzerOptions``.
 
         Raises:
+            TypeError: Si se pasa una opción desconocida.
             ValueError: Si ``max_workers`` es menor que 1.
 
         Note:
             Si no se especifican métricas, se utilizarán todas las disponibles.
         """
         logger.debug("Inicializando analizador de código")
-        if max_workers < 1:
-            raise ValueError(f"max_workers debe ser >= 1 (recibido: {max_workers})")
-        self.max_workers = max_workers
+        self.max_workers = _max_workers(options)
         self.parser = parser
         self.file_processor = file_processor
         self.config = get_config()  # Configuración centralizada
@@ -157,6 +204,9 @@ class Analyzer(IAnalyzer):
         # Raíz del proyecto en análisis (None fuera de analyze_project): da nombre a
         # los módulos fuera de un paquete clásico (PEP 420) para resolver sus imports.
         self._project_root: Path | None = None
+        # Caché en disco (opcional) y su sesión, activa solo durante analyze_project
+        self.cache = _new_cache(options)
+        self._cache_session: ProjectCacheSession | None = None
         logger.debug("Analizador inicializado correctamente")
 
     def set_reporters(self, reporters: list[Any]) -> None:
@@ -301,13 +351,27 @@ class Analyzer(IAnalyzer):
         if project_manager is None:
             return
         _forget_project_modules()
-        module_entities = self._analyze_project_files(
-            project_manager.python_files, project_config, result
-        )
+        python_files = project_manager.python_files
+        self._cache_session = _open_cache_session(self, python_files, result)
+        try:
+            module_entities = self._analyze_project_files(python_files, project_config, result)
+            self._calculate_project_metrics(result, module_entities)
+        finally:
+            self._cache_session = None
+
+    def _calculate_project_metrics(
+        self, result: ProjectAnalysisResult, module_entities: list[ModuleEntity]
+    ) -> None:
+        """Calcula las métricas de proyecto o las toma de la caché."""
+        session = self._cache_session
+        if session is not None and session.restore_project_metrics(result):
+            return
         if module_entities:
             _project_analysis.calculate_project_metrics(
                 self._ensure_metrics_engine(), result, module_entities
             )
+        if session is not None:
+            session.store_project_metrics(result)
 
     def _create_project_manager(
         self, path_obj: Path, result: ProjectAnalysisResult
@@ -340,32 +404,82 @@ class Analyzer(IAnalyzer):
         Con ``max_workers > 1`` y varios archivos, el análisis se reparte entre procesos.
         """
         result.total_files = len(python_files)
-        setup = self._parallel_setup(python_files, project_config, result.root_path)
+        to_analyze = self._files_to_analyze(python_files)
+        setup = self._parallel_setup(to_analyze, project_config, result.root_path)
 
         self._module_cache = {}
         self._project_root = result.root_path
         try:
             if setup is None:
-                module_entities = self._analyze_files_sequentially(
-                    python_files, project_config, result
-                )
+                modules = self._analyze_files_sequentially(python_files, project_config, result)
             else:
-                module_entities = self._analyze_files_in_parallel(
+                modules = self._analyze_files_in_parallel(
                     python_files, project_config, result, setup
                 )
+            module_entities = self._resolve_cached_modules(modules)
         finally:
             self._module_cache = None
             self._project_root = None
         return module_entities
+
+    # --- Caché de resultados -----------------------------------------------------------
+
+    def _files_to_analyze(self, python_files: list[Path]) -> list[Path]:
+        """Archivos sin resultado en caché (todos si no hay caché)."""
+        session = self._cache_session
+        return python_files if session is None else session.misses(python_files)
+
+    def _record_cached_result(
+        self, file_path: Path, result: ProjectAnalysisResult, modules: list[_ModuleSlot]
+    ) -> bool:
+        """Registra el resultado en caché de ``file_path``; False si no lo hay.
+
+        Su entidad de módulo queda pendiente (la ruta en ``modules``): solo se construye
+        si las métricas de proyecto no están también en caché.
+        """
+        session = self._cache_session
+        cached = session.cached(file_path) if session is not None else None
+        if cached is None:
+            return False
+        _project_analysis.record_file_result(result, file_path, cached)
+        if cached.was_successful:
+            modules.append(file_path)
+        return True
+
+    def _store_in_cache(self, file_path: Path, file_result: FileAnalysisResult) -> None:
+        """Guarda en la caché (si la hay) el resultado recién calculado de ``file_path``."""
+        if self._cache_session is not None:
+            self._cache_session.store(file_path, file_result)
+
+    def _resolve_cached_modules(self, modules: list[_ModuleSlot]) -> list[ModuleEntity]:
+        """Entidades de módulo en orden, construyendo las de los archivos en caché.
+
+        Si las métricas de proyecto están en caché no se construyen (no hacen falta).
+        """
+        session = self._cache_session
+        skip_cached = session is not None and session.has_project_metrics()
+        module_entities: list[ModuleEntity] = []
+        for module in modules:
+            if isinstance(module, ModuleEntity):
+                module_entities.append(module)
+            elif not skip_cached:
+                rebuilt = _file_analysis.rebuild_module_entity(
+                    self.parser, module, self._project_root
+                )
+                if rebuilt:
+                    module_entities.append(rebuilt)
+        return module_entities
+
+    # --- Análisis secuencial -----------------------------------------------------------
 
     def _analyze_files_sequentially(
         self,
         python_files: list[Path],
         project_config: dict[str, Any],
         result: ProjectAnalysisResult,
-    ) -> list[ModuleEntity]:
+    ) -> list[_ModuleSlot]:
         """Analiza los archivos uno a uno en este proceso."""
-        module_entities: list[ModuleEntity] = []
+        module_entities: list[_ModuleSlot] = []
         _project_analysis.analyze_with_progress(
             python_files,
             _shows_progress_bar(project_config),
@@ -382,7 +496,8 @@ class Analyzer(IAnalyzer):
     ) -> _WorkerSetup | None:
         """Preparación de los procesos, o None si el análisis debe ser secuencial.
 
-        Es secuencial con ``max_workers=1``, con un solo archivo o si las dependencias
+        ``python_files`` son los archivos a analizar (los que no están en caché). Es
+        secuencial con ``max_workers=1``, con un solo archivo o si las dependencias
         del analizador (parser, métricas, configuración) no se pueden serializar.
         """
         workers = min(self.max_workers, len(python_files))
@@ -409,21 +524,22 @@ class Analyzer(IAnalyzer):
         project_config: dict[str, Any],
         result: ProjectAnalysisResult,
         setup: _WorkerSetup,
-    ) -> list[ModuleEntity]:
+    ) -> list[_ModuleSlot]:
         """Analiza los archivos en procesos y registra los resultados en su orden.
 
         Los procesos devuelven la entidad de módulo sin sus nodos de Astroid (que no se
         pueden enviar entre procesos); aquí se vuelven a asignar, en orden, para las
-        métricas de proyecto, que se calculan en este proceso.
+        métricas de proyecto, que se calculan en este proceso. Los archivos en caché no
+        se envían a los procesos.
         """
-        module_entities: list[ModuleEntity] = []
+        module_entities: list[_ModuleSlot] = []
         with _new_worker_pool(setup) as executor:
-            futures = _submit_files(executor, python_files, project_config)
+            futures = _submit_files(executor, self._files_to_analyze(python_files), project_config)
             _project_analysis.analyze_with_progress(
                 python_files,
                 _shows_progress_bar(project_config),
                 lambda file_path: self._record_worker_result(
-                    file_path, next(futures), result, module_entities
+                    file_path, futures, result, module_entities
                 ),
             )
         return module_entities
@@ -431,12 +547,18 @@ class Analyzer(IAnalyzer):
     def _record_worker_result(
         self,
         file_path: Path,
-        future: Future[_WorkerOutput],
+        futures: Iterator[Future[_WorkerOutput]],
         result: ProjectAnalysisResult,
-        module_entities: list[ModuleEntity],
+        module_entities: list[_ModuleSlot],
     ) -> None:
-        """Registra el resultado de un proceso y recopila la entidad de su módulo."""
-        file_result, detached = _worker_output(file_path, future)
+        """Registra el resultado de un proceso y recopila la entidad de su módulo.
+
+        Si ``file_path`` está en caché se registra ese resultado y no consume futuro.
+        """
+        if self._record_cached_result(file_path, result, module_entities):
+            return
+        file_result, detached = _worker_output(file_path, next(futures))
+        self._store_in_cache(file_path, file_result)
         _project_analysis.record_file_result(result, file_path, file_result)
         if file_result.was_successful and detached is not None:
             self._attach_module_entity(file_path, file_result, detached, module_entities)
@@ -446,7 +568,7 @@ class Analyzer(IAnalyzer):
         file_path: Path,
         file_result: FileAnalysisResult,
         detached: _file_analysis.DetachedModule,
-        module_entities: list[ModuleEntity],
+        module_entities: list[_ModuleSlot],
     ) -> None:
         """Añade la entidad que envió un proceso con sus nodos de Astroid ya asignados.
 
@@ -465,10 +587,16 @@ class Analyzer(IAnalyzer):
         file_path: Path,
         project_config: dict[str, Any],
         result: ProjectAnalysisResult,
-        module_entities: list[ModuleEntity],
+        module_entities: list[_ModuleSlot],
     ) -> None:
-        """Analiza un archivo del proyecto y acumula su resultado en ``result``."""
+        """Analiza un archivo del proyecto y acumula su resultado en ``result``.
+
+        Si el archivo está en caché se reutiliza su resultado sin analizarlo.
+        """
+        if self._record_cached_result(file_path, result, module_entities):
+            return
         file_result = self.analyze_file(file_path, project_config)
+        self._store_in_cache(file_path, file_result)
         _project_analysis.record_file_result(result, file_path, file_result)
         if file_result.was_successful:
             self._take_module_entity(file_path, file_result, module_entities)
@@ -477,7 +605,7 @@ class Analyzer(IAnalyzer):
         self,
         file_path: Path,
         file_result: FileAnalysisResult,
-        module_entities: list[ModuleEntity],
+        module_entities: list[_ModuleSlot],
     ) -> None:
         """Añade la entidad de módulo ya parseada en ``analyze_file`` para las métricas de proyecto."""
         cache = self._module_cache if self._module_cache is not None else {}
@@ -492,7 +620,7 @@ class Analyzer(IAnalyzer):
         self,
         file_path: Path,
         file_result: FileAnalysisResult,
-        module_entities: list[ModuleEntity],
+        module_entities: list[_ModuleSlot],
     ) -> None:
         """Recopila entidades de módulo para el análisis de proyecto."""
         module_entity = _file_analysis.rebuild_module_entity(
@@ -542,6 +670,26 @@ class Analyzer(IAnalyzer):
             _project_analysis.record_file_result(result, path_obj, file_result)
             result.analysis_time_ms = file_result.analysis_time_ms
         return result
+
+
+def _open_cache_session(
+    analyzer: Analyzer, python_files: list[Path], result: ProjectAnalysisResult
+) -> ProjectCacheSession | None:
+    """Sesión de caché del proyecto de ``result``; None sin caché o si no se puede usar.
+
+    La huella del análisis incluye el parser y las métricas del analizador, en orden.
+    """
+    cache = analyzer.cache
+    if cache is None:
+        return None
+    metrics = analyzer._ensure_metrics_engine()._get_metrics_to_apply()
+    try:
+        return cache.open_project(
+            analysis_fingerprint(analyzer.parser, metrics), result, python_files
+        )
+    except Exception as e:
+        logger.warning(f"Caché de análisis no disponible ({e}); se analiza sin caché")
+        return None
 
 
 def _forget_project_modules() -> None:

@@ -169,6 +169,59 @@ class TestAnalyzerInitialization:
         assert len(log_calls) > 0
 
 
+class TestAnalyzerOptions:
+    """Opciones por nombre del constructor: ``max_workers`` y ``cache_dir``."""
+
+    def test_defaults(self, mock_file_processor, mock_parser):
+        analyzer = Analyzer(parser=mock_parser, file_processor=mock_file_processor)
+        assert analyzer.max_workers == 1
+        assert analyzer.cache is None
+
+    @pytest.mark.parametrize("as_text", [False, True])
+    def test_cache_dir_enables_cache(self, mock_file_processor, mock_parser, tmp_path, as_text):
+        cache_dir = tmp_path / "cache"
+        analyzer = Analyzer(
+            parser=mock_parser,
+            file_processor=mock_file_processor,
+            cache_dir=str(cache_dir) if as_text else cache_dir,
+        )
+        assert analyzer.cache is not None
+        assert analyzer.cache.cache_dir == cache_dir
+        assert (analyzer.cache.hits, analyzer.cache.misses) == (0, 0)
+        assert not cache_dir.exists()  # no se crea hasta guardar algo
+
+    def test_explicit_none_disables_cache(self, mock_file_processor, mock_parser):
+        analyzer = Analyzer(mock_parser, mock_file_processor, None, max_workers=2, cache_dir=None)
+        assert analyzer.cache is None
+        assert analyzer.max_workers == 2
+
+    def test_unknown_option_is_rejected(self, mock_file_processor, mock_parser):
+        with pytest.raises(TypeError, match="cache_path"):
+            Analyzer(mock_parser, mock_file_processor, cache_path="x")  # type: ignore[call-arg]
+
+    def test_cache_keeps_results_identical(self, tmp_path):
+        """Con caché, el segundo análisis sale de la caché y es igual al primero."""
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "a.py").write_text("def f(x):\n    return x + 1 if x else 0\n")
+        (project / "b.py").write_text("from a import f\n\n\ndef g():\n    return f(1)\n")
+
+        def run():
+            analyzer = Analyzer(ASTParser(), FileProcessor(), cache_dir=tmp_path / "cache")
+            result = analyzer.analyze_project(project, {"no_progress_bar": True})
+            return result, analyzer.cache
+
+        cold, cold_cache = run()
+        warm, warm_cache = run()
+
+        assert (cold_cache.misses, warm_cache.hits) == (2, 2)
+        assert warm.project_metrics == cold.project_metrics
+        for name, file_result in cold.files.items():
+            cached = warm.files[name]
+            assert cached.entities == file_result.entities
+            assert cached.module_metrics == file_result.module_metrics
+
+
 class TestAnalyzerConfiguration:
     """Tests para la configuración del Analyzer."""
 
