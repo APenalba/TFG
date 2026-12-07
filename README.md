@@ -116,7 +116,7 @@ pypex thresholds
 Salida de `pypex analyze --verbosity quiet pypex` sobre este repositorio:
 
 ```text
-✅ pypex: 59/59 archivos, 19209 LOC, Calidad: 69.6/100
+✅ pypex: 59/59 archivos, 19812 LOC, Calidad: 84.9/100
 ```
 
 ---
@@ -483,7 +483,7 @@ Con la opción `--metrics`/`--exclude-metrics` en la CLI se sustituye lo definid
 Salida en texto con colores ANSI e iconos, y cuatro niveles de verbosidad (ver [`pypex analyze`](#pypex-analyze)). No usa tablas de Rich; las tablas y paneles de Rich solo aparecen en `pypex thresholds`. Con `--verbosity quiet`:
 
 ```text
-✅ pypex: 59/59 archivos, 19209 LOC, Calidad: 69.6/100
+✅ pypex: 59/59 archivos, 19812 LOC, Calidad: 84.9/100
 ```
 
 ### HTML (`html`)
@@ -699,7 +699,7 @@ uv run pytest tests/unit/metrics/      # un subconjunto
 uv run pytest -m golden                # solo los tests de referencia
 ```
 
-`pyproject.toml` activa la cobertura por defecto y convierte las advertencias en errores (`filterwarnings = ["error"]`). La cobertura de líneas actual es del 90 %.
+`pyproject.toml` activa la cobertura por defecto y convierte las advertencias en errores (`filterwarnings = ["error"]`). La cobertura de líneas actual es del 96 %.
 
 ```text
 tests/
