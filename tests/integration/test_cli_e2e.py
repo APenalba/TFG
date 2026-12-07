@@ -197,10 +197,10 @@ def test_html_report_is_self_contained_documented_and_escaped(
     assert "<!DOCTYPE html>" in html
     assert "<style" in html and "<script" in html
     assert "<link" not in html and "<script src" not in html
-    assert "Métricas de Proyecto" in html or "Métricas del Proyecto" in html
-    assert "metrics-documentation" in html
-    assert "design_complexity" in html and "🏗️ Diseño" in html
-    assert html.count("id='metric-") == 16
+    assert "Métricas del proyecto" in html
+    assert 'id="methodology"' in html
+    assert "design_complexity" in html and "Diseño" in html
+    assert html.count('id="metric-') == 16
     assert "pkg_&lt;img&gt;" in html
     assert "pkg_<img>" not in html
 
@@ -316,15 +316,18 @@ def test_json_quality_reports_follow_profile(
 
 
 @pytest.mark.parametrize(
-    ("profile", "quality_anchor", "advanced_anchor"),
-    [("strict", False, True), ("normal", True, True), ("permissive", True, False)],
+    ("profile", "score_note"),
+    [
+        ("strict", "Cada entidad pesa 1"),
+        ("normal", "sin ninguna métrica"),
+        ("permissive", "sin ninguna métrica"),
+    ],
 )
-def test_html_quality_sections_follow_profile(
+def test_html_score_follows_profile(
     project: Path,
     tmp_path: Path,
     profile: str,
-    quality_anchor: bool,
-    advanced_anchor: bool,
+    score_note: str,
 ) -> None:
     report_path = tmp_path / f"{profile}.html"
     result = invoke(
@@ -338,10 +341,8 @@ def test_html_quality_sections_follow_profile(
     )
     assert result.exit_code == 0, result.output
     html = report_path.read_text(encoding="utf-8")
-    assert ('href="#quality"' in html) is quality_anchor
-    assert ('href="#advanced-quality"' in html) is advanced_anchor
-    assert ("id='quality'" in html or 'id="quality"' in html) is quality_anchor
-    assert ("id='advanced-quality'" in html or 'id="advanced-quality"' in html) is advanced_anchor
+    assert f'title="Perfil de umbrales">{profile}</span>' in html
+    assert score_note in html
 
 
 def test_console_profiles_and_strict_quiet_uses_advanced_score(project: Path) -> None:

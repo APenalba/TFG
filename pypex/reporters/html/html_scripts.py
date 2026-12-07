@@ -1,4 +1,4 @@
-"""Scripts JavaScript limpios y profesionales para el reporte HTML.
+"""JavaScript del reporte HTML.
 
 El JavaScript vive en ``static/scripts.js`` y se incrusta inline para que el
 reporte siga siendo un único archivo autocontenido.
@@ -8,7 +8,7 @@ from .static_assets import load_static_asset
 
 
 class HTMLScripts:
-    """Maneja los scripts JavaScript del reporte HTML con funcionalidad esencial."""
+    """JavaScript del reporte HTML (tema, navegación, filtros y ordenación)."""
 
     @staticmethod
     def get_scripts() -> str:

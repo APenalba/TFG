@@ -34,7 +34,7 @@ def _metric(name: str):
 
 
 def _ranges(html: str) -> list[str]:
-    return re.findall(r"<span class='threshold-range'>([^<]*)</span>", html)
+    return re.findall(r'<span class="threshold-range">([^<]*)</span>', html)
 
 
 class TestCoverage:
@@ -43,22 +43,22 @@ class TestCoverage:
     def test_documents_all_16_metrics(self, generator):
         html = generator.generate_metrics_documentation()
 
-        assert html.count("<details class='metric-card'") == 16
+        assert html.count('<section class="doc-metric"') == 16
         assert len(get_registry().get_all_metrics_instances()) == 16
         assert "<strong>16 métricas</strong>" in html
 
     def test_design_category_contains_design_complexity(self, generator):
         categories = generator._organize_metrics_by_category()
 
-        design = [metric.name for metric in categories["🏗️ Diseño"]]
-        complexity = [metric.name for metric in categories["🧮 Complejidad"]]
+        design = [metric.name for metric in categories["Diseño"]]
+        complexity = [metric.name for metric in categories["Complejidad"]]
         assert design == ["design_complexity"]
         assert "design_complexity" not in complexity
 
     def test_every_metric_has_what_is_section(self, generator):
         for metric in get_registry().get_all_metrics_instances():
             doc = generator._extract_metric_documentation(metric)
-            assert re.search(r"<h5>❓ ¿Qué (es|son) ", doc), metric.name
+            assert re.search(r"<h4>¿Qué (es|son) ", doc), metric.name
 
     @pytest.mark.parametrize(
         ("metric_name", "heading"),
@@ -70,13 +70,13 @@ class TestCoverage:
     def test_what_is_heading_is_full_docstring_heading(self, generator, metric_name, heading):
         doc = generator._extract_metric_documentation(_metric(metric_name))
 
-        assert f"<h5>❓ {heading}</h5>" in doc
+        assert f"<h4>{heading}</h4>" in doc
 
     def test_how_section_matches_any_como_se_heading(self, generator):
         # Halstead usa "¿Cómo se identifican operadores y operandos?"
         for name in ("cyclomatic_complexity", "halstead"):
             doc = generator._extract_metric_documentation(_metric(name))
-            assert "<h5>🔢 Cálculo</h5>" in doc, name
+            assert "<h4>Cálculo</h4>" in doc, name
 
 
 class TestFormatting:
@@ -86,7 +86,8 @@ class TestFormatting:
         html = generator.generate_metrics_documentation()
 
         assert html.count("<strong>") == html.count("</strong>")
-        assert "**" not in html
+        # Solo quedan ``**`` literales (el operador potencia, ``**kwargs``), nunca negritas
+        assert not re.search(r"\*\*[A-Za-zÁÉÍÓÚáéíóú][^*<]*\*\*", html)
         assert generator._format_doc_text("a **b** c **d**") == (
             "<p>a <strong>b</strong> c <strong>d</strong></p>"
         )
@@ -151,8 +152,8 @@ class TestThresholds:
 
         assert _ranges(html) == [
             f"&lt; {low}",
-            f"{low} - {medium}",
-            f"{medium} - {high}",
+            f"{low} – &lt; {medium}",
+            f"{medium} – &lt; {high}",
             f"≥ {high}",
         ]
 
@@ -168,8 +169,8 @@ class TestThresholds:
         assert html != normal
         assert _ranges(html) == [
             f"&lt; {_format_threshold(expected['low'])}",
-            f"{_format_threshold(expected['low'])} - {_format_threshold(expected['medium'])}",
-            f"{_format_threshold(expected['medium'])} - {_format_threshold(expected['high'])}",
+            f"{_format_threshold(expected['low'])} – &lt; {_format_threshold(expected['medium'])}",
+            f"{_format_threshold(expected['medium'])} – &lt; {_format_threshold(expected['high'])}",
             f"≥ {_format_threshold(expected['high'])}",
         ]
 
@@ -180,7 +181,7 @@ class TestThresholds:
 
         html = generator._get_metric_thresholds(_metric("cyclomatic_complexity"))
 
-        assert _ranges(html) == ["&lt; 3", "3 - 7", "7 - 42", "≥ 42"]
+        assert _ranges(html) == ["&lt; 3", "3 – &lt; 7", "7 – &lt; 42", "≥ 42"]
 
     def test_falls_back_to_metric_defaults(self, generator, monkeypatch):
         config = get_threshold_config()
@@ -198,8 +199,8 @@ class TestThresholds:
 
         assert _ranges(generator._get_metric_thresholds(Metric())) == [
             "&lt; 1.5",
-            "1.5 - 2",
-            "2 - 9",
+            "1.5 – &lt; 2",
+            "2 – &lt; 9",
             "≥ 9",
         ]
 
@@ -241,4 +242,61 @@ class TestDocumentedExamplesMatchActualMetrics:
             assert float(example["score"]) == float(calculated)
 
         rendered = generator._generate_metric_examples(metric)
-        assert f"<strong>Resultado:</strong> {example['score']}<br>" in rendered
+        assert (
+            f'<strong>Resultado:</strong> <span class="mono">{example["score"]}</span>.' in rendered
+        )
+
+
+class TestReadableDocumentation:
+    """La vista de metodología es prosa limpia: sin emojis y con índice navegable."""
+
+    def test_documentation_has_no_emoji(self, generator):
+        html = generator.generate_metrics_documentation()
+
+        assert not re.search("[\u2600-\u27bf\U0001f300-\U0001faff]", html)
+
+    def test_docstring_markers_become_plain_labels(self, generator):
+        html = generator._format_doc_text("**✅ FUNCIONES**: sí\n\n**❌ MÓDULOS y PROYECTOS**: no")
+
+        assert html == (
+            "<p><strong>Funciones</strong>: sí</p><p><strong>Módulos y proyectos</strong>: no</p>"
+        )
+
+    def test_navigation_follows_reading_order_and_links_every_metric(self, generator):
+        navigation = generator.get_navigation()
+        html = generator.generate_metrics_documentation()
+
+        assert [category for category, _, _ in navigation] == [
+            "Complejidad",
+            "Cohesión",
+            "Acoplamiento",
+            "Diseño",
+            "Tamaño",
+        ]
+        assert navigation[1][1] == "category-cohesion"
+        metric_ids = [metric_id for _, _, metrics in navigation for metric_id, _ in metrics]
+        assert len(metric_ids) == 16
+        for metric_id in metric_ids:
+            assert f'id="{metric_id}"' in html
+
+    def test_mentions_the_report_profile(self, generator):
+        assert "perfil <code>strict</code>" in generator.generate_metrics_documentation("strict")
+        assert "perfil <code>normal</code>" in generator.generate_metrics_documentation()
+
+    def test_threshold_levels_use_metric_level_pills(self, generator):
+        html = generator._get_metric_thresholds(_metric("cyclomatic_complexity"))
+
+        for css, label in (
+            ("low", "Baja"),
+            ("medium", "Media"),
+            ("high", "Alta"),
+            ("very-high", "Muy alta"),
+        ):
+            assert f'<span class="pill lvl-{css}">{label}</span>' in html
+
+    def test_subsections_stay_inside_their_section(self, generator):
+        doc = generator._extract_metric_documentation(_metric("halstead"))
+        calculation = doc.split("<h4>Cálculo</h4>", 1)[1]
+
+        assert '<p class="doc-subhead">Operadores típicos en Python:</p>' in calculation
+        assert "<p></p>" not in doc

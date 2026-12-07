@@ -1,5 +1,6 @@
-"""Tests del renderizador HTML: escapado sistemático (XSS) y métricas de proyecto."""
+"""Tests del renderizador de la vista «Análisis»: escapado (XSS), tablas y estados."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,14 @@ from pypex.core.results import (
     MetricsResult,
     ProjectAnalysisResult,
 )
-from pypex.reporters.html import HTMLRenderer, PackageNode, PackageOrganizer
+from pypex.core.results_processor import ResultsProcessor
+from pypex.metrics.thresholds import get_threshold_config
+from pypex.reporters._quality import resolve_quality_reports
+from pypex.reporters.html import HTMLRenderer, PageLayout, ReportModelBuilder
+from pypex.reporters.html.html_renderer import NOT_APPLICABLE, clean_metrics
+from pypex.reporters.html.view_model import ReportModel
+from pypex.services.config_service import get_config
+from tests.unit.core.test_results_processor import _project_with_entities
 
 SCRIPT_PAYLOAD = "<script>alert(1)</script>"
 IMG_PAYLOAD = '"><img src=x onerror=alert(1)>'
@@ -111,207 +119,267 @@ def xss_project(root: Path) -> ProjectAnalysisResult:
     )
 
 
+EMOJI_RE = re.compile("[\u2600-\u27bf\U0001f300-\U0001faff]")
+
+
+@pytest.fixture(autouse=True)
+def _reset_global_config():
+    """ConfigService y ThresholdConfig son singletons: restaurarlos entre tests."""
+    get_config().reset_for_testing()
+    get_threshold_config().set_active_profile("normal")
+    yield
+    get_config().reset_for_testing()
+    get_threshold_config().set_active_profile("normal")
+
+
+def build_model(results: ProjectAnalysisResult) -> ReportModel:
+    processor = ResultsProcessor()
+    quality, advanced = resolve_quality_reports(processor, results)
+    return ReportModelBuilder(processor, HTMLRenderer().formatter).build(results, quality, advanced)
+
+
+def complex_project(root: Path) -> ProjectAnalysisResult:
+    """Proyecto con una función muy compleja (CC y complejidad esencial altísimas)."""
+    function = EntityAnalysisResult(
+        name="tangled",
+        entity_type="function",
+        metrics=_metrics(
+            "tangled", "function", {"cyclomatic_complexity": 200, "essential_complexity": 90}
+        ),
+        source_info={"line_start": 3},
+    )
+    file_result = FileAnalysisResult(
+        file_path=root / "mod.py",
+        module_name="mod",
+        file_size=10,
+        line_count=3,
+        entities=[function],
+    )
+    return ProjectAnalysisResult(
+        project_name="p",
+        root_path=root,
+        analysis_timestamp="2026-01-01T00:00:00",
+        files={str(file_result.file_path): file_result},
+    )
+
+
 @pytest.fixture
 def project(tmp_path):
     return xss_project(tmp_path)
 
 
 @pytest.fixture
-def renderer(project):
-    renderer = HTMLRenderer()
-    renderer.set_project_root(project.root_path)
-    return renderer
+def model(project):
+    return build_model(project)
+
+
+@pytest.fixture
+def renderer():
+    return HTMLRenderer()
 
 
 class TestEscaping:
     """Todo dato no confiable se escapa antes de interpolarse en el HTML."""
 
-    def test_module_index_escapes_folders_paths_and_module_names(self, renderer, project):
-        html = renderer.render_hierarchical_module_index(project)
+    def test_analysis_view_escapes_everything(self, renderer, model):
+        html = renderer.render_analysis(model)
 
         assert_no_raw_payload(html)
-        assert "&quot;&gt;&lt;img src=x onerror=alert(1)&gt;" in html
         assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
-        # El icono SVG de la carpeta sigue renderizándose como marcado
-        assert "<svg" in html
 
-    def test_modules_section_escapes_everything(self, renderer, project):
-        html = renderer.render_hierarchical_modules_section(project)
+    def test_global_errors_are_escaped(self, renderer, model):
+        html = renderer.render_global_errors(model.global_errors)
 
         assert_no_raw_payload(html)
-        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html  # módulo, entidad, error
-        assert "&#x27; onclick=&#x27;alert(1)" in html  # método hijo
-
-    def test_file_analysis_escapes_paths_errors_and_basic_ast_data(self, renderer, project):
-        for file_path, file_result in project.files.items():
-            assert_no_raw_payload(renderer.render_file_analysis(file_path, file_result))
-
-        basic = next(f for f in project.files.values() if f.basic_ast_data)
-        html = renderer.render_basic_ast_data(basic.basic_ast_data)
-        assert "<td>&lt;script&gt;alert(1)&lt;/script&gt;</td>" in html
-        assert "<td>&quot;&gt;&lt;img src=x onerror=alert(1)&gt;</td>" in html
-
-    def test_entity_metrics_escape_names_components_and_values(self, renderer, project):
-        entity = next(f for f in project.files.values() if f.entities).entities[0]
-        html = renderer.render_entities([entity])
-
-        assert_no_raw_payload(html)
-        assert "Class: &lt;script&gt;alert(1)&lt;/script&gt;" in html
-
-    def test_render_children_recursively_renders_nested_classes_and_methods(self, renderer):
-        nested_method = EntityAnalysisResult(
-            name=f"inner_method_{SCRIPT_PAYLOAD}",
-            entity_type="method",
-            metrics=_metrics("inner_method", "method", {"cyclomatic_complexity": 4}),
-        )
-        nested_class = EntityAnalysisResult(
-            name=f"Inner_{IMG_PAYLOAD}",
-            entity_type="class",
-            metrics=_metrics("Inner", "class", {"lcom4": 1}),
-            children=[nested_method],
-        )
-        outer_class = EntityAnalysisResult(
-            name="Outer",
-            entity_type="class",
-            metrics=_metrics("Outer", "class", {"lcom4": 1}),
-            children=[nested_class],
-        )
-
-        html = renderer.render_entities([outer_class])
-
-        assert_no_raw_payload(html)
-        assert "Class: Outer" in html
-        assert "Class: Inner_&quot;&gt;&lt;img src=x onerror=alert(1)&gt;" in html
-        assert "Method: inner_method_&lt;script&gt;alert(1)&lt;/script&gt;" in html
-        assert html.count("class='children-section'") == 2
-
-    def test_global_errors_are_escaped(self, renderer, project):
-        html = renderer.render_global_errors(project.global_errors)
-
-        assert_no_raw_payload(html)
+        assert "callout-danger" in html
         assert "&#x27; onclick=&#x27;alert(1)" in html
 
-    def test_project_summary_escapes_project_name(self, renderer, project):
-        html = renderer.render_project_summary(project, {"total_entities": 1})
+    def test_file_detail_escapes_paths_errors_and_basic_ast_data(self, renderer, model):
+        html = "".join(renderer.render_file_detail(row) for row in model.files)
+
+        assert_no_raw_payload(html)
+        assert "&quot;&gt;&lt;img src=x onerror=alert(1)&gt;/" in html
+        assert "Datos estructurales" in html
+
+    def test_entity_names_are_escaped(self, renderer, model):
+        detailed = next(row for row in model.files if row.entities)
+        html = renderer.render_entities(detailed)
 
         assert_no_raw_payload(html)
         assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+        assert "&#x27; onclick=&#x27;alert(1)" in html
 
-    def test_manually_built_package_node_is_escaped(self, renderer):
-        root = PackageNode(name="root", full_path="", files=[], children={}, is_root=True)
-        root.children[SCRIPT_PAYLOAD] = PackageNode(
-            name=SCRIPT_PAYLOAD, full_path=SCRIPT_PAYLOAD, files=[], children={}
-        )
-
-        html = renderer._render_package_tree(root, is_root=True)
+    def test_metric_groups_escape_names_and_values(self, renderer):
+        html = renderer.render_metric_groups({SCRIPT_PAYLOAD: {IMG_PAYLOAD: ATTR_PAYLOAD}})
 
         assert_no_raw_payload(html)
-        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
 
-    def test_quality_section_escapes_recommendations_and_restricts_profile(self, renderer):
-        report = {
-            "recommendations": list(PAYLOADS),
-            "overall_quality_score": 50.0,
-            "threshold_profile": '"); alert(1); ("',
-            "threshold_level": SCRIPT_PAYLOAD,
-            "total_entities": 3,
-            "files_with_issues": 1,
-            "critical_errors": 0,
-        }
+    def test_recommendations_are_escaped(self, renderer, model):
+        model.recommendations = {"Alta": [SCRIPT_PAYLOAD], "General": [ATTR_PAYLOAD]}
 
-        html = renderer.render_quality_section(report)
+        html = renderer.render_recommendations(model)
 
         assert_no_raw_payload(html)
-        assert "alert(1); (" not in html
-        assert """onclick='showAnalysisHelp("basic", "normal")'""" in html
+        assert "<li>&lt;script&gt;alert(1)&lt;/script&gt;</li>" in html
 
-    @pytest.mark.parametrize("profile", ["strict", "normal", "permissive"])
-    def test_quality_section_keeps_valid_profiles(self, renderer, profile):
-        report = {
-            "recommendations": [],
-            "overall_quality_score": 90.0,
-            "threshold_profile": profile,
-            "total_entities": 0,
-            "files_with_issues": 0,
-            "critical_errors": 0,
-        }
-
-        html = renderer.render_quality_section(report)
-
-        assert f"""showAnalysisHelp("basic", "{profile}")""" in html
-
-    def test_quality_section_describes_permissive_scale(self, renderer):
-        report = {
-            "recommendations": [],
-            "overall_quality_score": 90.0,
-            "threshold_profile": "permissive",
-            "threshold_level": "medium",
-            "total_entities": 0,
-            "files_with_issues": 0,
-            "critical_errors": 0,
-        }
-
-        html = renderer.render_quality_section(report)
-
-        assert "Detección Permisiva" in html
-        assert "Thresholds MEDIUM ×1.5" in html
-
-    def test_advanced_section_escapes_top_problematic_and_recommendations(self, renderer):
-        report = {
-            "overall_score": 40.0,
-            "recommendations": [SCRIPT_PAYLOAD],
-            "metrics_analysis": {
-                "cyclomatic_complexity": {
-                    "high_complexity_entities": 1,
-                    "medium_complexity_entities": 0,
-                    "top_problematic": [
-                        {
-                            "entity": SCRIPT_PAYLOAD,
-                            "type": IMG_PAYLOAD,
-                            "file": f"/tmp/{IMG_PAYLOAD}/{ATTR_PAYLOAD}.py",
-                            "value": ATTR_PAYLOAD,
-                        }
-                    ],
-                }
-            },
-        }
-
-        html = renderer.render_advanced_quality_section(report)
+    def test_layout_tree_and_header_are_escaped(self, model):
+        layout = PageLayout()
+        html = layout.render_topbar(model) + layout.render_tree(model)
 
         assert_no_raw_payload(html)
-        assert "<code>&lt;script&gt;alert(1)&lt;/script&gt;</code>" in html
+        assert 'class="tree-dir"' in html
 
-    def test_metric_tooltip_is_not_double_escaped(self, renderer):
-        metrics = _metrics("f", "function", {"cyclomatic_complexity": 30})
+    def test_project_name_in_summary_is_escaped(self, renderer, model):
+        html = renderer.render_summary(model)
 
-        html = renderer.render_entity_metrics("function", metrics)
+        assert_no_raw_payload(html)
+        assert '<span class="mono">&lt;script&gt;alert(1)&lt;/script&gt;</span>' in html
 
-        tooltip = renderer.formatter.get_metric_tooltip("cyclomatic_complexity")
-        assert f"title='{tooltip} | Nivel actual: " in html
-        for double_escaped in ("&amp;quot;", "&amp;#x27;", "&amp;lt;", "&amp;gt;", "&amp;amp;"):
-            assert double_escaped not in html
+
+class TestNoEmoji:
+    """La interfaz no usa emojis como iconos: solo SVG de trazo."""
+
+    def test_analysis_and_layout_have_no_emoji(self, renderer):
+        model = build_model(_project_with_entities())
+        layout = PageLayout()
+        html = renderer.render_analysis(model) + layout.render_topbar(model)
+        html += layout.render_sidebar(model, [])
+
+        assert not EMOJI_RE.search(html)
+        assert 'stroke-width="1.5"' in html
+
+
+class TestSummary:
+    def test_stats_strip_shows_key_indicators(self, renderer):
+        model = build_model(_project_with_entities())
+
+        html = renderer.render_stats(model)
+
+        assert html.startswith('<dl class="stats">')
+        for label in ("Calidad", "Archivos", "SLOC", "Entidades", "Tiempo", "Perfil"):
+            assert f"<dt>{label}</dt>" in html
+        assert f"{model.score.value:.1f}" in html
+
+    def test_score_note_is_inline_disclosure(self, renderer):
+        model = build_model(_project_with_entities())
+
+        html = renderer.render_score_note(model)
+
+        assert html.startswith('<details class="disclosure" id="score-details">')
+        assert "Cómo se calcula la puntuación" in html
+        assert "sin ninguna métrica en nivel alto" in html
+
+    def test_score_note_describes_weighted_score_in_strict(self, renderer):
+        get_config().set("thresholds_profile", "strict")
+        get_threshold_config().set_active_profile("strict")
+        model = build_model(_project_with_entities())
+
+        html = renderer.render_score_note(model)
+
+        assert model.score.analysis == "advanced"
+        assert "Cada entidad pesa 1" in html
+        assert "×0.7" in html
+
+
+class TestFilesTable:
+    def test_rows_expose_sort_and_filter_data(self, renderer, model):
+        html = renderer.render_files(model)
+
+        for row in model.files:
+            assert f'data-href="#{row.anchor}"' in html
+            assert f'data-status="{row.status}"' in html
+        for key in ("sloc", "entities", "cc", "cogc", "issues"):
+            assert f'data-sort="{key}"' in html
+            assert f"data-{key}=" in html
+        assert '<th scope="col" aria-sort="ascending">' in html
+        assert 'id="file-filter"' in html
+
+    def test_failed_filter_appears_only_with_failed_files(self, renderer, model):
+        assert {row.status for row in model.files} == {"failed", "ok"}
+        assert 'data-filter="failed"' in renderer.render_files(model)
+
+        clean = build_model(_project_with_entities())
+        assert 'data-filter="failed"' not in renderer.render_files(clean)
+
+    def test_empty_project_shows_empty_state(self, renderer, tmp_path):
+        empty = build_model(ProjectAnalysisResult("p", tmp_path, "2026-01-01T00:00:00"))
+
+        html = renderer.render_files(empty)
+
+        assert "No se ha analizado ningún archivo." in html
+        assert 'id="files-table"' not in html
+
+
+class TestEntities:
+    def test_class_rows_only_show_class_level_columns(self, renderer, model):
+        detailed = next(row for row in model.files if row.entities)
+
+        html = renderer.render_entities(detailed)
+
+        class_row = html.split('<tr class="depth-0">', 1)[1].split("</tr>", 1)[0]
+        assert NOT_APPLICABLE in class_row
+        assert '<tr class="depth-1">' in html
+
+    def test_cells_over_threshold_are_highlighted(self, renderer, tmp_path):
+        model = build_model(complex_project(tmp_path))
+        (row,) = model.files
+
+        html = renderer.render_entities(row)
+
+        assert row.status == "issues"
+        assert '<td class="num cell-very-high">200</td>' in html
+        assert '<span class="pill lvl-very-high">Muy alta</span>' in html
+        assert "Complejidad esencial 90" in html  # alerta fuera de las columnas clave
+
+
+class TestHotSpots:
+    def test_rows_link_to_their_file(self, renderer):
+        model = build_model(_project_with_entities())
+
+        html = renderer.render_hot_spots(model)
+
+        assert model.hot_spots
+        for spot in model.hot_spots:
+            assert f'href="#{spot.anchor}"' in html
+        assert "<abbr" in html
+
+
+class TestRecommendations:
+    def test_groups_render_in_priority_order(self, renderer, model):
+        model.recommendations = {"Alta": ["a"], "Media": ["b"], "General": ["c"]}
+
+        html = renderer.render_recommendations(model)
+
+        assert html.index("Prioridad alta") < html.index("Prioridad media") < html.index("General")
+
+    def test_empty_recommendations_explain_why(self, renderer, model):
+        model.recommendations = {}
+
+        html = renderer.render_recommendations(model)
+
+        assert "no hay nada que recomendar" in html
 
 
 class TestProjectMetrics:
-    """Las métricas reales del proyecto se muestran (antes siempre quedaba vacío)."""
+    """Las métricas reales del proyecto se muestran como rejilla clave-valor."""
 
-    def test_real_project_metrics_render_populated_table(self, renderer):
-        html = renderer.render_project_metrics(_metrics("project", "project", REAL_PROJECT_METRICS))
+    def test_real_project_metrics_render_groups(self, renderer):
+        html = renderer.render_project_metrics(REAL_PROJECT_METRICS)
 
-        assert "project-metrics-card" in html
-        assert html.count("<th class='tooltip'") == len(REAL_PROJECT_METRICS)
-        for display_name in ("Halstead", "Fan In Out", "Advanced Coupling", "Lines Of Code"):
-            assert f">{display_name}</th>" in html
+        assert 'id="project-metrics"' in html
+        assert html.count('class="kv-group"') == len(REAL_PROJECT_METRICS)
+        for label in ("Halstead", "Fan-in / Fan-out", "Acoplamiento avanzado", "Líneas de código"):
+            assert f">{label}</p>" in html
 
     def test_floats_are_formatted_legibly(self, renderer):
-        html = renderer.render_project_metrics(_metrics("project", "project", REAL_PROJECT_METRICS))
+        html = renderer.render_project_metrics(REAL_PROJECT_METRICS)
 
-        assert "avg_volume: 378.33" in html
-        assert "total_loc: 4318<" in html
-        assert "documentation_ratio: 0.018" in html
+        assert ">378.33<" in html
+        assert ">4318<" in html
+        assert ">0.018<" in html
         assert "378.32817" not in html
 
-    def test_filter_excludes_debug_and_empty_values(self, renderer):
+    def test_filter_excludes_debug_and_empty_values(self):
         metrics = {
             **REAL_PROJECT_METRICS,
             "debug_info": {"x": 1},
@@ -322,50 +390,10 @@ class TestProjectMetrics:
             "partially_empty": {"a": None, "b": 2.0},
         }
 
-        filtered = renderer._filter_project_metrics(metrics)
+        filtered = clean_metrics(metrics)
 
         assert set(filtered) == {*REAL_PROJECT_METRICS, "partially_empty"}
         assert filtered["partially_empty"] == {"b": 2.0}
 
     def test_only_internal_metrics_render_nothing(self, renderer):
-        metrics = _metrics("project", "project", {"debug_x": 1, "empty": None})
-
-        assert renderer.render_project_metrics(metrics) == ""
-
-    def test_project_metric_names_and_values_are_escaped(self, renderer):
-        metrics = _metrics("project", "project", {"halstead": {SCRIPT_PAYLOAD: IMG_PAYLOAD}})
-
-        html = renderer.render_project_metrics(metrics)
-
-        assert_no_raw_payload(html)
-
-
-class TestPackageOrganizerNodes:
-    """Los nodos guardan el nombre en texto plano y el icono aparte."""
-
-    def test_names_are_plain_text_and_icons_are_separate(self, tmp_path):
-        files = {
-            str(tmp_path / "tests" / "test_mod.py"): FileAnalysisResult(
-                file_path=tmp_path / "tests" / "test_mod.py",
-                module_name="tests.test_mod",
-                file_size=0,
-                line_count=0,
-            )
-        }
-
-        root = PackageOrganizer(tmp_path).organize_files_hierarchically(files)
-
-        assert root.name == tmp_path.name
-        assert root.icon  # icono (SVG o emoji) separado del nombre
-        node = root.children["tests"]
-        assert node.name == "tests"
-        assert node.icon.startswith("<svg")
-        assert "<svg" not in node.name
-
-
-def test_safe_id_is_collision_free():
-    from pypex.reporters.html.html_formatter import HTMLFormatter
-
-    fmt = HTMLFormatter()
-    assert fmt.safe_id("a/b.py") != fmt.safe_id("a_b.py")
-    assert fmt.safe_id("a/b.py") == fmt.safe_id("a/b.py")
+        assert renderer.render_project_metrics({"debug_x": 1, "empty": None}) == ""

@@ -7,8 +7,6 @@ from typing import Any
 
 from pypex.core.results import FileAnalysisResult
 
-from .svg_icons import SVGIconManager
-
 
 @dataclass
 class PackageNode:
@@ -20,7 +18,6 @@ class PackageNode:
     children: dict[str, "PackageNode"]
     is_root: bool = False
     node_type: str = "directory"  # "directory", "file", "root"
-    icon: str = ""  # Marcado SVG/emoji de confianza; ``name`` es siempre texto plano
 
     def __post_init__(self):
         if self.children is None:
@@ -47,9 +44,6 @@ class PackageOrganizer:
             self.base_dir = "."
             self.project_path = Path(".").resolve()
 
-        # Inicializar el manager de iconos SVG
-        self.svg_manager = SVGIconManager()
-
     def organize_files_hierarchically(self, files: dict[str, FileAnalysisResult]) -> PackageNode:
         """
         Organiza los archivos en una estructura jerárquica de packages.
@@ -60,9 +54,6 @@ class PackageOrganizer:
         Returns:
             Nodo raíz de la estructura jerárquica
         """
-        # Icono de carpeta raíz con Python
-        root_icon = self.svg_manager.get_python_folder_icon(self.base_dir, is_open=True)
-
         root = PackageNode(
             name=self.base_dir,
             full_path="",
@@ -70,7 +61,6 @@ class PackageOrganizer:
             children={},
             is_root=True,
             node_type="root",
-            icon=root_icon,
         )
 
         for file_path, file_result in files.items():
@@ -79,6 +69,10 @@ class PackageOrganizer:
                 self._insert_file_in_hierarchy(root, rel_path, file_result)
 
         return root
+
+    def relative_path(self, file_path: str) -> str | None:
+        """Ruta relativa a la raíz del proyecto con ``/``, o None si queda fuera."""
+        return self._get_relative_path(file_path)
 
     def _get_relative_path(self, file_path: str) -> str | None:
         """
@@ -132,38 +126,17 @@ class PackageOrganizer:
         for i, part in enumerate(path_parts[:-1]):  # Excluir el nombre del archivo
             if part not in current_node.children:
                 # Crear nuevo nodo para este directorio
-                full_path = "/".join(path_parts[: i + 1])
-
-                # Determinar el icono según el tipo de directorio usando SVG
-                icon = self.svg_manager.get_python_folder_icon(part, is_open=False)
-
                 current_node.children[part] = PackageNode(
                     name=part,
-                    full_path=full_path,
+                    full_path="/".join(path_parts[: i + 1]),
                     files=[],
                     children={},
                     node_type="directory",
-                    icon=icon,
                 )
             current_node = current_node.children[part]
 
         # Añadir el archivo al nodo final
         current_node.files.append((rel_path, file_result))
-
-    def _get_directory_icon(self, directory_name: str) -> str:
-        """Obtiene el icono apropiado para un directorio (método legacy)."""
-        # Usar el nuevo sistema SVG en lugar de emojis
-        return self.svg_manager.get_python_folder_icon(directory_name, is_open=False)
-
-    def _get_file_icon(self, file_result: FileAnalysisResult) -> str:
-        """Obtiene el icono apropiado para un archivo según su estado y tipo."""
-        if not file_result.was_successful:
-            return "🔴"  # Error - mantener emoji para errores
-
-        file_name = Path(file_result.file_path).name
-
-        # Usar el nuevo sistema SVG para archivos Python
-        return self.svg_manager.get_python_file_icon(file_name)
 
     def generate_flat_package_dict(
         self, files: dict[str, FileAnalysisResult]
