@@ -7,6 +7,7 @@ El contenido de cada sección se genera en ``_console_sections`` (proyecto) y
 ``_console_files`` (archivos); ``ConsoleReporter`` decide cuáles se imprimen.
 """
 
+import shutil
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -29,7 +30,21 @@ from pypex.reporters._console_style import (
 from pypex.reporters._quality import extract_overall_score, resolve_quality_reports
 from pypex.services.config_service import get_config
 
-__all__ = ["Colors", "ConsoleReporter", "Icons"]
+__all__ = ["Colors", "ConsoleReporter", "Icons", "detect_terminal_width"]
+
+# Límites del ancho auto-detectado: legible en terminales estrechas y sin líneas eternas
+MIN_AUTO_WIDTH = 60
+MAX_AUTO_WIDTH = 140
+DEFAULT_WIDTH = 80
+
+
+def detect_terminal_width() -> int:
+    """Ancho de la terminal (``COLUMNS`` o el del TTY) limitado a ``[60, 140]``.
+
+    Si no hay terminal se usa ``DEFAULT_WIDTH`` antes de aplicar los límites.
+    """
+    columns = shutil.get_terminal_size((DEFAULT_WIDTH, 24)).columns
+    return min(max(columns, MIN_AUTO_WIDTH), MAX_AUTO_WIDTH)
 
 
 class _NamedFlags(TypedDict, total=False):
@@ -55,7 +70,7 @@ class ConsoleReporter:
 
     Attributes:
         output: Stream de salida (default: sys.stdout)
-        width: Ancho de la consola en caracteres
+        width: Ancho de la consola en caracteres (auto-detectado si se pasa None)
         use_colors: Si usar colores en la salida
         processor: Procesador de resultados para análisis
         config: Configuración del sistema
@@ -73,7 +88,7 @@ class ConsoleReporter:
         self,
         output_stream: TextIO | None = None,
         use_colors: bool | None = None,
-        width: int = 80,
+        width: int | None = DEFAULT_WIDTH,
     ):
         """
         Inicializa el reporter de consola.
@@ -81,10 +96,11 @@ class ConsoleReporter:
         Args:
             output_stream: Stream de salida (default: sys.stdout)
             use_colors: Si usar colores (auto-detecta si None)
-            width: Ancho de la consola en caracteres
+            width: Ancho de la consola en caracteres; con ``None`` se detecta el de la
+                terminal (ver ``detect_terminal_width``)
         """
         self.output = output_stream or sys.stdout
-        self.width = width
+        self.width = detect_terminal_width() if width is None else width
         self.processor = ResultsProcessor()
         self.config = get_config()
 
@@ -116,7 +132,9 @@ class ConsoleReporter:
 
         Args:
             analysis_results: Resultados del análisis del proyecto
-            verbosity: Nivel de detalle ("quiet", "normal", "verbose", "debug")
+            verbosity: Nivel de detalle ("quiet", "normal", "verbose", "debug").
+                Cualquier otro valor se trata como "normal": el CLI ya restringe los
+                valores válidos y un nivel desconocido no debe impedir ver el reporte.
             *flags, **named_flags: Indicadores, por posición o por nombre y en este
                 orden: ``show_files`` (información de archivos, True),
                 ``show_entities`` (entidades individuales, False) y

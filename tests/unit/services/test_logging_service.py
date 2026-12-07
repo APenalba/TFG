@@ -430,13 +430,14 @@ class TestFallbackPresentationService:
         service.print_error("fallo")
         service.print("a", "b", sep="-")
 
-        assert capsys.readouterr().out.splitlines() == [
+        captured = capsys.readouterr()
+        assert captured.out.splitlines() == [
             "✅ ok",
             "ℹ️ info",
             "⚠️ cuidado",
-            "❌ fallo",
             "a-b",
         ]
+        assert captured.err.splitlines() == ["❌ fallo"]
 
     def test_table_prints_title_headers_and_rows(self, service, capsys):
         table = service.create_table("Métricas", columns=[{"header": "Nombre"}, {"header": "CC"}])
@@ -479,8 +480,10 @@ class TestRichPresentationService:
         from rich.console import Console
 
         output = StringIO()
+        errors = StringIO()
         service = logging_service.RichPresentationService(
-            Console(file=output, width=80, color_system=None)
+            Console(file=output, width=80, color_system=None),
+            error_console=Console(file=errors, width=80, color_system=None),
         )
 
         service.print_success("ok")
@@ -495,9 +498,30 @@ class TestRichPresentationService:
         service.print("libre")
 
         text = output.getvalue()
-        for expected in ("✅ ok", "ℹ️ info", "⚠️ cuidado", "❌ fallo", "Tabla", "fila", "Panel"):
+        for expected in ("✅ ok", "ℹ️ info", "⚠️ cuidado", "Tabla", "fila", "Panel"):
             assert expected in text
         assert "contenido" in text and "libre" in text
+        assert "fallo" not in text
+        assert errors.getvalue().strip() == "❌ fallo"
+
+    def test_errors_go_to_stderr_by_default(self, capsys):
+        from rich.console import Console
+
+        service = logging_service.RichPresentationService(
+            Console(file=sys.stdout, color_system=None)
+        )
+        service.print_info("info")
+        service.print_error("fallo")
+
+        captured = capsys.readouterr()
+        assert "info" in captured.out and "fallo" not in captured.out
+        assert "❌ fallo" in captured.err
+
+    def test_default_consoles_target_stdout_and_stderr(self):
+        service = logging_service.RichPresentationService()
+
+        assert service.console.stderr is False
+        assert service.error_console.stderr is True
 
 
 class TestPresentationServiceSelection:
