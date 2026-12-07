@@ -11,7 +11,8 @@ from .html_scripts import HTMLScripts
 from .html_styles import HTMLStyles
 from .metrics_documentation import MetricsDocumentationGenerator
 from .package_organizer import PackageNode, PackageOrganizer
-from .svg_icons import SVGIconManager
+from .page_layout import PageLayout
+from .view_model import ReportModel, ReportModelBuilder
 
 __all__ = [
     "HTMLReporter",
@@ -22,5 +23,7 @@ __all__ = [
     "MetricsDocumentationGenerator",
     "PackageOrganizer",
     "PackageNode",
-    "SVGIconManager",
+    "PageLayout",
+    "ReportModel",
+    "ReportModelBuilder",
 ]

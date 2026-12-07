@@ -98,30 +98,21 @@ class TestHierarchy:
         assert root.files == []
         assert root.children == {}
 
-    def test_directory_nodes_get_closed_folder_icon(self, organizer, tmp_path):
+    def test_nodes_carry_plain_names_only(self, organizer, tmp_path):
         root = organizer.organize_files_hierarchically(_files(tmp_path, "tests/test_x.py"))
 
-        assert "<title>folder_type_pytest</title>" in root.children["tests"].icon
-        assert "<title>folder_type_pytest</title>" in organizer._get_directory_icon("tests")
+        node = root.children["tests"]
+        assert node.name == "tests"
+        assert node.full_path == "tests"
+        assert not hasattr(node, "icon")
 
 
-class TestFileIcon:
-    def test_failed_file_uses_error_icon(self, organizer, tmp_path):
-        failed = _result(tmp_path / "broken.py", ErrorSeverity.ERROR)
+class TestPublicRelativePath:
+    def test_relative_path_matches_internal_helper(self, organizer, tmp_path):
+        path = str(tmp_path / "pkg" / "mod.py")
 
-        assert organizer._get_file_icon(failed) == "🔴"
-
-    def test_warning_does_not_mark_file_as_failed(self, organizer, tmp_path):
-        warned = _result(tmp_path / "mod.py", ErrorSeverity.WARNING)
-
-        assert organizer._get_file_icon(warned) != "🔴"
-
-    def test_successful_files_use_icon_by_file_name(self, organizer, tmp_path):
-        test_icon = organizer._get_file_icon(_result(tmp_path / "test_mod.py"))
-        module_icon = organizer._get_file_icon(_result(tmp_path / "mod.py"))
-
-        assert "<title>file_type_pytest</title>" in test_icon
-        assert "<title>file_type_python</title>" in module_icon
+        assert organizer.relative_path(path) == "pkg/mod.py"
+        assert organizer.relative_path(str(tmp_path.parent / "x.py")) is None
 
 
 class TestFlatPackageDict:

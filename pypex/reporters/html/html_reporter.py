@@ -1,31 +1,31 @@
-"""HTML Reporter modular que usa componentes especializados para generar reportes jerárquicos."""
+"""Reporter HTML: genera un único archivo autocontenido con el análisis del proyecto."""
 
-import html
 import os
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from pypex.core.results import ProjectAnalysisResult
 from pypex.core.results_processor import ResultsProcessor
-from pypex.reporters._quality import extract_overall_score, resolve_quality_reports
+from pypex.reporters._quality import resolve_quality_reports
 from pypex.services.config_service import get_config
 from pypex.services.logging_service import get_logger
 
 from .html_renderer import HTMLRenderer
-from .html_scripts import HTMLScripts
-from .html_styles import HTMLStyles
+from .metrics_documentation import MetricsDocumentationGenerator
 from .package_organizer import PackageOrganizer
+from .page_layout import PageLayout
+from .view_model import ReportModelBuilder
 
 logger = get_logger(__name__)
 
 
 class HTMLReporter:
-    """
-    Generador de reportes HTML modular con estructura jerárquica mejorada.
+    """Genera el reporte HTML: vista de análisis y vista de metodología.
 
-    Esta clase orquesta los diferentes componentes especializados para generar
-    un reporte HTML completo y bien estructurado.
+    Orquesta los componentes especializados: ``ReportModelBuilder`` decide qué se
+    muestra, ``HTMLRenderer`` pinta la vista de análisis,
+    ``MetricsDocumentationGenerator`` la de metodología y ``PageLayout`` ensambla
+    el documento con los estilos y scripts incrustados.
     """
 
     def __init__(self, output_path: str | Path = "reporte_pypex.html"):
@@ -38,12 +38,14 @@ class HTMLReporter:
         self.output_path = output_path
         self.processor = ResultsProcessor()
         self.renderer = HTMLRenderer()
+        self.layout = PageLayout(self.renderer.formatter)
+        self.docs = MetricsDocumentationGenerator()
         self.organizer: PackageOrganizer | None = None  # Se establece al generar el reporte
         self.config = get_config()
 
     def generate_report(self, analysis_results: ProjectAnalysisResult) -> None:
         """
-        Genera el reporte HTML completo usando ProjectAnalysisResult.
+        Genera el reporte HTML completo y lo escribe en ``output_path``.
 
         Args:
             analysis_results: Resultados del análisis del proyecto
@@ -52,14 +54,9 @@ class HTMLReporter:
             OSError: Si no se pueden crear los directorios padre o escribir el archivo.
         """
         try:
-            # Configurar componentes con la raíz del proyecto
-            self.renderer.set_project_root(analysis_results.root_path)
             self.organizer = PackageOrganizer(analysis_results.root_path)
+            html_content = self.build_html(analysis_results)
 
-            # Generar el contenido HTML
-            html_content = self._build_complete_html(analysis_results)
-
-            # Escribir el archivo
             Path(self.output_path).parent.mkdir(parents=True, exist_ok=True)
             with open(self.output_path, "w", encoding="utf-8") as f:
                 f.write(html_content)
@@ -67,305 +64,26 @@ class HTMLReporter:
             logger.debug(
                 f"Reporte HTML generado exitosamente en: {os.path.abspath(self.output_path)}"
             )
-
         except OSError as e:
             logger.error(
-                f"Error al escribir el reporte HTML en {self.output_path}: {e}",
-                exc_info=True,
+                f"Error al escribir el reporte HTML en {self.output_path}: {e}", exc_info=True
             )
             raise
         except Exception as e:
-            logger.error(
-                f"Error inesperado al generar el reporte HTML: {e}",
-                exc_info=True,
-            )
+            logger.error(f"Error inesperado al generar el reporte HTML: {e}", exc_info=True)
             raise
 
-    def _build_complete_html(self, results: ProjectAnalysisResult) -> str:
-        """
-        Construye el contenido HTML completo del reporte.
-
-        Args:
-            results: Resultados del análisis del proyecto
-
-        Returns:
-            Contenido HTML completo como string
-        """
-        # Generar reportes usando el processor (que ya usa la configuración)
-        quality_report, advanced_quality_report = resolve_quality_reports(self.processor, results)
-        performance_report = self.processor.create_performance_report(results)
-
-        # Construir índice de módulos con estructura jerárquica
-        module_links_html = self.renderer.render_hierarchical_module_index(results)
-
-        # Construir contenido principal del cuerpo
-        analysis_content = self._build_analysis_content(
-            results,
-            quality_report,
-            advanced_quality_report,
-            performance_report,
+    def build_html(self, results: ProjectAnalysisResult) -> str:
+        """Construye el documento HTML completo del reporte."""
+        quality_report, advanced_report = resolve_quality_reports(self.processor, results)
+        builder = ReportModelBuilder(self.processor, self.renderer.formatter)
+        model = builder.build(results, quality_report, advanced_report)
+        return self.layout.render_page(
+            model,
+            analysis=self.renderer.render_analysis(model),
+            methodology=self.docs.generate_metrics_documentation(model.score.profile),
+            doc_nav=self.docs.get_navigation(),
         )
-
-        # Construir el sidebar con tabs
-        sidebar_content = self._build_vscode_sidebar(
-            results, module_links_html, quality_report, advanced_quality_report
-        )
-
-        # Determinar score para el header
-        header_score = self._get_header_score(quality_report, advanced_quality_report)
-        quality_class = self.renderer.formatter.get_quality_class(header_score)
-
-        safe_project_name = html.escape(str(results.project_name), quote=True)
-        safe_timestamp = html.escape(str(results.analysis_timestamp), quote=True)
-
-        # Ensamblar HTML completo
-        return f"""
-<!DOCTYPE html>
-<html lang='es'>
-<head>
-    <meta charset='UTF-8'>
-    <meta name='viewport' content='width=device-width, initial-scale=1.0'>
-    <title>Reporte PyPex - {safe_project_name}</title>
-    {HTMLStyles.get_styles()}
-</head>
-<body>
-    <div class='container'>
-        <header>
-            <button type='button' class='mobile-menu-toggle' id='mobile-menu-toggle' aria-label='Abrir menú de navegación' aria-expanded='false' aria-controls='sidebar'>☰</button>
-            <h1>📊 Reporte de Análisis Estático PyPex</h1>
-            <div class='quality-badge'>
-                <span class='quality-score {quality_class}'>
-                    Score: {header_score:.1f}/100
-                </span>
-            </div>
-        </header>
-
-        {sidebar_content}
-
-        <main class='content'>
-            <!-- Contenido del Análisis del Proyecto -->
-            <div class='main-content-panel active' id='content-analysis'>
-                {analysis_content}
-            </div>
-
-            <!-- Contenido de Documentación de Métricas -->
-            <div class='main-content-panel' id='content-metrics-docs'>
-                {self.renderer.render_metrics_documentation()}
-            </div>
-        </main>
-
-        <footer>
-            <p>Generado por <strong>PyPex</strong> &copy; {datetime.now().year}</p>
-            <p>📅 {safe_timestamp} | ⌨️ Presiona <kbd>?</kbd> para ver atajos</p>
-        </footer>
-    </div>
-    {HTMLScripts.get_scripts()}
-</body>
-</html>
-"""
-
-    def _get_header_score(self, quality_report, advanced_quality_report):
-        """Obtiene el score apropiado para mostrar en el header."""
-        return extract_overall_score(quality_report, advanced_quality_report)
-
-    def _build_analysis_content(
-        self,
-        results: ProjectAnalysisResult,
-        quality_report: dict[str, Any] | None,
-        advanced_quality_report: dict[str, Any] | None,
-        performance_report: dict[str, Any],
-    ) -> str:
-        """
-        Construye el contenido de análisis del proyecto.
-
-        Args:
-            results: Resultados del análisis
-            quality_report: Reporte de calidad básico (puede ser None)
-            advanced_quality_report: Reporte de calidad avanzado (puede ser None)
-            performance_report: Reporte de rendimiento
-
-        Returns:
-            HTML del contenido de análisis
-        """
-        content_sections = []
-
-        # Errores globales si existen
-        if results.global_errors:
-            content_sections.append(self.renderer.render_global_errors(results.global_errors))
-
-        # Resumen del proyecto (usar el reporte disponible)
-        summary_report = quality_report or advanced_quality_report
-        if summary_report:
-            content_sections.append(self.renderer.render_project_summary(results, summary_report))
-
-        # Renderizar análisis según disponibilidad
-        if quality_report:
-            content_sections.append(self.renderer.render_quality_section(quality_report))
-
-        if advanced_quality_report:
-            content_sections.append(
-                self.renderer.render_advanced_quality_section(advanced_quality_report)
-            )
-
-        # Reporte de rendimiento
-        content_sections.append(self.renderer.render_performance_section(performance_report))
-
-        # Métricas de proyecto si están disponibles
-        if results.project_metrics:
-            content_sections.append(self.renderer.render_project_metrics(results.project_metrics))
-
-        # Análisis detallado de módulos con estructura jerárquica
-        content_sections.append(self.renderer.render_hierarchical_modules_section(results))
-
-        return "\n".join(content_sections)
-
-    def _build_vscode_sidebar(
-        self,
-        results: ProjectAnalysisResult,
-        module_links_html: str,
-        quality_report,
-        advanced_quality_report,
-    ) -> str:
-        """
-        Construye el sidebar estilo VSCode con tabs que controlan el contenido principal.
-
-        Args:
-            results: Resultados del análisis
-            module_links_html: HTML del índice de módulos
-            quality_report: Reporte de calidad básico (puede ser None)
-            advanced_quality_report: Reporte de calidad avanzado (puede ser None)
-
-        Returns:
-            HTML del sidebar con tabs
-        """
-        # Construir enlaces de navegación según qué análisis están disponibles
-        analysis_links = ['<li><a href="#summary">📊 Resumen del Proyecto</a></li>']
-
-        if quality_report:
-            analysis_links.append('<li><a href="#quality">🎯 Análisis de Calidad</a></li>')
-
-        if advanced_quality_report:
-            analysis_links.append('<li><a href="#advanced-quality">🔍 Análisis Avanzado</a></li>')
-
-        analysis_links.extend(
-            [
-                '<li><a href="#performance">⚡ Rendimiento</a></li>',
-                '<li><a href="#modules">📁 Análisis por Módulo</a></li>',
-            ]
-        )
-
-        return f"""
-        <nav class='sidebar' id='sidebar'>
-            <div class='sidebar-header'>
-                <div class='sidebar-tabs'>
-                    <button class='sidebar-tab active' data-panel='explorer' data-content='analysis'>
-                        <div class='sidebar-tab-icon'>📁</div>
-                        <div class='sidebar-tab-label'>Explorer</div>
-                    </button>
-                    <button class='sidebar-tab' data-panel='navigation' data-content='analysis'>
-                        <div class='sidebar-tab-icon'>🧭</div>
-                        <div class='sidebar-tab-label'>Navigate</div>
-                    </button>
-                    <button class='sidebar-tab' data-panel='metrics-docs' data-content='metrics-docs'>
-                        <div class='sidebar-tab-icon'>📚</div>
-                        <div class='sidebar-tab-label'>Métricas</div>
-                    </button>
-                </div>
-            </div>
-
-            <div class='sidebar-content'>
-                <!-- Explorer Panel with integrated search -->
-                <div class='sidebar-panel explorer-panel active'>
-                    <div class='explorer-header'>
-                        <div class='explorer-title'>Estructura del Proyecto</div>
-                        <div class='search-container'>
-                            <input type='text'
-                                   id='module-search'
-                                   placeholder='Buscar módulos, clases, funciones...'
-                                   autocomplete='off'>
-                        </div>
-                    </div>
-                    <div class='explorer-content'>
-                        {module_links_html}
-                    </div>
-                </div>
-
-                <!-- Navigation Panel -->
-                <div class='sidebar-panel nav-panel'>
-                    <div class='explorer-title'>Navegación del Análisis</div>
-                    <ul class='nav-list analysis-nav'>
-                        {"".join(analysis_links)}
-                    </ul>
-
-                    {self._build_quick_stats(results)}
-                </div>
-
-                <!-- Metrics Documentation Panel -->
-                <div class='sidebar-panel metrics-docs-panel'>
-                    <div class='explorer-header'>
-                        <div class='explorer-title'>Documentación de Métricas</div>
-                    </div>
-                    <div class='explorer-content'>
-                        <div class='metrics-sidebar-info'>
-                            <p>Explora información detallada sobre cada métrica implementada en PyPex:</p>
-                            <ul>
-                                <li>💡 Fundamentación teórica</li>
-                                <li>🔢 Cálculo y algoritmo</li>
-                                <li>🎯 Umbrales de interpretación</li>
-                                <li>📝 Ejemplos prácticos</li>
-                            </ul>
-                            <div class='metrics-sidebar-status'>
-                                <div class='sidebar-status-info'>
-                                    <strong>Actualmente viendo:</strong><br>
-                                    <span class='current-view-text'>Documentación completa de métricas</span>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </nav>
-        """
-
-    def _build_quick_stats(self, results: ProjectAnalysisResult) -> str:
-        """
-        Construye estadísticas rápidas para el panel de navegación.
-
-        Args:
-            results: Resultados del análisis
-
-        Returns:
-            HTML de estadísticas rápidas
-        """
-        summary_stats = results.get_summary_stats()
-
-        return f"""
-        <div style='margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--sidebar-border);'>
-            <div class='explorer-title'>Estadísticas Rápidas</div>
-            <div style='font-size: 12px; color: var(--sidebar-text-muted); line-height: 1.4;'>
-                <div style='margin: 4px 0; display: flex; justify-content: space-between;'>
-                    <span>Archivos:</span>
-                    <span style='color: var(--sidebar-text);'>{summary_stats["total_files"]}</span>
-                </div>
-                <div style='margin: 4px 0; display: flex; justify-content: space-between;'>
-                    <span>Exitosos:</span>
-                    <span style='color: var(--color-success);'>{summary_stats["successful_files"]}</span>
-                </div>
-                <div style='margin: 4px 0; display: flex; justify-content: space-between;'>
-                    <span>Con errores:</span>
-                    <span style='color: var(--color-error);'>{summary_stats["failed_files"]}</span>
-                </div>
-                <div style='margin: 4px 0; display: flex; justify-content: space-between;'>
-                    <span>Líneas:</span>
-                    <span style='color: var(--sidebar-text);'>{summary_stats["total_lines_of_code"]:,}</span>
-                </div>
-                <div style='margin: 4px 0; display: flex; justify-content: space-between;'>
-                    <span>Tasa éxito:</span>
-                    <span style='color: var(--sidebar-text);'>{summary_stats["success_rate"]:.1f}%</span>
-                </div>
-            </div>
-        </div>
-        """
 
     def get_package_statistics(self, results: ProjectAnalysisResult) -> dict[str, Any]:
         """

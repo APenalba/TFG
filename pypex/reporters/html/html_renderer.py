@@ -1,931 +1,517 @@
-"""Renderizador de secciones HTML para el reporte PyPex.
+"""Renderizado de las secciones de la vista «Análisis» del reporte HTML.
 
-Todo dato procedente del análisis (nombres, rutas, errores, recomendaciones,
-valores de métricas...) se considera no confiable y se escapa con
-:func:`html.escape` antes de interpolarlo en el HTML.
+Recibe un ``ReportModel`` ya calculado y devuelve fragmentos HTML. Todo dato que
+procede del análisis se escapa con :func:`esc` antes de interpolarse.
 """
 
-import html
-import math
-from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Any
 
-from pypex.core.results import (
-    AnalysisError,
-    EntityAnalysisResult,
-    FileAnalysisResult,
-    MetricsResult,
-    ProjectAnalysisResult,
+from pypex.core.results_processor import METRIC_LABELS
+
+from .html_formatter import (
+    LEVEL_LABELS,
+    HTMLFormatter,
+    esc,
+    format_number,
+    humanize,
 )
-from pypex.metrics import MetricNotFoundError, get_registry
+from .icons import icon
+from .view_model import (
+    ENTITY_COLUMNS,
+    HOT_SPOT_LABELS,
+    EntityRow,
+    FileRow,
+    HotSpot,
+    ReportModel,
+)
 
-from .html_formatter import HTMLFormatter
-from .metrics_documentation import MetricsDocumentationGenerator
-from .package_organizer import PackageNode, PackageOrganizer
+# Fragmentos que delatan métricas internas que no deben mostrarse
+_EXCLUDED_METRIC_KEYWORDS = ("debug", "raw", "temp")
 
-# Perfiles de umbrales que acepta ``showAnalysisHelp`` en el JavaScript del reporte
-_VALID_THRESHOLD_PROFILES = frozenset({"strict", "normal", "permissive"})
+# Celda numérica sin valor: la métrica no se aplica a ese tipo de entidad
+NOT_APPLICABLE = '<span aria-hidden="true">–</span><span class="visually-hidden">no aplica</span>'
 
-# Fragmentos que delatan métricas internas que no deben mostrarse en el reporte
-_EXCLUDED_PROJECT_METRIC_KEYWORDS = ("debug", "raw", "temp")
+ENTITY_TYPE_LABELS = {"function": "función", "method": "método", "class": "clase"}
 
+STATUS_LABELS = {"ok": "Sin problemas", "issues": "Con problemas", "failed": "Fallido"}
 
-def _esc(value: Any) -> str:
-    """Escapa cualquier valor para interpolarlo de forma segura en HTML (texto o atributo)."""
-    return html.escape(str(value), quote=True)
+FILE_FILTERS = (("all", "Todos"), ("issues", "Con problemas"), ("ok", "Sin problemas"))
 
-
-def _format_metric_value(value: Any) -> str:
-    """Formatea un valor de métrica de forma legible (sin escapar)."""
-    if isinstance(value, bool):
-        return str(value)
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            return str(value)
-        if value.is_integer():
-            return str(int(value))
-        return f"{value:.3f}" if abs(value) < 1 else f"{value:.2f}"
-    return str(value)
+# Columnas ordenables de la tabla de archivos: (clave, etiqueta, título)
+FILE_SORT_COLUMNS = (
+    ("sloc", "SLOC", "Líneas de código fuente"),
+    ("entities", "Entidades", "Funciones, métodos y clases"),
+    ("cc", "CC máx.", "Complejidad ciclomática máxima"),
+    ("cogc", "CogC máx.", "Complejidad cognitiva máxima"),
+    ("issues", "Alertas", "Entidades con alguna métrica en nivel alto"),
+)
 
 
-def _is_empty_metric_value(value: Any) -> bool:
-    """Indica si un valor de métrica está vacío y no merece mostrarse."""
+def metric_label(metric_name: Any) -> str:
+    """Nombre en español de una métrica."""
+    return METRIC_LABELS.get(str(metric_name), humanize(metric_name))
+
+
+def level_pill(level: str | None) -> str:
+    """Pastilla con el nivel de una métrica; vacía si no hay nivel (sin alertas)."""
+    if level not in LEVEL_LABELS:
+        return ""
+    return f'<span class="pill lvl-{level.replace("_", "-")}">{LEVEL_LABELS[level]}</span>'
+
+
+def _is_empty(value: Any) -> bool:
     if value is None:
         return True
-    if isinstance(value, (dict, list, tuple, set, str)):
-        return len(value) == 0
-    return False
+    return isinstance(value, (dict, list, tuple, set, str)) and len(value) == 0
 
 
-def _has_metric_problems(analysis: dict[str, Any]) -> bool:
-    """Indica si el análisis de una métrica tiene entidades en nivel alto o medio."""
-    return bool(
-        analysis.get("high_complexity_entities", 0) > 0
-        or analysis.get("medium_complexity_entities", 0) > 0
-    )
+def clean_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
+    """Descarta métricas internas (``debug``/``raw``/``temp``) y valores vacíos."""
+    cleaned: dict[str, Any] = {}
+    for name, value in metrics.items():
+        if any(keyword in str(name).lower() for keyword in _EXCLUDED_METRIC_KEYWORDS):
+            continue
+        if isinstance(value, dict):
+            value = {key: item for key, item in value.items() if not _is_empty(item)}
+        if not _is_empty(value):
+            cleaned[name] = value
+    return cleaned
 
 
-def _count_analyzed_metrics(metrics_analysis: dict[str, Any]) -> int:
-    """Número de métricas analizadas sin error (no solo las problemáticas)."""
-    return sum(
-        1
-        for analysis in metrics_analysis.values()
-        if isinstance(analysis, dict) and not analysis.get("error")
-    )
+def breakable(name: str) -> str:
+    """Nombre cualificado escapado con puntos de corte tras cada ``.``."""
+    return esc(name).replace(".", ".<wbr>")
 
 
-def _advanced_section_header(threshold_profile: str | None) -> tuple[str, str]:
-    """Título y descripción del algoritmo de la sección avanzada según el perfil."""
-    if threshold_profile == "strict":
-        return (
-            "🔍 Análisis de Calidad (perfil estricto) - Detección Crítica",
-            "Umbrales del perfil estricto; cada entidad pesa 1 (≥ high) o 0.5 (≥ medium)",
-        )
+def _split_path(rel_path: str) -> str:
+    """Ruta con el nombre del archivo destacado y cortes de línea tras cada ``/``."""
+    path = PurePosixPath(rel_path)
+    parent = "" if str(path.parent) == "." else f"{path.parent}/"
+    directory = esc(parent).replace("/", "/<wbr>")
     return (
-        "🔍 Análisis Avanzado de Calidad - Detección Crítica",
-        "Cada entidad pesa 1 (≥ high) o 0.5 (≥ medium)",
+        f'<span class="path-dir">{directory}</span><span class="path-name">{esc(path.name)}</span>'
     )
 
 
-def _render_advanced_recommendations(recommendations: list[str] | None) -> str:
-    """Renderiza la lista de recomendaciones críticas del análisis avanzado."""
-    if not recommendations:
-        return ""
-    rec_items = [f"<li>{_esc(rec)}</li>" for rec in recommendations]
-    return f"""
-    <div class='advanced-recommendations-list'>
-        <h4>💡 Recomendaciones Críticas</h4>
-        <ul>{"".join(rec_items)}</ul>
-    </div>
-    """
-
-
-def _file_sort_key(entry: tuple[str, FileAnalysisResult]) -> tuple[int, int, str]:
-    """Orden del índice: ``__init__.py`` primero, tests al final y alfabético."""
-    rel_path = entry[0]
+def _section_head(section_id: str, title: str, lede: str, level: int = 2) -> str:
     return (
-        0 if rel_path.endswith("__init__.py") else 1,
-        1 if Path(rel_path).name.startswith("test_") else 0,
-        rel_path.lower(),
+        f'<header class="section-head"><h{level} id="{section_id}-title">{title}</h{level}>'
+        f'<p class="lede">{lede}</p></header>'
     )
+
+
+def _empty(message: str) -> str:
+    return f'<p class="empty-state">{message}</p>'
 
 
 class HTMLRenderer:
-    """Renderiza las diferentes secciones del reporte HTML."""
+    """Pinta las secciones de la vista «Análisis» a partir de un ``ReportModel``."""
 
     def __init__(self):
-        self.metric_registry = get_registry()
         self.formatter = HTMLFormatter()
-        self.organizer = None  # Se establece al generar el reporte
-        self.metrics_doc_generator = MetricsDocumentationGenerator()
 
-    def set_project_root(self, project_root: str | Path) -> None:
-        """Establece la raíz del proyecto para las rutas relativas."""
-        self.organizer = PackageOrganizer(project_root)
-
-    def render_hierarchical_module_index(self, results: ProjectAnalysisResult) -> str:
-        """Renderiza el índice de módulos con estructura jerárquica."""
-        if not results.files:
-            return "<ul><li>No hay módulos</li></ul>"
-
-        if not self.organizer:
-            self.organizer = PackageOrganizer(results.root_path)
-
-        root = self.organizer.organize_files_hierarchically(results.files)
-        return self._render_package_tree(root, is_root=True)
-
-    def _render_package_tree(self, node: PackageNode, is_root: bool = False, depth: int = 0) -> str:
-        """Renderiza un árbol de packages de forma recursiva."""
-        # Renderizar sub-packages primero (directorios)
-        html_parts = [
-            self._render_package_group(child_node, depth)
-            for _, child_node in sorted(node.children.items())
-        ]
-
-        # Renderizar archivos en este nivel
-        if node.files:
-            html_parts.append(self._render_file_list(node, is_root, depth))
-
-        tree_html = "".join(html_parts)
-        return f'<div class="package-tree">{tree_html}</div>' if is_root else tree_html
-
-    def _render_package_group(self, node: PackageNode, depth: int) -> str:
-        """Renderiza un sub-package plegable; ``depth`` es la profundidad de su padre."""
-        # Aplicar padding basado en la profundidad usando CSS classes o inline styles
-        indent_style = f"padding-left: {(depth + 1) * 16}px" if depth > 0 else ""
-
-        header = f"""
-            <details class='package-group'>
-                <summary class='package-header' style='{indent_style}'>
-                    <span class='folder-content'>{node.icon} {_esc(node.name)}</span>
-                </summary>
-                <div class="package-contents">
-            """
-        return f"{header}{self._render_package_tree(node, False, depth + 1)}</div></details>"
-
-    def _render_file_list(self, node: PackageNode, is_root: bool, depth: int) -> str:
-        """Renderiza los archivos de un nivel, separados si además hay subcarpetas."""
-        links = "".join(
-            self._render_file_link(rel_path, file_result, depth)
-            for rel_path, file_result in sorted(node.files, key=_file_sort_key)
-        )
-        file_list = f'<ul class="module-list">{links}</ul>'
-
-        if not is_root and node.children:
-            return f'<div class="files-in-directory">{file_list}</div>'
-        return file_list
-
-    def _render_file_link(self, rel_path: str, file_result: FileAnalysisResult, depth: int) -> str:
-        """Renderiza el enlace del índice a un archivo."""
-        module_name = _esc(file_result.module_name)
-        file_id = self.formatter.safe_id(rel_path)
-        file_icon = self.organizer._get_file_icon(file_result) if self.organizer else "🐍"
-
-        # Aplicar indentación basada en la profundidad para archivos
-        file_indent_style = f"padding-left: {(depth + 1) * 16 + 32}px" if depth > 0 else ""
-
-        return f'<li><a href="#file_{file_id}" title="{_esc(rel_path)}" style="{file_indent_style}">{file_icon} {module_name}</a></li>'
-
-    def render_global_errors(self, errors: list[AnalysisError]) -> str:
-        """Renderiza errores globales del proyecto."""
-        error_items = []
-        for error in errors:
-            severity_class = _esc(f"error-{error.severity.value}")
-            error_items.append(f'<li class="{severity_class}">{_esc(error)}</li>')
-
-        return f"""
-        <div class='card error-card'>
-            <h2>⚠️ Errores del Análisis</h2>
-            <ul class='error-list'>
-                {"".join(error_items)}
-            </ul>
-        </div>
-        """
-
-    def render_project_summary(
-        self, results: ProjectAnalysisResult, quality_report: dict[str, Any]
-    ) -> str:
-        """Renderiza el resumen del proyecto."""
-        summary_stats = results.get_summary_stats()
-
-        # Determinar qué campos usar según el tipo de reporte
-        if quality_report and "total_entities" in quality_report:
-            # Es un quality_report básico
-            total_entities = quality_report["total_entities"]
-            critical_errors = quality_report.get("critical_errors", 0)
-        elif quality_report and "total_entities_analyzed" in quality_report:
-            # Es un advanced_quality_report
-            total_entities = quality_report.get("total_entities_analyzed", 0)
-            critical_errors = quality_report.get("total_problems", 0)
-        else:
-            # Fallback si no hay datos de calidad
-            total_entities = 0
-            critical_errors = 0
-
-        return f"""
-        <div class='card summary-card' id='summary'>
-            <h2>📊 Resumen del Proyecto</h2>
-            <div class='stats-grid'>
-                <div class='stat-item'>
-                    <span class='stat-label'>Nombre</span>
-                    <span class='stat-value'>{_esc(results.project_name)}</span>
-                </div>
-                <div class='stat-item'>
-                    <span class='stat-label'>Archivos Totales</span>
-                    <span class='stat-value'>{summary_stats["total_files"]}</span>
-                </div>
-                <div class='stat-item'>
-                    <span class='stat-label'>Archivos Exitosos</span>
-                    <span class='stat-value success'>{summary_stats["successful_files"]}</span>
-                </div>
-                <div class='stat-item'>
-                    <span class='stat-label'>Archivos Fallidos</span>
-                    <span class='stat-value error'>{summary_stats["failed_files"]}</span>
-                </div>
-                <div class='stat-item'>
-                    <span class='stat-label'>Líneas de Código</span>
-                    <span class='stat-value'>{summary_stats["total_lines_of_code"]:,}</span>
-                </div>
-                <div class='stat-item'>
-                    <span class='stat-label'>Tasa de Éxito</span>
-                    <span class='stat-value'>{summary_stats["success_rate"]:.1f}%</span>
-                </div>
-                <div class='stat-item'>
-                    <span class='stat-label'>Entidades Totales</span>
-                    <span class='stat-value'>{total_entities}</span>
-                </div>
-                <div class='stat-item'>
-                    <span class='stat-label'>Errores Críticos</span>
-                    <span class='stat-value error'>{critical_errors}</span>
-                </div>
-            </div>
-        </div>
-        """
-
-    def render_quality_section(self, quality_report: dict[str, Any]) -> str:
-        """Renderiza la sección de calidad."""
-        recommendations_html = ""
-        if quality_report["recommendations"]:
-            rec_items = [f"<li>{_esc(rec)}</li>" for rec in quality_report["recommendations"]]
-            recommendations_html = f"<ul class='recommendations-list'>{''.join(rec_items)}</ul>"
-        else:
-            recommendations_html = (
-                "<p class='no-recommendations'>¡Excelente! No hay recomendaciones.</p>"
+    def render_analysis(self, model: ReportModel) -> str:
+        """Vista completa de análisis: resumen, puntos críticos, archivos y recomendaciones."""
+        return "".join(
+            (
+                self.render_summary(model),
+                self.render_hot_spots(model),
+                self.render_files(model),
+                self.render_recommendations(model),
             )
-
-        quality_class = self.formatter.get_quality_class(quality_report["overall_quality_score"])
-
-        # Obtener información del threshold profile
-        # Restringir el perfil a valores conocidos: se interpola en un argumento JS
-        threshold_profile = quality_report.get("threshold_profile", "normal")
-        if threshold_profile not in _VALID_THRESHOLD_PROFILES:
-            threshold_profile = "normal"
-        threshold_level = _esc(str(quality_report.get("threshold_level", "medium")).upper())
-
-        # Determinar título y descripción según el profile
-        if threshold_profile == "strict":
-            title = "🎯 Análisis de Calidad - Detección Estricta"
-            profile_description = f"Thresholds {threshold_level} (detección estricta de problemas)"
-        elif threshold_profile == "permissive":
-            title = "🎯 Análisis de Calidad - Detección Permisiva"
-            profile_description = f"Thresholds {threshold_level} ×1.5 (detección permisiva)"
-        else:  # normal
-            title = "🎯 Análisis de Calidad - Detección Balanceada"
-            profile_description = f"Thresholds {threshold_level} (detección balanceada)"
-
-        return f"""
-        <div class='card quality-card' id='quality'>
-            <h2>
-                {title}
-                <button class='help-button' onclick='showAnalysisHelp("basic", "{threshold_profile}")' title='¿Qué es este análisis?'>
-                    <span class='help-icon'>?</span>
-                </button>
-            </h2>
-            <div class='quality-overview'>
-                <div class='quality-score-large {quality_class}'>
-                    {quality_report["overall_quality_score"]:.1f}
-                    <span class='score-label'>Score {threshold_profile.title()}</span>
-                </div>
-                <div class='quality-details'>
-                    <div class='quality-item'>
-                        <span class='label'>Algoritmo:</span>
-                        <span class='value'>{profile_description}</span>
-                    </div>
-                    <div class='quality-item'>
-                        <span class='label'>Entidades Analizadas:</span>
-                        <span class='value'>{_esc(quality_report["total_entities"])}</span>
-                    </div>
-                    <div class='quality-item'>
-                        <span class='label'>Archivos con Problemas:</span>
-                        <span class='value'>{_esc(quality_report["files_with_issues"])}</span>
-                    </div>
-                    <div class='quality-item'>
-                        <span class='label'>Errores Críticos:</span>
-                        <span class='value error'>{_esc(quality_report["critical_errors"])}</span>
-                    </div>
-                </div>
-            </div>
-
-            <h3>💡 Recomendaciones</h3>
-            {recommendations_html}
-        </div>
-        """
-
-    def render_performance_section(self, performance_report: dict[str, Any]) -> str:
-        """Renderiza la sección de rendimiento."""
-        perf_data = performance_report["analysis_performance"]
-        file_stats = performance_report["file_statistics"]
-
-        return f"""
-        <div class='card performance-card' id='performance'>
-            <h2>⚡ Rendimiento del Análisis</h2>
-            <div class='perf-grid'>
-                <div class='perf-item'>
-                    <span class='perf-label'>Tiempo Total</span>
-                    <span class='perf-value'>{perf_data["total_analysis_time_ms"]:.0f} ms</span>
-                </div>
-                <div class='perf-item'>
-                    <span class='perf-label'>Tiempo por Archivo</span>
-                    <span class='perf-value'>{perf_data["average_time_per_file_ms"]:.1f} ms</span>
-                </div>
-                <div class='perf-item'>
-                    <span class='perf-label'>Tasa de Éxito</span>
-                    <span class='perf-value'>{perf_data["success_rate_percent"]:.1f}%</span>
-                </div>
-                <div class='perf-item'>
-                    <span class='perf-label'>Archivo Más Grande</span>
-                    <span class='perf-value'>{file_stats["largest_file_lines"]} líneas</span>
-                </div>
-                <div class='perf-item'>
-                    <span class='perf-label'>Promedio por Archivo</span>
-                    <span class='perf-value'>{file_stats["average_file_size_lines"]:.0f} líneas</span>
-                </div>
-                <div class='perf-item'>
-                    <span class='perf-label'>Archivos con Errores</span>
-                    <span class='perf-value error'>{file_stats["files_with_errors"]}</span>
-                </div>
-            </div>
-        </div>
-        """
-
-    def render_project_metrics(self, project_metrics: MetricsResult) -> str:
-        """Renderiza las métricas del proyecto."""
-        if not project_metrics.metrics:
-            return ""
-
-        # Filtrar métricas internas o vacías
-        clean_metrics = self._filter_project_metrics(project_metrics.metrics)
-
-        if not clean_metrics:
-            return ""
-
-        metrics_rows = []
-        for metric_name, metric_value in clean_metrics.items():
-            # get_metric_tooltip ya devuelve texto escapado
-            tooltip = self.formatter.get_metric_tooltip(metric_name)
-            enhanced_tooltip = f"{tooltip} | Métrica de proyecto"
-            readable_metric = metric_name.replace("_", " ").title()
-
-            if isinstance(metric_value, dict):
-                components_html = "<ul class='metric-components'>"
-                for comp_name, comp_value in metric_value.items():
-                    comp_class = self.formatter.get_metric_color_class(
-                        f"{metric_name}.{comp_name}", comp_value
-                    )
-                    formatted_value = _format_metric_value(comp_value)
-                    comp_tooltip = _esc(
-                        f"Proyecto - {readable_metric}: "
-                        f"{str(comp_name).replace('_', ' ').title()} = {formatted_value}"
-                    )
-                    components_html += (
-                        f"<li class='{comp_class}' title='{comp_tooltip}'>"
-                        f"{_esc(comp_name)}: {_esc(formatted_value)}</li>"
-                    )
-                components_html += "</ul>"
-                value_cell = components_html
-            else:
-                color_class = self.formatter.get_metric_color_class(metric_name, metric_value)
-                value_cell = (
-                    f"<span class='{color_class}'>{_esc(_format_metric_value(metric_value))}</span>"
-                )
-
-            display_name = _esc(
-                metric_name.replace("_summary", " (Resumen)").replace("_", " ").title()
-            )
-            metrics_rows.append(
-                f"""
-            <tr>
-                <th class='tooltip' title='{enhanced_tooltip}'>{display_name}</th>
-                <td>{value_cell}</td>
-            </tr>
-            """
-            )
-
-        return f"""
-        <div class='card project-metrics-card'>
-            <h2>📈 Métricas del Proyecto</h2>
-            <table class='metrics-table'>
-                <thead>
-                    <tr>
-                        <th>Métrica</th>
-                        <th>Valor</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {"".join(metrics_rows)}
-                </tbody>
-            </table>
-        </div>
-        """
-
-    def _filter_project_metrics(self, metrics: dict[str, Any]) -> dict[str, Any]:
-        """Filtra las métricas de proyecto descartando las internas y las vacías.
-
-        Las claves reales de ``ProjectAnalysisResult.project_metrics.metrics`` son los
-        nombres de las métricas (``halstead``, ``fan_in_out``, ``advanced_coupling``,
-        ``lines_of_code``...), por lo que se conservan todas salvo las de depuración
-        (``debug``/``raw``/``temp`` en el nombre) y las que no tienen valores.
-        """
-        filtered: dict[str, Any] = {}
-
-        for metric_name, metric_value in metrics.items():
-            metric_lower = str(metric_name).lower()
-            if any(exclude in metric_lower for exclude in _EXCLUDED_PROJECT_METRIC_KEYWORDS):
-                continue
-
-            if isinstance(metric_value, dict):
-                metric_value = {
-                    comp: value
-                    for comp, value in metric_value.items()
-                    if not _is_empty_metric_value(value)
-                }
-
-            if _is_empty_metric_value(metric_value):
-                continue
-
-            filtered[metric_name] = metric_value
-
-        return filtered
-
-    def render_hierarchical_modules_section(self, results: ProjectAnalysisResult) -> str:
-        """Renderiza la sección de módulos con estructura jerárquica mejorada."""
-        if not results.files:
-            return """
-            <div class='card modules-card' id='modules'>
-                <h2>📁 Análisis por Módulo</h2>
-                <p>No hay módulos para mostrar.</p>
-            </div>
-            """
-
-        if not self.organizer:
-            self.organizer = PackageOrganizer(results.root_path)
-
-        root = self.organizer.organize_files_hierarchically(results.files)
-        modules_html = self._render_package_modules(root, is_root=True)
-
-        return f"""
-        <div class='card modules-card' id='modules'>
-            <h2>📁 Análisis por Módulo</h2>
-            <div class='modules-hierarchy'>
-                {modules_html}
-            </div>
-        </div>
-        """
-
-    def _render_package_modules(
-        self, node: PackageNode, is_root: bool = False, depth: int = 0
-    ) -> str:
-        """Renderiza módulos organizados jerárquicamente."""
-        html_parts = []
-
-        # Renderizar sub-packages primero
-        for _, child_node in sorted(node.children.items()):
-            html_parts.append(
-                f"""
-            <div class='package-section' style='margin-left: {depth * 20}px'>
-                <h3 class='package-title'>{child_node.icon} {_esc(child_node.name)}</h3>
-                <div class='package-modules'>
-            """
-            )
-            html_parts.append(self._render_package_modules(child_node, False, depth + 1))
-            html_parts.append("</div></div>")
-
-        # Renderizar archivos en este nivel
-        if node.files:
-            for rel_path, file_result in sorted(node.files, key=lambda x: x[0]):
-                html_parts.append(self.render_file_analysis(rel_path, file_result))
-
-        return "".join(html_parts)
-
-    def render_file_analysis(self, file_path: str, file_result: FileAnalysisResult) -> str:
-        """Renderiza el análisis de un archivo individual."""
-        file_id = self.formatter.safe_id(file_path)
-
-        # Indicadores de estado
-        status_class = "success" if file_result.was_successful else "error"
-        file_icon = self.organizer._get_file_icon(file_result) if self.organizer else "🐍"
-        error_indicator = "❌" if not file_result.was_successful else ""
-
-        content = f"""
-        <details class='file-analysis {status_class}' id='file_{file_id}'>
-            <summary class='file-header {status_class}'>
-                <div class="file-header-content">
-                    <div class="file-info">
-                        <span class="expand-arrow"></span>
-                        <span class="file-icon-name">{file_icon} {_esc(file_result.module_name)} {error_indicator}</span>
-                        <span class='file-path' title="{_esc(file_result.file_path)}">{_esc(file_path)}</span>
-                    </div>
-                    <div class='file-stats'>
-                        <span class='stat'>{_esc(file_result.line_count)} líneas</span>
-                        <span class='stat'>{_esc(file_result.file_size)} bytes</span>
-                        {'<span class="stat error-stat">Con Errores</span>' if not file_result.was_successful else ""}
-                    </div>
-                </div>
-            </summary>
-            <div class='file-content'>
-        """
-
-        # Errores si existen
-        if file_result.errors:
-            error_items = [f"<li>{_esc(error)}</li>" for error in file_result.errors]
-            content += f"""
-            <div class='file-errors'>
-                <h5>❌ Errores</h5>
-                <ul class='error-list'>
-                    {"".join(error_items)}
-                </ul>
-            </div>
-            """
-
-        # Métricas del módulo
-        if file_result.module_metrics:
-            content += self.render_entity_metrics("Módulo", file_result.module_metrics)
-
-        # Entidades (funciones y clases)
-        if file_result.entities:
-            content += self.render_entities(file_result.entities)
-
-        # Datos AST básicos si están disponibles
-        if file_result.basic_ast_data and not file_result.has_detailed_metrics:
-            content += self.render_basic_ast_data(file_result.basic_ast_data)
-
-        content += """
-            </div>
-        </details>
-        """
-
-        return content
-
-    def render_entities(self, entities: list[EntityAnalysisResult]) -> str:
-        """Renderiza las entidades de código."""
-        entities_html = []
-
-        for entity in entities:
-            # Determinar la clase de métrica para la entidad
-            metric_class = self._get_metric_class_from_entity(entity)
-
-            entities_html.append(
-                f"""
-            <details class='entity-container {metric_class}'>
-                <summary>
-                    <span class="entity-header">{_esc(entity.entity_type.title())}: {_esc(entity.name)}</span>
-                </summary>
-                <div class='entity-content'>
-                    {self.render_entity_metrics(entity.entity_type, entity.metrics)}
-                    {self.render_children(entity.children)}
-                </div>
-            </details>
-            """
-            )
-
-        return f"""
-        <div class='entities-section'>
-            <h5>Entidades de Código</h5>
-            {"".join(entities_html)}
-        </div>
-        """
-
-    def _get_metric_class_from_entity(self, entity: EntityAnalysisResult) -> str:
-        """Determina la clase de métrica basada en los resultados de la entidad."""
-        if not entity.metrics or not entity.metrics.metrics:
-            return "metric-unknown"
-
-        metrics = entity.metrics.metrics
-
-        # Priorizar métricas en este orden para entidades
-        priority_metrics = [
-            "cognitive_complexity",
-            "cyclomatic_complexity",
-            "maintainability_index",
-            "code_smells",
-            "lines_of_code",
-        ]
-
-        for metric_name in priority_metrics:
-            if metric_name in metrics:
-                value = metrics[metric_name]
-                if isinstance(value, (int, float)):
-                    return self.formatter.get_metric_color_class(metric_name, value)
-
-        return "metric-unknown"
-
-    def render_children(self, children: list[EntityAnalysisResult]) -> str:
-        """Renderiza entidades hijas (métodos de clase y clases anidadas)."""
-        if not children:
-            return ""
-
-        children_html = []
-        for child in children:
-            children_html.append(
-                f"""
-            <div class='child-entity'>
-                <h6>{_esc(child.entity_type.title())}: {_esc(child.name)}</h6>
-                {self.render_entity_metrics(child.entity_type, child.metrics, is_child=True)}
-                {self.render_children(child.children)}
-            </div>
-            """
-            )
-
-        return f"""
-        <div class='children-section'>
-            <h6>Métodos</h6>
-            {"".join(children_html)}
-        </div>
-        """
-
-    def render_entity_metrics(
-        self, entity_type: str, metrics: MetricsResult, is_child: bool = False
-    ) -> str:
-        """Renderiza las métricas de una entidad con interpretaciones basadas en thresholds."""
-        if not metrics.metrics:
-            return "<p class='no-metrics'>No hay métricas disponibles.</p>"
-
-        metrics_rows = []
-        for metric_name, metric_value in metrics.metrics.items():
-            # get_metric_tooltip ya devuelve texto escapado: no volver a escaparlo
-            tooltip = self.formatter.get_metric_tooltip(metric_name)
-            color_class = self.formatter.get_metric_color_class(metric_name, metric_value)
-
-            # Obtener interpretación basada en thresholds
-            interpretation = self._get_metric_interpretation(metric_name, metric_value)
-
-            # Mejorar tooltip con información adicional si está disponible
-            if interpretation:
-                enhanced_tooltip = f"{tooltip} | Nivel actual: {_esc(interpretation)}"
-            else:
-                enhanced_tooltip = tooltip
-
-            if isinstance(metric_value, dict):
-                components_html = "<ul class='metric-components'>"
-                for comp_name, comp_value in metric_value.items():
-                    comp_class = self.formatter.get_metric_color_class(
-                        f"{metric_name}.{comp_name}", comp_value
-                    )
-                    comp_interpretation = self._get_metric_interpretation(
-                        f"{metric_name}.{comp_name}", comp_value
-                    )
-                    comp_badge = (
-                        f"<span class='metric-badge {comp_class}'>{_esc(comp_interpretation)}</span>"
-                        if comp_interpretation
-                        else ""
-                    )
-                    # Tooltip para componentes individuales
-                    comp_tooltip = _esc(
-                        f"{metric_name.replace('_', ' ').title()} - "
-                        f"{str(comp_name).replace('_', ' ').title()}: {_format_metric_value(comp_value)}"
-                    )
-                    components_html += (
-                        f"<li class='{comp_class}' title='{comp_tooltip}'>"
-                        f"{_esc(comp_name)}: {_esc(_format_metric_value(comp_value))} {comp_badge}</li>"
-                    )
-                components_html += "</ul>"
-                value_cell = components_html
-            else:
-                interpretation_badge = (
-                    f"<span class='metric-badge {color_class}'>{_esc(interpretation)}</span>"
-                    if interpretation
-                    else ""
-                )
-                value_cell = f"<span class='{color_class}'>{_esc(_format_metric_value(metric_value))}</span> {interpretation_badge}"
-
-            # Formatear nombre de métrica de forma más legible
-            display_name = _esc(metric_name.replace("_", " ").title())
-
-            metrics_rows.append(
-                f"""
-            <tr>
-                <td class='tooltip metric-name' title='{enhanced_tooltip}'>{display_name}</td>
-                <td class='metric-value'>{value_cell}</td>
-            </tr>
-            """
-            )
-
-        table_class = "child-metrics-table" if is_child else "entity-metrics-table"
-
-        return f"""
-        <table class='metrics-table {table_class}'>
-            <tbody>
-                {"".join(metrics_rows)}
-            </tbody>
-        </table>
-        """
-
-    def _get_metric_interpretation(self, metric_name: str, value: Any) -> str:
-        """Obtiene la interpretación de una métrica basada en thresholds."""
-        try:
-            if not isinstance(value, (int, float)):
-                return ""
-
-            base_metric, _, component = metric_name.partition(".")
-            metric = self.metric_registry.get_metric(base_metric)
-            return metric.interpret(float(value), component or None)
-        except (MetricNotFoundError, Exception):
-            return ""
-
-    def render_basic_ast_data(self, ast_data: dict[str, Any]) -> str:
-        """Renderiza datos AST básicos como fallback."""
-        if not ast_data:
-            return ""
-
-        data_rows = []
-        for key, value in ast_data.items():
-            data_rows.append(
-                f"""
-            <tr>
-                <td>{_esc(key)}</td>
-                <td>{_esc(value)}</td>
-            </tr>
-            """
-            )
-
-        return f"""
-        <div class='basic-ast-section'>
-            <h5>Métricas AST Básicas</h5>
-            <table class='basic-ast-table'>
-                <tbody>
-                    {"".join(data_rows)}
-                </tbody>
-            </table>
-        </div>
-        """
-
-    def render_advanced_quality_section(self, advanced_report: dict[str, Any]) -> str:
-        """Renderiza la sección de análisis avanzado de calidad."""
-        adv_title, adv_description = _advanced_section_header(
-            advanced_report.get("threshold_profile")
-        )
-        metrics_analysis = advanced_report.get("metrics_analysis") or {}
-
-        return f"""
-        <div class='card advanced-quality-card' id='advanced-quality'>
-            <h2>
-                {adv_title}
-                <button class='help-button help-button-light' onclick='showAnalysisHelp("advanced")' title='¿Qué es este análisis?'>
-                    <span class='help-icon'>?</span>
-                </button>
-            </h2>
-            {self._render_advanced_overview(advanced_report, adv_description)}
-
-            <h3>📊 Análisis Detallado por Métrica</h3>
-            {self._render_metrics_analysis_grid(metrics_analysis)}
-
-            {_render_advanced_recommendations(advanced_report.get("recommendations"))}
-        </div>
-        """
-
-    def _render_advanced_overview(self, advanced_report: dict[str, Any], description: str) -> str:
-        """Renderiza el score crítico y el resumen del análisis avanzado."""
-        overall_score = advanced_report.get("overall_score", 0)
-        quality_class = self.formatter.get_quality_class(overall_score)
-        total_metrics_analyzed = _count_analyzed_metrics(
-            advanced_report.get("metrics_analysis") or {}
         )
 
-        return f"""
-        <div class='advanced-quality-overview'>
-            <div class='quality-score-large {quality_class}'>
-                {overall_score:.1f}
-                <span class='score-label'>Score Crítico</span>
-            </div>
-            <div class='advanced-quality-details'>
-                <div class='quality-item quality-item-light'>
-                    <span class='label'>Algoritmo:</span>
-                    <span class='value'>{description}</span>
-                </div>
-                <div class='quality-item quality-item-light'>
-                    <span class='label'>Entidades Analizadas:</span>
-                    <span class='value'>{_esc(advanced_report.get("total_entities_analyzed", 0))}</span>
-                </div>
-                <div class='quality-item quality-item-light'>
-                    <span class='label'>Métricas Evaluadas:</span>
-                    <span class='value'>{total_metrics_analyzed}</span>
-                </div>
-                <div class='quality-item quality-item-light'>
-                    <span class='label'>Problemas Críticos:</span>
-                    <span class='value error'>{_esc(advanced_report.get("total_problems", 0))}</span>
-                </div>
-            </div>
-        </div>
-        """
+    # --- Resumen ---------------------------------------------------------------------
 
-    def _render_metrics_analysis_grid(self, metrics_analysis: dict[str, Any]) -> str:
-        """Renderiza las tarjetas por métrica, de más a menos entidades problemáticas.
+    def render_summary(self, model: ReportModel) -> str:
+        """Resumen: errores globales, franja de indicadores y notas desplegables."""
+        lede = (
+            f'Proyecto <span class="mono">{esc(model.project_name)}</span> · {esc(model.timestamp)}'
+        )
+        return (
+            '<section class="section" id="summary" aria-labelledby="summary-title">'
+            f"{_section_head('summary', 'Resumen', lede, level=1)}"
+            f"{self.render_global_errors(model.global_errors)}"
+            f"{self.render_stats(model)}"
+            f"{self.render_score_note(model)}"
+            f"{self.render_project_metrics(model.project_metrics)}"
+            "</section>"
+        )
 
-        Las métricas sin problemas (y sin error) solo se muestran si hay menos de 5
-        métricas con problemas.
-        """
-        # Ordenar por complejidad alta (descendente), luego por complejidad media (descendente)
-        sorted_metrics = sorted(
-            metrics_analysis.items(),
-            key=lambda x: (
-                x[1].get("high_complexity_entities", 0),
-                x[1].get("medium_complexity_entities", 0),
+    def render_global_errors(self, errors: list[str]) -> str:
+        """Errores del análisis en un aviso destacado."""
+        if not errors:
+            return ""
+        items = "".join(f"<li>{esc(error)}</li>" for error in errors)
+        return (
+            '<div class="callout callout-danger">'
+            f'<p class="callout-title">{icon("alert")}Errores del análisis</p>'
+            f'<ul class="callout-list">{items}</ul></div>'
+        )
+
+    def render_stats(self, model: ReportModel) -> str:
+        """Franja horizontal con los indicadores clave del análisis."""
+        score = model.score
+        quality = self.formatter.get_quality_class(score.value)
+        high, very_high = model.issue_counts()
+        seconds = model.analysis_time_ms / 1000
+        stats = (
+            (
+                "Calidad",
+                f'<span class="stat-value">{score.value:.1f}</span><span class="stat-unit">/100</span>',
+                f'<span class="pill {quality}">{self.formatter.get_quality_label(score.value)}</span>',
             ),
-            reverse=True,
+            (
+                "Archivos",
+                f'<span class="stat-value">{model.total_files}</span>',
+                f"{model.successful_files} correctos · {model.failed_files} fallidos",
+            ),
+            (
+                "SLOC",
+                f'<span class="stat-value">{format_number(model.sloc)}</span>',
+                "líneas de código fuente",
+            ),
+            (
+                "Entidades",
+                f'<span class="stat-value">{format_number(score.total_entities)}</span>',
+                f"{high + very_high} con alertas",
+            ),
+            (
+                "Tiempo",
+                f'<span class="stat-value">{seconds:.2f}</span><span class="stat-unit">s</span>',
+                "de análisis",
+            ),
+            (
+                "Perfil",
+                f'<span class="stat-value stat-text">{esc(score.profile)}</span>',
+                f"umbrales ×{score.multiplier:g}",
+            ),
         )
-        show_clean_metrics = (
-            sum(1 for _, analysis in sorted_metrics if _has_metric_problems(analysis)) < 5
+        items = "".join(
+            f'<div class="stat"><dt>{label}</dt><dd>{value}</dd><dd class="stat-note">{note}</dd></div>'
+            for label, value, note in stats
         )
-        analysis_items = [
-            self._render_metric_analysis(metric_name, analysis)
-            for metric_name, analysis in sorted_metrics
-            if _has_metric_problems(analysis)
-            or (show_clean_metrics and isinstance(analysis, dict) and not analysis.get("error"))
-        ]
-        if not analysis_items:
-            return ""
+        return f'<dl class="stats">{items}</dl>'
 
-        return f"""
-        <div class='metrics-analysis-grid'>
-            {"".join(analysis_items)}
-        </div>
-        """
-
-    def _render_metric_analysis(self, metric_name: str, analysis: dict[str, Any]) -> str:
-        """Renderiza el análisis de una métrica específica."""
-        metric_display_name = _esc(metric_name.replace("_", " ").title())
-
-        top_problematic_html = ""
-        if analysis.get("top_problematic"):
-            rows = []
-            for item in analysis["top_problematic"][:5]:  # Top 5
-                # Obtener el nombre del archivo correctamente
-                file_path = item.get("file", "")
-                if file_path and file_path != "N/A":
-                    # Si es una ruta completa, obtener solo el nombre del archivo
-                    file_name = Path(str(file_path)).name
-                    # Mostrar tanto el nombre como un tooltip con la ruta completa
-                    file_display = f'<span title="{_esc(file_path)}">{_esc(file_name)}</span>'
-                else:
-                    file_display = "N/A"
-
-                rows.append(
-                    f"""
-                <tr>
-                    <td><code>{_esc(item.get("entity", "N/A"))}</code></td>
-                    <td>{_esc(item.get("type", "N/A"))}</td>
-                    <td>{file_display}</td>
-                    <td class='metric-value'>{_esc(item.get("value", "N/A"))}</td>
-                </tr>
-                """
-                )
-
-            top_problematic_html = (
-                f"""
-            <div class='table-container'>
-                <table class='top-problematic-table'>
-                    <thead>
-                        <tr><th>Entidad</th><th>Tipo</th><th>Archivo</th><th>Valor</th></tr>
-                    </thead>
-                    <tbody>
-                        {"".join(rows)}
-                    </tbody>
-                </table>
-            </div>
-            """
-                if rows
-                else "<p class='no-problems'>No hay problemas detectados</p>"
+    def render_score_note(self, model: ReportModel) -> str:
+        """Explicación desplegable de cómo se calcula la puntuación con el perfil activo."""
+        score = model.score
+        high, very_high = model.issue_counts()
+        profile = f"<code>{esc(score.profile)}</code>"
+        if score.analysis == "basic":
+            formula = (
+                "<p>Porcentaje de funciones, métodos y clases sin ninguna métrica en nivel "
+                f"alto: valor igual o superior al umbral <code>medium</code> del perfil {profile} "
+                f"(umbrales por defecto ×{score.multiplier:g}). Una entidad con varias métricas "
+                "altas cuenta una sola vez.</p>"
             )
+        else:
+            formula = (
+                "<p>Cada entidad pesa 1 si alguna métrica alcanza el umbral <code>high</code> y "
+                f"0.5 si solo alcanza el <code>medium</code> del perfil {profile} (umbrales por "
+                f"defecto ×{score.multiplier:g}). La puntuación es 100 menos el porcentaje "
+                "ponderado de entidades con problemas.</p>"
+            )
+        return (
+            '<details class="disclosure" id="score-details">'
+            f"<summary>{icon('chevron', 14, 'disclosure-icon')}Cómo se calcula la puntuación</summary>"
+            f'<div class="disclosure-body prose">{formula}'
+            "<p>Cada error crítico del análisis resta 10 puntos (como máximo 50). Las clases solo "
+            "se evalúan con sus métricas propias (LCOM4, acoplamiento avanzado y tamaño).</p>"
+            f'<dl class="kv kv-inline">'
+            f'<div><dt>Entidades evaluadas</dt><dd class="num">{format_number(score.total_entities)}</dd></div>'
+            f'<div><dt>En nivel alto</dt><dd class="num">{high}</dd></div>'
+            f'<div><dt>En nivel muy alto</dt><dd class="num">{very_high}</dd></div>'
+            f'<div><dt>Errores críticos</dt><dd class="num">{score.critical_errors}</dd></div>'
+            "</dl></div></details>"
+        )
 
-        return f"""
-        <div class='metric-analysis-card'>
-            <h4>📈 {metric_display_name}</h4>
-            <div class='metric-stats'>
-                <div class='stat-item'>
-                    <span class='stat-label'>Alta Complejidad:</span>
-                    <span class='stat-value error'>{_esc(analysis.get("high_complexity_entities", 0))}</span>
-                </div>
-                <div class='stat-item'>
-                    <span class='stat-label'>Complejidad Media:</span>
-                    <span class='stat-value warning'>{_esc(analysis.get("medium_complexity_entities", 0))}</span>
-                </div>
-            </div>
+    def render_project_metrics(self, metrics: dict[str, Any]) -> str:
+        """Métricas agregadas del proyecto en un desplegable."""
+        cleaned = clean_metrics(metrics)
+        if not cleaned:
+            return ""
+        return (
+            '<details class="disclosure" id="project-metrics">'
+            f"<summary>{icon('chevron', 14, 'disclosure-icon')}Métricas del proyecto</summary>"
+            f'<div class="disclosure-body">{self.render_metric_groups(cleaned)}</div></details>'
+        )
 
-            <h5>🎯 Top Entidades Problemáticas</h5>
-            {top_problematic_html}
-        </div>
-        """
+    def render_metric_groups(self, metrics: dict[str, Any]) -> str:
+        """Rejilla clave-valor con los componentes de cada métrica."""
+        groups = []
+        for name, value in metrics.items():
+            rows = value.items() if isinstance(value, dict) else (("valor", value),)
+            items = "".join(
+                f'<div><dt>{esc(humanize(key))}</dt><dd class="num">{esc(format_number(item))}</dd></div>'
+                for key, item in rows
+            )
+            groups.append(
+                f'<div class="kv-group"><p class="kv-title" title="{self.formatter.get_metric_tooltip(str(name))}">'
+                f'{esc(metric_label(name))}</p><dl class="kv">{items}</dl></div>'
+            )
+        return f'<div class="kv-groups">{"".join(groups)}</div>'
 
-    def render_metrics_documentation(self) -> str:
-        """Renderiza la documentación completa de métricas."""
-        return self.metrics_doc_generator.generate_metrics_documentation()
+    # --- Puntos críticos ---------------------------------------------------------------
+
+    def render_hot_spots(self, model: ReportModel) -> str:
+        """Tabla de funciones y métodos más problemáticos y alertas por métrica."""
+        lede = (
+            "Funciones y métodos con los valores más altos de complejidad ciclomática (CC), "
+            "cognitiva (CogC) y tamaño (SLOC), ordenados por su distancia al umbral alto del perfil."
+        )
+        if model.hot_spots:
+            rows = "".join(self._hot_spot_row(spot) for spot in model.hot_spots)
+            table = (
+                '<div class="table-wrap"><table class="data-table hotspots-table">'
+                '<thead><tr><th scope="col">Entidad</th><th scope="col">Archivo</th>'
+                '<th scope="col">Nivel</th><th scope="col">Métricas</th></tr></thead>'
+                f"<tbody>{rows}</tbody></table></div>"
+            )
+        else:
+            table = _empty("El proyecto no tiene funciones ni métodos con métricas que comparar.")
+        return (
+            '<section class="section" id="hotspots" aria-labelledby="hotspots-title">'
+            f"{_section_head('hotspots', 'Puntos críticos', lede)}{table}"
+            f"{self.render_alerts_by_metric(model)}</section>"
+        )
+
+    def _hot_spot_row(self, spot: HotSpot) -> str:
+        line = f":{spot.line}" if isinstance(spot.line, int) else ""
+        metrics = " ".join(
+            f'<span class="metric-chip"><abbr title="{esc(metric_label(name))}">'
+            f"{HOT_SPOT_LABELS.get(name, esc(name))}</abbr> {esc(format_number(value))}</span>"
+            for name, value in spot.metrics.items()
+        )
+        target = f' data-href="#{spot.anchor}"' if spot.anchor else ""
+        label = breakable(spot.name)
+        name = (
+            f'<a class="mono" href="#{spot.anchor}">{label}</a>'
+            if spot.anchor
+            else f'<span class="mono">{label}</span>'
+        )
+        kind = ENTITY_TYPE_LABELS.get(spot.entity_type, spot.entity_type)
+        return (
+            f'<tr class="row-link"{target}><th scope="row">{name}'
+            f'<span class="cell-note">{esc(kind)}</span></th>'
+            f'<td class="mono muted path-cell">{esc(spot.rel_path)}{line}</td>'
+            f"<td>{level_pill(spot.level)}</td><td>{metrics}</td></tr>"
+        )
+
+    def render_alerts_by_metric(self, model: ReportModel) -> str:
+        """Número de entidades en nivel alto y muy alto por métrica."""
+        alerts = model.alerts_by_metric()
+        if not alerts:
+            return ""
+        rows = "".join(
+            f'<tr><th scope="row" title="{self.formatter.get_metric_tooltip(name)}">'
+            f'{esc(metric_label(name))}</th><td class="num">{high}</td>'
+            f'<td class="num">{very_high}</td></tr>'
+            for name, high, very_high in alerts
+        )
+        return (
+            '<h3 class="subhead">Alertas por métrica</h3>'
+            '<div class="table-wrap table-narrow"><table class="data-table">'
+            '<thead><tr><th scope="col">Métrica</th><th scope="col" class="num">Alta</th>'
+            '<th scope="col" class="num">Muy alta</th></tr></thead>'
+            f"<tbody>{rows}</tbody></table></div>"
+        )
+
+    # --- Archivos ------------------------------------------------------------------------
+
+    def render_files(self, model: ReportModel) -> str:
+        """Tabla filtrable y ordenable de archivos y el detalle de cada uno."""
+        lede = (
+            "Filtra por estado o ruta y ordena por cualquier columna. "
+            "Selecciona un archivo para ver sus entidades y métricas."
+        )
+        details = "".join(self.render_file_detail(row) for row in model.files)
+        if not model.files:
+            body = _empty("No se ha analizado ningún archivo.")
+        else:
+            body = (
+                f"{self._files_toolbar(model.files)}{self._files_table(model.files)}"
+                f'<h3 class="subhead">Detalle por archivo</h3><div class="file-list">{details}</div>'
+            )
+        return (
+            '<section class="section" id="files" aria-labelledby="files-title">'
+            f"{_section_head('files', 'Archivos', lede)}{body}</section>"
+        )
+
+    def _files_toolbar(self, files: list[FileRow]) -> str:
+        counts = {"all": len(files)}
+        for row in files:
+            counts[row.status] = counts.get(row.status, 0) + 1
+        filters = list(FILE_FILTERS)
+        if counts.get("failed"):
+            filters.append(("failed", "Fallidos"))
+        buttons = "".join(
+            f'<button type="button" class="segment" data-filter="{key}" '
+            f'aria-pressed="{"true" if key == "all" else "false"}">{label}'
+            f'<span class="segment-count">{counts.get(key, 0)}</span></button>'
+            for key, label in filters
+        )
+        return (
+            '<div class="toolbar">'
+            f'<div class="segmented" role="group" aria-label="Filtrar por estado">{buttons}</div>'
+            f'<label class="search-field">{icon("search", 16)}'
+            '<span class="visually-hidden">Filtrar archivos por ruta</span>'
+            '<input type="search" id="file-filter" placeholder="Filtrar por ruta" '
+            'autocomplete="off" spellcheck="false" enterkeyhint="search"></label></div>'
+        )
+
+    def _files_table(self, files: list[FileRow]) -> str:
+        sortable = "".join(
+            f'<th scope="col" class="num" aria-sort="none" title="{title}">'
+            f'<button type="button" class="sort-button" data-sort="{key}">{label}'
+            f"{icon('sort', 14, 'sort-icon')}</button></th>"
+            for key, label, title in FILE_SORT_COLUMNS
+        )
+        rows = "".join(self._file_row(row) for row in files)
+        return (
+            '<div class="table-wrap"><table class="data-table files-table" id="files-table">'
+            '<thead><tr><th scope="col" aria-sort="ascending">'
+            '<button type="button" class="sort-button" data-sort="path">Archivo'
+            f'{icon("sort", 14, "sort-icon")}</button></th><th scope="col">Estado</th>'
+            f"{sortable}</tr></thead><tbody>{rows}</tbody></table></div>"
+            '<p class="table-status" id="files-status" aria-live="polite"></p>'
+            '<div class="empty-state" id="files-empty" hidden><p>Ningún archivo coincide con el '
+            'filtro.</p><button type="button" class="button" data-action="reset-filters">'
+            "Quitar filtros</button></div>"
+        )
+
+    def _file_row(self, row: FileRow) -> str:
+        values = {
+            "sloc": row.sloc,
+            "entities": len(row.entities),
+            "cc": row.max_value("cyclomatic_complexity"),
+            "cogc": row.max_value("cognitive_complexity"),
+            "issues": row.issue_count,
+        }
+        data = " ".join(f'data-{key}="{value:g}"' for key, value in values.items())
+        cells = "".join(
+            f'<td class="num">{format_number(values[key])}</td>' for key, _, _ in FILE_SORT_COLUMNS
+        )
+        return (
+            f'<tr class="row-link" data-href="#{row.anchor}" data-path="{esc(row.rel_path)}" '
+            f'data-status="{row.status}" {data}>'
+            f'<th scope="row"><a class="mono path" href="#{row.anchor}">{_split_path(row.rel_path)}</a></th>'
+            f'<td><span class="pill status-{row.status}">{STATUS_LABELS[row.status]}</span></td>'
+            f"{cells}</tr>"
+        )
+
+    def render_file_detail(self, row: FileRow) -> str:
+        """Desplegable con el detalle de un archivo: errores, entidades y métricas."""
+        meta = f"{format_number(row.sloc)} SLOC · {len(row.entities)} entidades"
+        if row.issue_count:
+            meta += f" · {row.issue_count} con alertas"
+        return (
+            f'<details class="file" id="{row.anchor}" data-status="{row.status}">'
+            f'<summary class="file-summary">{icon("chevron", 14, "disclosure-icon")}'
+            f'<span class="mono path">{_split_path(row.rel_path)}</span>'
+            f'<span class="pill status-{row.status}">{STATUS_LABELS[row.status]}</span>'
+            f'<span class="file-meta">{meta}</span></summary>'
+            f'<div class="file-body">{self._file_errors(row)}{self.render_entities(row)}'
+            f"{self._module_metrics(row)}{self._basic_ast_data(row)}</div></details>"
+        )
+
+    def _file_errors(self, row: FileRow) -> str:
+        if not row.errors:
+            return ""
+        items = "".join(f"<li>{esc(error)}</li>" for error in row.errors)
+        return (
+            '<div class="callout callout-danger">'
+            f'<p class="callout-title">{icon("alert")}Errores</p>'
+            f'<ul class="callout-list">{items}</ul></div>'
+        )
+
+    def render_entities(self, row: FileRow) -> str:
+        """Tabla de funciones, clases y métodos de un archivo con sus métricas clave."""
+        if not row.entities:
+            message = (
+                "Este archivo no define funciones ni clases."
+                if row.successful
+                else "No se pudieron calcular métricas de este archivo."
+            )
+            return _empty(message)
+        headers = "".join(
+            f'<th scope="col" class="num"><abbr title="{esc(metric_label(name))}">{label}</abbr></th>'
+            for name, label in ENTITY_COLUMNS
+        )
+        rows = "".join(self._entity_row(entity) for entity in row.entities)
+        return (
+            '<div class="table-wrap"><table class="data-table entity-table">'
+            '<thead><tr><th scope="col">Entidad</th><th scope="col">Tipo</th>'
+            f'<th scope="col" class="num">Línea</th>{headers}<th scope="col">Nivel</th>'
+            f'<th scope="col">Otras alertas</th></tr></thead><tbody>{rows}</tbody></table></div>'
+        )
+
+    def _entity_row(self, entity: EntityRow) -> str:
+        display = entity.name.rsplit(".", 1)[-1] if entity.depth else entity.name
+        cells = "".join(self._metric_cell(entity, name) for name, _ in ENTITY_COLUMNS)
+        shown = {name for name, _ in ENTITY_COLUMNS}
+        others = ", ".join(
+            f"{esc(metric_label(name))} {esc(format_number(value))}"
+            for name, (value, _) in entity.issues.items()
+            if name not in shown
+        )
+        line = entity.line if entity.line is not None else NOT_APPLICABLE
+        return (
+            f'<tr class="depth-{entity.depth}"><th scope="row" class="mono" title="{esc(entity.name)}">'
+            f"{esc(display)}</th><td>{ENTITY_TYPE_LABELS.get(entity.entity_type, esc(entity.entity_type))}</td>"
+            f'<td class="num muted">{line}</td>{cells}<td>{level_pill(entity.level)}</td>'
+            f'<td class="alerts-cell">{others}</td></tr>'
+        )
+
+    @staticmethod
+    def _metric_cell(entity: EntityRow, metric_name: str) -> str:
+        value = entity.values.get(metric_name)
+        if value is None:
+            return f'<td class="num muted">{NOT_APPLICABLE}</td>'
+        issue = entity.issues.get(metric_name)
+        level_class = f" cell-{issue[1].replace('_', '-')}" if issue else ""
+        return f'<td class="num{level_class}">{esc(format_number(value))}</td>'
+
+    def _module_metrics(self, row: FileRow) -> str:
+        cleaned = clean_metrics(row.module_metrics)
+        if not cleaned:
+            return ""
+        return (
+            '<details class="disclosure">'
+            f"<summary>{icon('chevron', 14, 'disclosure-icon')}Métricas del módulo</summary>"
+            f'<div class="disclosure-body">{self.render_metric_groups(cleaned)}</div></details>'
+        )
+
+    def _basic_ast_data(self, row: FileRow) -> str:
+        if not row.basic_ast_data or row.entities:
+            return ""
+        items = "".join(
+            f"<div><dt>{esc(humanize(key))}</dt><dd>{esc(value)}</dd></div>"
+            for key, value in row.basic_ast_data.items()
+        )
+        return f'<h4 class="minor-head">Datos estructurales</h4><dl class="kv">{items}</dl>'
+
+    # --- Recomendaciones -----------------------------------------------------------------
+
+    def render_recommendations(self, model: ReportModel) -> str:
+        """Recomendaciones agrupadas por prioridad."""
+        profile = f"<code>{esc(model.score.profile)}</code>"
+        lede = f"Generadas a partir de las métricas que superan los umbrales del perfil {profile}."
+        if model.recommendations:
+            body = "".join(
+                f'<div class="rec-group"><h3 class="rec-title">'
+                f'<span class="prio prio-{priority.lower()}"></span>'
+                f"{'Prioridad ' + priority.lower() if priority != 'General' else 'General'}"
+                f'<span class="count">{len(items)}</span></h3><ul class="rec-list">'
+                f"{''.join(f'<li>{esc(item)}</li>' for item in items)}</ul></div>"
+                for priority, items in model.recommendations.items()
+            )
+        else:
+            body = _empty(
+                f"Ninguna métrica supera los umbrales del perfil {profile}: no hay nada que recomendar."
+            )
+        return (
+            '<section class="section" id="recommendations" aria-labelledby="recommendations-title">'
+            f"{_section_head('recommendations', 'Recomendaciones', lede)}{body}</section>"
+        )

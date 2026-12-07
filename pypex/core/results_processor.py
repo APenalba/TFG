@@ -408,6 +408,41 @@ class ResultsProcessor:
             return default
         return float(value) if _is_number(value) else default
 
+    def get_metric_scalar(self, entity: EntityAnalysisResult, metric_name: str) -> float | None:
+        """Valor escalar de ``metric_name`` en ``entity`` (el que se compara con los umbrales)."""
+        return self._extract_metric_scalar(entity, metric_name)
+
+    def build_issue_classifier(
+        self,
+    ) -> Callable[[EntityAnalysisResult], dict[str, tuple[float, str]]]:
+        """Devuelve una función que lista las métricas altas de una entidad.
+
+        Usa la misma frontera que los scores con el perfil activo: ``"high"`` si el
+        valor alcanza el umbral ``medium`` de su tipo de entidad y ``"very_high"`` si
+        alcanza el ``high``. Las clases solo se evalúan con las métricas de clase.
+        Los umbrales se resuelven una sola vez por métrica y tipo de entidad.
+        """
+        resolvers = {
+            metric_name: (
+                self._entity_threshold_resolver(metric_name, "medium", None),
+                self._entity_threshold_resolver(metric_name, "high", None),
+            )
+            for metric_name in self._get_all_registered_metrics()
+        }
+
+        def classify(entity: EntityAnalysisResult) -> dict[str, tuple[float, str]]:
+            issues: dict[str, tuple[float, str]] = {}
+            for metric_name, (medium_for, high_for) in resolvers.items():
+                if not _is_evaluated(entity, metric_name):
+                    continue
+                value = self._extract_metric_scalar(entity, metric_name)
+                if value is None or value < medium_for(entity):
+                    continue
+                issues[metric_name] = (value, "very_high" if value >= high_for(entity) else "high")
+            return issues
+
+        return classify
+
     def _get_all_registered_metrics(self) -> list[str]:
         """Obtiene dinámicamente todas las métricas registradas."""
         from pypex.metrics import get_registry
