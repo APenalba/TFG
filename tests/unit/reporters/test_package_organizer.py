@@ -139,9 +139,14 @@ class TestStatistics:
         assert stats["total_packages"] == 3
         assert stats["total_files"] == 4
         assert stats["max_depth"] == 2
-        assert dict(stats["packages_by_depth"]) == {1: 2, 2: 1}
+        assert stats["packages_by_depth"] == {1: 2, 2: 1}
+        assert type(stats["packages_by_depth"]) is dict
 
     def test_empty_tree_has_no_packages(self, organizer):
         stats = organizer.get_package_statistics(organizer.organize_files_hierarchically({}))
 
         assert (stats["total_packages"], stats["total_files"], stats["max_depth"]) == (0, 0, 0)
+        assert stats["packages_by_depth"] == {}
+        # Consultar una profundidad ausente no la añade (no es un defaultdict)
+        assert stats["packages_by_depth"].get(1) is None
+        assert type(stats) is dict

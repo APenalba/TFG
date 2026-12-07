@@ -63,6 +63,7 @@ from pypex.metrics.coupling.advanced_coupling import AdvancedCouplingMetric
 from pypex.metrics.coupling.fan_in_out import FanInOutMetric
 from pypex.metrics.design.design_complexity import DesignComplexityMetric
 from pypex.metrics.design.inheritance_depth import InheritanceDepthMetric
+from pypex.metrics.design.maintainability_index import MaintainabilityIndexMetric
 from pypex.metrics.engine import MetricsEngine
 from pypex.metrics.registry import MetricsRegistry, get_registry
 from pypex.metrics.size.lines_of_code import LinesOfCodeMetric
@@ -93,6 +94,7 @@ __all__ = [
     "ABCMetric",
     "DesignComplexityMetric",
     "InheritanceDepthMetric",
+    "MaintainabilityIndexMetric",
     "LCOM4",
     "FanInOutMetric",
     "AdvancedCouplingMetric",

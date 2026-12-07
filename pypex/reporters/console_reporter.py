@@ -28,7 +28,6 @@ from pypex.reporters._console_style import (
     should_use_colors,
 )
 from pypex.reporters._quality import extract_overall_score, resolve_quality_reports
-from pypex.services.config_service import get_config
 
 __all__ = ["Colors", "ConsoleReporter", "Icons", "detect_terminal_width"]
 
@@ -73,7 +72,6 @@ class ConsoleReporter:
         width: Ancho de la consola en caracteres (auto-detectado si se pasa None)
         use_colors: Si usar colores en la salida
         processor: Procesador de resultados para análisis
-        config: Configuración del sistema
 
     Responsibilities:
         - Formateo de output para consola
@@ -102,7 +100,6 @@ class ConsoleReporter:
         self.output = output_stream or sys.stdout
         self.width = detect_terminal_width() if width is None else width
         self.processor = ResultsProcessor()
-        self.config = get_config()
 
         # Auto-detectar soporte de colores
         if use_colors is None:

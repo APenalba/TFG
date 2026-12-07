@@ -2,11 +2,12 @@
 
 import os
 import re
+from pathlib import PureWindowsPath
 from unittest.mock import patch
 
 import pytest
 
-from pypex.core.file_processor import FileProcessor, glob_to_regex
+from pypex.core.file_processor import FileProcessor, _normalize_glob, glob_to_regex
 from pypex.core.interfaces import ParsingError
 
 
@@ -110,18 +111,28 @@ class TestFileProcessor:
         normal_file.write_text("# normal file")
         assert processor.should_ignore(normal_file, tmp_path) is False
 
-    @pytest.mark.skipif(os.name != "nt", reason="Solo aplica en Windows")
     def test_should_ignore_windows_path_normalization(self, tmp_path):
-        """Test normalización de rutas en Windows."""
-        processor = FileProcessor(ignore_patterns=["**/__pycache__/**"])
+        """Test normalización de rutas y patrones de Windows (en cualquier plataforma)."""
+        # Los patrones escritos con barras invertidas se normalizan a POSIX
+        assert _normalize_glob("**\\__pycache__\\**") == ("**/__pycache__/**", False, False)
+        assert _normalize_glob(".\\build\\") == ("build", True, False)
+        assert _normalize_glob("\\dist\\*.py") == ("dist/*.py", False, True)
+
+        processor = FileProcessor(ignore_patterns=["**\\__pycache__\\**"])
 
         cache_dir = tmp_path / "__pycache__"
         cache_dir.mkdir()
         cache_file = cache_dir / "test.pyc"
         cache_file.write_text("# cache file")
-
-        # En Windows, las rutas se normalizan con /
         assert processor.should_ignore(cache_file, tmp_path) is True
+
+        # Una ruta de Windows relativa a la raíz se compara en formato POSIX (con /)
+        windows_relative = PureWindowsPath(r"C:\proyecto\pkg\__pycache__\mod.pyc").relative_to(
+            PureWindowsPath(r"C:\proyecto")
+        )
+        posix_relative = windows_relative.as_posix()
+        assert posix_relative == "pkg/__pycache__/mod.pyc"
+        assert any(regex.search(posix_relative) for regex in processor._compiled_patterns)
 
     def test_should_ignore_relative_patterns(self, tmp_path):
         """Test should_ignore con patrones relativos."""
