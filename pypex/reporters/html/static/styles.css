@@ -1459,6 +1459,18 @@
             margin-left: 0;
         }
 
+        /* Nombres y rutas largos: saltan de línea en vez de quedar recortados */
+        .file-info {
+            flex-wrap: wrap;
+        }
+
+        .file-icon-name,
+        .file-path,
+        .metric-id {
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+
         /* Hacer las tablas más responsivas en móvil */
         .top-problematic-table {
             font-size: var(--font-size-xs);

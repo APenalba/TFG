@@ -227,6 +227,13 @@ class TestResponsiveLayout:
             self._mobile_css(),
         )
 
+    def test_long_names_wrap_instead_of_being_clipped_on_mobile(self):
+        assert re.search(
+            r"\.file-icon-name,\s*\.file-path,\s*\.metric-id\s*\{\s*"
+            r"white-space:\s*normal;\s*overflow-wrap:\s*anywhere;",
+            self._mobile_css(),
+        )
+
     def test_anchor_targets_clear_sticky_header(self):
         css = load_static_asset("styles.css")
 
