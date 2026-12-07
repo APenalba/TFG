@@ -4,6 +4,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from pypex.core._problems import ThresholdChecker, entities_above_threshold
+from pypex.core._quality_reports import calculate_quality_score
+from pypex.core._recommendations import generate_recommendations
+from pypex.core._thresholds import quality_thresholds, registered_metrics
 from pypex.core.results import (
     AnalysisError,
     EntityAnalysisResult,
@@ -15,6 +19,13 @@ from pypex.core.results import (
 from pypex.core.results_processor import METRIC_LABELS, ResultsProcessor
 from pypex.metrics import get_registry
 from pypex.metrics.thresholds import get_threshold_config
+
+
+def _check_thresholds(entity, thresholds):
+    """Entidades que alcanzan cada umbral tras evaluar ``entity``."""
+    checker = ThresholdChecker(thresholds)
+    checker.check(entity)
+    return checker.problematic
 
 
 @pytest.fixture
@@ -322,8 +333,6 @@ class TestResultsProcessor:
             mock_registry.get_metric.return_value = Mock()
             mock_get_registry.return_value = mock_registry
 
-            processor = ResultsProcessor()
-
             entity = Mock(spec=EntityAnalysisResult)
 
             entity.source_info = {}
@@ -332,9 +341,8 @@ class TestResultsProcessor:
             entity.metrics = metrics
 
             thresholds = {"test_metric": 20}
-            problematic = {"test_metric": []}
 
-            processor._check_entity_thresholds(entity, thresholds, problematic)
+            problematic = _check_thresholds(entity, thresholds)
 
             assert len(problematic["test_metric"]) == 1
 
@@ -348,8 +356,6 @@ class TestResultsProcessor:
             mock_registry.get_metric.return_value = Mock()
             mock_get_registry.return_value = mock_registry
 
-            processor = ResultsProcessor()
-
             entity = Mock(spec=EntityAnalysisResult)
 
             entity.source_info = {}
@@ -358,9 +364,8 @@ class TestResultsProcessor:
             entity.metrics = metrics
 
             thresholds = {"test_metric": 20}
-            problematic = {"test_metric": []}
 
-            processor._check_entity_thresholds(entity, thresholds, problematic)
+            problematic = _check_thresholds(entity, thresholds)
 
             assert len(problematic["test_metric"]) == 1
 
@@ -374,8 +379,6 @@ class TestResultsProcessor:
             mock_registry.get_metric.return_value = Mock()
             mock_get_registry.return_value = mock_registry
 
-            processor = ResultsProcessor()
-
             entity = Mock(spec=EntityAnalysisResult)
 
             entity.source_info = {}
@@ -384,9 +387,8 @@ class TestResultsProcessor:
             entity.metrics = metrics
 
             thresholds = {"test_metric": 20}
-            problematic = {"test_metric": []}
 
-            processor._check_entity_thresholds(entity, thresholds, problematic)
+            problematic = _check_thresholds(entity, thresholds)
 
             assert len(problematic["test_metric"]) == 1  # 15 + 10 = 25 > 20
 
@@ -400,8 +402,6 @@ class TestResultsProcessor:
             mock_registry.get_metric.side_effect = Exception("Registry error")
             mock_get_registry.return_value = mock_registry
 
-            processor = ResultsProcessor()
-
             entity = Mock(spec=EntityAnalysisResult)
 
             entity.source_info = {}
@@ -410,10 +410,9 @@ class TestResultsProcessor:
             entity.metrics = metrics
 
             thresholds = {"test_metric": 20}
-            problematic = {"test_metric": []}
 
             # No debería lanzar excepción
-            processor._check_entity_thresholds(entity, thresholds, problematic)
+            problematic = _check_thresholds(entity, thresholds)
 
             assert len(problematic["test_metric"]) == 0
 
@@ -425,9 +424,7 @@ class TestResultsProcessor:
         with patch("pypex.metrics.get_registry") as mock_get_registry:
             mock_get_registry.return_value = mock_registry
 
-            processor = ResultsProcessor()
-
-            result = processor._get_all_registered_metrics()
+            result = registered_metrics()
 
             assert result == [
                 "cyclomatic_complexity",
@@ -446,9 +443,7 @@ class TestResultsProcessor:
         with patch("pypex.metrics.get_registry") as mock_get_registry:
             mock_get_registry.side_effect = Exception("Registry error")
 
-            processor = ResultsProcessor()
-
-            result = processor._get_all_registered_metrics()
+            result = registered_metrics()
 
             # Debe devolver métricas por defecto
             expected = [
@@ -461,7 +456,7 @@ class TestResultsProcessor:
             assert result == expected
 
     @patch("pypex.core.results_processor.get_config")
-    @patch("pypex.core.results_processor.get_threshold_config")
+    @patch("pypex.core._thresholds.get_threshold_config")
     def test_get_quality_metrics_config_success(
         self,
         mock_get_threshold_config,
@@ -477,15 +472,13 @@ class TestResultsProcessor:
         with patch("pypex.metrics.get_registry") as mock_get_registry:
             mock_get_registry.return_value = mock_registry
 
-            processor = ResultsProcessor()
-
-            result = processor._get_quality_metrics_config("medium")
+            result = quality_thresholds("medium")
 
             assert isinstance(result, dict)
             mock_threshold_config.get_thresholds.assert_called()
 
     @patch("pypex.core.results_processor.get_config")
-    @patch("pypex.core.results_processor.get_threshold_config")
+    @patch("pypex.core._thresholds.get_threshold_config")
     def test_get_quality_metrics_config_exception_fallback(
         self, mock_get_threshold_config, mock_get_config, mock_config, mock_registry
     ):
@@ -499,9 +492,7 @@ class TestResultsProcessor:
         with patch("pypex.metrics.get_registry") as mock_get_registry:
             mock_get_registry.return_value = mock_registry
 
-            processor = ResultsProcessor()
-
-            result = processor._get_quality_metrics_config("medium")
+            result = quality_thresholds("medium")
 
             assert isinstance(result, dict)
             # Debe usar valores por defecto
@@ -523,7 +514,7 @@ class TestResultsProcessor:
         assert result is None
 
     @patch("pypex.core.results_processor.get_config")
-    @patch("pypex.core.results_processor.get_threshold_config")
+    @patch("pypex.core._thresholds.get_threshold_config")
     def test_generate_quality_report_permissive_profile(
         self,
         mock_get_threshold_config,
@@ -559,7 +550,7 @@ class TestResultsProcessor:
             assert "overall_quality_score" in result
 
     @patch("pypex.core.results_processor.get_config")
-    @patch("pypex.core.results_processor.get_threshold_config")
+    @patch("pypex.core._thresholds.get_threshold_config")
     def test_generate_quality_report_normal_profile(
         self,
         mock_get_threshold_config,
@@ -599,11 +590,9 @@ class TestResultsProcessor:
     ):
         """Prueba cálculo de score con 0 entidades."""
         mock_get_config.return_value = mock_config
-        processor = ResultsProcessor()
-
         mock_project_result.files = {}
 
-        score = processor._calculate_quality_score(mock_project_result, {})
+        score = calculate_quality_score(mock_project_result, {})
 
         assert score == 100.0
 
@@ -613,8 +602,6 @@ class TestResultsProcessor:
     ):
         """Prueba cálculo de score con errores críticos."""
         mock_get_config.return_value = mock_config
-        processor = ResultsProcessor()
-
         # Configurar entidad
         mock_file_result.entities = [mock_entity]
         mock_project_result.files = {"test.py": mock_file_result}
@@ -626,7 +613,7 @@ class TestResultsProcessor:
 
         problematic = {"metric1": [mock_entity]}
 
-        score = processor._calculate_quality_score(mock_project_result, problematic)
+        score = calculate_quality_score(mock_project_result, problematic)
 
         # Score base sería 0 (100% problematic), menos 20 por 2 errores críticos
         assert score == 0  # max(0, 0 - 20)
@@ -635,11 +622,9 @@ class TestResultsProcessor:
     def test_generate_dynamic_recommendations_list_input(self, mock_get_config, mock_config):
         """Prueba generación de recomendaciones con lista de entidades."""
         mock_get_config.return_value = mock_config
-        processor = ResultsProcessor()
-
         problematic = {"cyclomatic_complexity": [Mock(), Mock()], "cognitive_complexity": [Mock()]}
 
-        recommendations = processor._generate_dynamic_recommendations(problematic)
+        recommendations = generate_recommendations(problematic)
 
         assert len(recommendations) >= 2
         assert any("complejidad ciclomática" in rec.lower() for rec in recommendations)
@@ -649,15 +634,13 @@ class TestResultsProcessor:
     def test_generate_dynamic_recommendations_int_input(self, mock_get_config, mock_config):
         """Prueba generación de recomendaciones con conteos enteros."""
         mock_get_config.return_value = mock_config
-        processor = ResultsProcessor()
-
         problematic = {
             "cyclomatic_complexity": 5,
             "cognitive_complexity": 3,
             "fan_in_out": 0,  # Debe ignorarse
         }
 
-        recommendations = processor._generate_dynamic_recommendations(problematic)
+        recommendations = generate_recommendations(problematic)
 
         assert len(recommendations) >= 2
         assert any("5" in rec for rec in recommendations)
@@ -667,11 +650,9 @@ class TestResultsProcessor:
     def test_generate_dynamic_recommendations_many_issues(self, mock_get_config, mock_config):
         """Prueba recomendación general cuando hay muchos problemas."""
         mock_get_config.return_value = mock_config
-        processor = ResultsProcessor()
-
         problematic = {"cyclomatic_complexity": 6, "cognitive_complexity": 5}
 
-        recommendations = processor._generate_dynamic_recommendations(problematic)
+        recommendations = generate_recommendations(problematic)
 
         # Total issues = 11 > 10, debe incluir recomendación general
         assert any("11" in rec and "proceso de revisión" in rec.lower() for rec in recommendations)
@@ -794,7 +775,7 @@ class TestResultsProcessor:
         assert top_entities[1]["metric_value"] == 15  # Clase padre segundo
 
     @patch("pypex.core.results_processor.get_config")
-    @patch("pypex.core.results_processor.get_threshold_config")
+    @patch("pypex.core._thresholds.get_threshold_config")
     def test_get_entities_by_threshold_level_success(
         self,
         mock_get_threshold_config,
@@ -826,7 +807,7 @@ class TestResultsProcessor:
         assert entities[0] == mock_entity
 
     @patch("pypex.core.results_processor.get_config")
-    @patch("pypex.core.results_processor.get_threshold_config")
+    @patch("pypex.core._thresholds.get_threshold_config")
     def test_get_entities_by_threshold_level_exception_fallback(
         self,
         mock_get_threshold_config,
@@ -859,7 +840,7 @@ class TestResultsProcessor:
         assert len(entities) == 1
 
     @patch("pypex.core.results_processor.get_config")
-    @patch("pypex.core.results_processor.get_threshold_config")
+    @patch("pypex.core._thresholds.get_threshold_config")
     def test_get_entities_with_file_info(
         self,
         mock_get_threshold_config,
@@ -874,14 +855,12 @@ class TestResultsProcessor:
         mock_get_config.return_value = mock_config
         mock_get_threshold_config.return_value = mock_threshold_config
 
-        processor = ResultsProcessor()
-
         # Configurar entidad
         mock_entity.metrics.get_metric_value.return_value = 25
         mock_file_result.entities = [mock_entity]
         mock_project_result.files = {"test.py": mock_file_result}
 
-        entities_with_file = processor._get_entities_with_file_info(
+        entities_with_file = entities_above_threshold(
             mock_project_result, "cyclomatic_complexity", "high"
         )
 
@@ -906,7 +885,7 @@ class TestResultsProcessor:
         assert result is None
 
     @patch("pypex.core.results_processor.get_config")
-    @patch("pypex.core.results_processor.get_threshold_config")
+    @patch("pypex.core._thresholds.get_threshold_config")
     def test_generate_detailed_quality_report_normal_profile(
         self,
         mock_get_threshold_config,
@@ -942,7 +921,7 @@ class TestResultsProcessor:
             assert "metrics_analysis" in result
 
     @patch("pypex.core.results_processor.get_config")
-    @patch("pypex.core.results_processor.get_threshold_config")
+    @patch("pypex.core._thresholds.get_threshold_config")
     def test_generate_detailed_quality_report_with_metric_error(
         self,
         mock_get_threshold_config,
@@ -1040,8 +1019,6 @@ class TestResultsProcessorAdditionalCoverage:
         with patch("pypex.metrics.get_registry") as mock_get_registry:
             mock_get_registry.return_value = Mock()
 
-            processor = ResultsProcessor()
-
             entity = Mock(spec=EntityAnalysisResult)
 
             entity.source_info = {}
@@ -1050,9 +1027,8 @@ class TestResultsProcessorAdditionalCoverage:
             entity.metrics = metrics
 
             thresholds = {"test_metric": 20}
-            problematic = {"test_metric": []}
 
-            processor._check_entity_thresholds(entity, thresholds, problematic)
+            problematic = _check_thresholds(entity, thresholds)
 
             assert len(problematic["test_metric"]) == 0
 
@@ -1064,8 +1040,6 @@ class TestResultsProcessorAdditionalCoverage:
         with patch("pypex.metrics.get_registry") as mock_get_registry:
             mock_get_registry.return_value = Mock()
 
-            processor = ResultsProcessor()
-
             entity = Mock(spec=EntityAnalysisResult)
 
             entity.source_info = {}
@@ -1074,14 +1048,13 @@ class TestResultsProcessorAdditionalCoverage:
             entity.metrics = metrics
 
             thresholds = {"test_metric": 20}
-            problematic = {"test_metric": []}
 
-            processor._check_entity_thresholds(entity, thresholds, problematic)
+            problematic = _check_thresholds(entity, thresholds)
 
             assert len(problematic["test_metric"]) == 0
 
     @patch("pypex.core.results_processor.get_config")
-    @patch("pypex.core.results_processor.get_threshold_config")
+    @patch("pypex.core._thresholds.get_threshold_config")
     def test_get_quality_metrics_config_all_levels(
         self,
         mock_get_threshold_config,
@@ -1097,11 +1070,9 @@ class TestResultsProcessorAdditionalCoverage:
         with patch("pypex.metrics.get_registry") as mock_get_registry:
             mock_get_registry.return_value = mock_registry
 
-            processor = ResultsProcessor()
-
             # Test todos los niveles
             for level in ["low", "medium", "high"]:
-                config = processor._get_quality_metrics_config(level)
+                config = quality_thresholds(level)
                 assert "cyclomatic_complexity" in config
 
     @patch("pypex.core.results_processor.get_config")
@@ -1110,8 +1081,6 @@ class TestResultsProcessorAdditionalCoverage:
     ):
         """Prueba cálculo de score con algunas entidades problemáticas."""
         mock_get_config.return_value = mock_config
-        processor = ResultsProcessor()
-
         # Crear múltiples entidades
         entities = []
         for _ in range(10):
@@ -1126,7 +1095,7 @@ class TestResultsProcessorAdditionalCoverage:
         # 3 de 10 son problemáticas (30%)
         problematic = {"metric1": entities[:3]}
 
-        score = processor._calculate_quality_score(mock_project_result, problematic)
+        score = calculate_quality_score(mock_project_result, problematic)
 
         # Score base: 100 - (3/10 * 100) = 70
         assert score == 70.0
@@ -1135,11 +1104,9 @@ class TestResultsProcessorAdditionalCoverage:
     def test_generate_dynamic_recommendations_empty_input(self, mock_get_config, mock_config):
         """Prueba recomendaciones con entrada vacía."""
         mock_get_config.return_value = mock_config
-        processor = ResultsProcessor()
-
         problematic = {}
 
-        recommendations = processor._generate_dynamic_recommendations(problematic)
+        recommendations = generate_recommendations(problematic)
 
         # Debe retornar lista vacía pero no fallar
         assert isinstance(recommendations, list)
@@ -1148,11 +1115,9 @@ class TestResultsProcessorAdditionalCoverage:
     def test_generate_dynamic_recommendations_unknown_metric(self, mock_get_config, mock_config):
         """Prueba recomendaciones con métrica desconocida."""
         mock_get_config.return_value = mock_config
-        processor = ResultsProcessor()
-
         problematic = {"unknown_metric": [Mock(), Mock(), Mock()]}
 
-        recommendations = processor._generate_dynamic_recommendations(problematic)
+        recommendations = generate_recommendations(problematic)
 
         assert len(recommendations) >= 1
         # Para métricas desconocidas, se reemplaza _ con espacio en la descripción
@@ -1168,7 +1133,7 @@ class TestResultsProcessorAdditionalCoverage:
     )
     def test_recommendations_use_spanish_metric_names(self, metric_name, display_name):
         """Las recomendaciones genéricas nombran la métrica en español."""
-        recommendations = ResultsProcessor()._generate_dynamic_recommendations({metric_name: 2})
+        recommendations = generate_recommendations({metric_name: 2})
 
         assert recommendations == [
             f"⚠️ Prioridad Media: Revisar 2 entidad(es) con valores altos en {display_name}."
@@ -1216,7 +1181,7 @@ class TestResultsProcessorAdditionalCoverage:
         assert top_entities[0]["entity_name"] == "valid_function"
 
     @patch("pypex.core.results_processor.get_config")
-    @patch("pypex.core.results_processor.get_threshold_config")
+    @patch("pypex.core._thresholds.get_threshold_config")
     def test_get_entities_by_threshold_level_all_levels(
         self,
         mock_get_threshold_config,
@@ -1252,7 +1217,7 @@ class TestResultsProcessorAdditionalCoverage:
             assert len(entities) == 1
 
     @patch("pypex.core.results_processor.get_config")
-    @patch("pypex.core.results_processor.get_threshold_config")
+    @patch("pypex.core._thresholds.get_threshold_config")
     def test_get_entities_with_file_info_all_levels(
         self,
         mock_get_threshold_config,
@@ -1267,8 +1232,6 @@ class TestResultsProcessorAdditionalCoverage:
         mock_get_config.return_value = mock_config
         mock_get_threshold_config.return_value = mock_threshold_config
 
-        processor = ResultsProcessor()
-
         # Configurar entidad
         mock_entity.metrics.get_metric_value.return_value = 25
         mock_file_result.entities = [mock_entity]
@@ -1276,7 +1239,7 @@ class TestResultsProcessorAdditionalCoverage:
 
         # Test todos los niveles
         for level in ["low", "medium", "high", "very_high"]:
-            entities_with_file = processor._get_entities_with_file_info(
+            entities_with_file = entities_above_threshold(
                 mock_project_result, "cyclomatic_complexity", level
             )
 
@@ -1284,7 +1247,7 @@ class TestResultsProcessorAdditionalCoverage:
             assert entities_with_file[0]["entity"] == mock_entity
 
     @patch("pypex.core.results_processor.get_config")
-    @patch("pypex.core.results_processor.get_threshold_config")
+    @patch("pypex.core._thresholds.get_threshold_config")
     def test_generate_detailed_quality_report_strict_profile(
         self,
         mock_get_threshold_config,
@@ -1382,7 +1345,7 @@ class TestResultsProcessorAdditionalCoverage:
         assert top_entities[2]["metric_value"] == 15
 
     @patch("pypex.core.results_processor.get_config")
-    @patch("pypex.core.results_processor.get_threshold_config")
+    @patch("pypex.core._thresholds.get_threshold_config")
     def test_get_entities_by_threshold_level_sorted(
         self,
         mock_get_threshold_config,
@@ -1523,7 +1486,7 @@ class TestGetEntitiesWithFileInfoRegression:
     def _thresholds(self, monkeypatch):
         thresholds = Mock()
         thresholds.get_thresholds.return_value = {"low": 5, "medium": 10, "high": 20}
-        monkeypatch.setattr("pypex.core.results_processor.get_threshold_config", lambda: thresholds)
+        monkeypatch.setattr("pypex.core._thresholds.get_threshold_config", lambda: thresholds)
 
     @staticmethod
     def _file(path, entities):
@@ -1549,15 +1512,13 @@ class TestGetEntitiesWithFileInfoRegression:
             ],
         )
 
-        found = ResultsProcessor()._get_entities_with_file_info(
-            self._project(module), "cyclomatic_complexity", "low"
-        )
+        found = entities_above_threshold(self._project(module), "cyclomatic_complexity", "low")
 
         assert [e["entity"].name for e in found] == ["second_method", "first_method"]
         assert {e["file_path"] for e in found} == {"a.py"}
 
     def test_file_without_entities_does_not_raise(self):
-        found = ResultsProcessor()._get_entities_with_file_info(
+        found = entities_above_threshold(
             self._project(self._file("empty.py", [])), "cyclomatic_complexity", "low"
         )
 
@@ -1569,7 +1530,7 @@ class TestGetEntitiesWithFileInfoRegression:
         )
         empty = self._file("empty.py", [])
 
-        found = ResultsProcessor()._get_entities_with_file_info(
+        found = entities_above_threshold(
             self._project(module, empty), "cyclomatic_complexity", "low"
         )
 
@@ -1633,33 +1594,33 @@ class TestExtractMetricScalar:
 
     def test_simple_value_is_converted_to_float(self):
         entity = _scalar_entity("f", {"cyclomatic_complexity": 7})
-        value = self.processor._extract_metric_scalar(entity, "cyclomatic_complexity")
+        value = self.processor.get_metric_scalar(entity, "cyclomatic_complexity")
         assert value == 7.0
         assert isinstance(value, float)
 
     def test_missing_metric_returns_none(self):
         entity = _scalar_entity("f", {"cyclomatic_complexity": 7})
-        assert self.processor._extract_metric_scalar(entity, "nope") is None
+        assert self.processor.get_metric_scalar(entity, "nope") is None
 
     def test_bool_is_not_a_number(self):
         entity = _scalar_entity("f", {"flag": True})
-        assert self.processor._extract_metric_scalar(entity, "flag") is None
+        assert self.processor.get_metric_scalar(entity, "flag") is None
 
     def test_dict_prefers_total(self):
         entity = _scalar_entity("c", {"x_metric": {"avg_calls": 3, "total": 9, "other": 1}})
-        assert self.processor._extract_metric_scalar(entity, "x_metric") == 9.0
+        assert self.processor.get_metric_scalar(entity, "x_metric") == 9.0
 
     def test_dict_uses_priority_order(self):
         entity = _scalar_entity("c", {"x_metric": {"max_depth": 4, "other": 100, "lcom4": 2}})
-        assert self.processor._extract_metric_scalar(entity, "x_metric") == 2.0
+        assert self.processor.get_metric_scalar(entity, "x_metric") == 2.0
 
     def test_dict_falls_back_to_sum_of_numeric_values(self):
         entity = _scalar_entity("c", {"x_metric": {"a": 1, "b": 2.5, "c": "text", "d": True}})
-        assert self.processor._extract_metric_scalar(entity, "x_metric") == 3.5
+        assert self.processor.get_metric_scalar(entity, "x_metric") == 3.5
 
     def test_dict_without_numbers_returns_none(self):
         entity = _scalar_entity("c", {"x_metric": {"a": "text"}})
-        assert self.processor._extract_metric_scalar(entity, "x_metric") is None
+        assert self.processor.get_metric_scalar(entity, "x_metric") is None
 
     def test_uses_registered_metric_aggregate_result(self):
         entity = _scalar_entity("c", {"x_metric": {"a": 1, "b": 2}})
@@ -1668,13 +1629,13 @@ class TestExtractMetricScalar:
         registry = Mock()
         registry.get_metric.return_value = metric
         with patch("pypex.metrics.get_registry", return_value=registry):
-            assert self.processor._extract_metric_scalar(entity, "x_metric") == 42.0
+            assert self.processor.get_metric_scalar(entity, "x_metric") == 42.0
 
     def test_mock_metrics_result_is_supported(self):
         entity = Mock(spec=EntityAnalysisResult)
         entity.metrics = Mock(spec=MetricsResult)
         entity.metrics.get_metric_value.return_value = None
-        assert self.processor._extract_metric_scalar(entity, "x") is None
+        assert self.processor.get_metric_scalar(entity, "x") is None
 
     def test_composite_metric_is_used_for_thresholds_and_ranking(self):
         heavy = _scalar_entity("heavy", {"x_metric": {"total": 30}})
@@ -1730,7 +1691,7 @@ class TestProfileHonoredByThresholdLevel:
 
         cfg = ThresholdConfig()
         cfg.set_active_profile(profile)
-        return patch("pypex.core.results_processor.get_threshold_config", return_value=cfg)
+        return patch("pypex.core._thresholds.get_threshold_config", return_value=cfg)
 
     def test_entities_by_threshold_level_follow_active_profile(self):
         counts = {}
@@ -1747,9 +1708,7 @@ class TestProfileHonoredByThresholdLevel:
         counts = {}
         for profile in ("strict", "normal", "permissive"):
             with self._with_profile(profile):
-                found = ResultsProcessor()._get_entities_with_file_info(
-                    self._project(), "cyclomatic_complexity", "low"
-                )
+                found = entities_above_threshold(self._project(), "cyclomatic_complexity", "low")
             counts[profile] = len(found)
         assert counts["strict"] >= counts["normal"] >= counts["permissive"]
         assert counts["strict"] > counts["permissive"]
@@ -1795,9 +1754,7 @@ class TestProjectReportBoundaries:
         )
         from pypex.metrics.thresholds import ThresholdConfig
 
-        with patch(
-            "pypex.core.results_processor.get_threshold_config", return_value=ThresholdConfig()
-        ):
+        with patch("pypex.core._thresholds.get_threshold_config", return_value=ThresholdConfig()):
             report = ResultsProcessor().create_project_report(project)
         assert report["complexity_distribution"] == {"low": 1, "medium": 1, "high": 0}
 
@@ -1829,14 +1786,14 @@ class TestQualityEvaluationRegressions:
         function = _scalar_entity("f", {"halstead": halstead}, "function")
         method = _scalar_entity("m", {"halstead": halstead}, "method")
 
-        assert self.processor._extract_metric_scalar(function, "halstead") == 120.0
-        assert self.processor._extract_metric_scalar(method, "halstead") == 120.0
+        assert self.processor.get_metric_scalar(function, "halstead") == 120.0
+        assert self.processor.get_metric_scalar(method, "halstead") == 120.0
 
     def test_class_coupling_uses_cbo_not_the_sum_of_components(self):
         coupling = {"cbo": 2.0, "rfc": 30.0, "mpc": 25.0, "external_methods_called": 20.0}
         cls = _scalar_entity("C", {"advanced_coupling": coupling}, "class")
 
-        assert self.processor._extract_metric_scalar(cls, "advanced_coupling") == 2.0
+        assert self.processor.get_metric_scalar(cls, "advanced_coupling") == 2.0
 
     def test_class_lines_of_code_use_class_scale_thresholds(self):
         cls = _scalar_entity("Big", {"lines_of_code": 120.0}, "class")
@@ -1867,7 +1824,7 @@ class TestQualityEvaluationRegressions:
         )
 
         assert sum(len(v) for v in problematic.values()) == 3
-        assert self.processor._calculate_quality_score(project, problematic) == 50.0
+        assert calculate_quality_score(project, problematic) == 50.0
 
 
 class TestClassLevelEvaluation:
@@ -1920,7 +1877,7 @@ class TestClassLevelEvaluation:
         cls = _scalar_entity("Big", {"lines_of_code": 300.0}, "class")
         func = _scalar_entity("long", {"lines_of_code": 300.0}, "function")
 
-        found = self.processor._get_entities_with_file_info(
+        found = entities_above_threshold(
             _project_with_entities_list(cls, func), "lines_of_code", "high"
         )
 
@@ -1985,7 +1942,7 @@ class TestDetailedQualityScore:
         # Umbrales por defecto (perfil normal): cyclomatic medium 20 / high 50,
         # cognitive medium 25 / high 50
         self._patch = patch(
-            "pypex.core.results_processor.get_threshold_config", return_value=ThresholdConfig()
+            "pypex.core._thresholds.get_threshold_config", return_value=ThresholdConfig()
         )
         self._patch.start()
 
