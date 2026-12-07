@@ -8,6 +8,14 @@ from typing import Any
 import yaml
 
 
+def _parse_config_file(path: Path) -> Any:
+    """Contenido de un archivo JSON (``.json``) o YAML (cualquier otra extensión)."""
+    with open(path, encoding="utf-8") as f:
+        if path.suffix.lower() == ".json":
+            return json.load(f)
+        return yaml.safe_load(f)
+
+
 # Singleton para el servicio de configuración
 class ConfigService:
     """Servicio de configuración centralizado con patrón Singleton."""
@@ -77,12 +85,7 @@ class ConfigService:
         if not path.exists():
             raise FileNotFoundError(f"El archivo de configuración {file_path} no existe")
 
-        with open(path, encoding="utf-8") as f:
-            if path.suffix.lower() == ".json":
-                config_data = json.load(f)
-            else:
-                config_data = yaml.safe_load(f)
-
+        config_data = _parse_config_file(path)
         if config_data is None:
             config_data = {}
         if not isinstance(config_data, dict):
