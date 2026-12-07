@@ -191,17 +191,13 @@ class PackageOrganizer:
         Returns:
             Diccionario con estadísticas
         """
-        stats: dict[str, Any] = {
-            "total_packages": 0,
-            "total_files": 0,
-            "max_depth": 0,
-            "packages_by_depth": defaultdict(int),
-        }
+        packages_by_depth: defaultdict[int, int] = defaultdict(int)
+        stats: dict[str, Any] = {"total_packages": 0, "total_files": 0, "max_depth": 0}
 
         def _count_recursive(node: PackageNode, depth: int) -> None:
             if not node.is_root:
                 stats["total_packages"] += 1
-                stats["packages_by_depth"][depth] += 1
+                packages_by_depth[depth] += 1
 
             stats["total_files"] += len(node.files)
             stats["max_depth"] = max(stats["max_depth"], depth)
@@ -210,4 +206,6 @@ class PackageOrganizer:
                 _count_recursive(child, depth + 1)
 
         _count_recursive(root, 0)
+        # Un dict normal: un defaultdict crearía claves al consultar profundidades ausentes
+        stats["packages_by_depth"] = dict(packages_by_depth)
         return stats

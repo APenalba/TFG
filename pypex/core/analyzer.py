@@ -195,6 +195,8 @@ class Analyzer(IAnalyzer):
 
         # Configurar clase de proyecto desde configuración o usar por defecto
         self.project_class = Project
+        # Métricas específicas (None: todas las registradas); set_metrics las reemplaza
+        self.metrics: list[IMetric] | None = specific_metrics
         self._specific_metrics = specific_metrics
         self.metrics_engine = _new_metrics_engine(specific_metrics)
 
@@ -232,7 +234,7 @@ class Analyzer(IAnalyzer):
         """Asegura que el motor de métricas esté inicializado y lo devuelve."""
         if self.metrics_engine is None:
             logger.debug("Motor de métricas no inicializado, creando instancia por defecto.")
-            self.metrics_engine = _new_metrics_engine(getattr(self, "metrics", None))
+            self.metrics_engine = _new_metrics_engine(self.metrics)
         return self.metrics_engine
 
     def _effective_config(self, config: dict[str, Any] | None) -> dict[str, Any]:

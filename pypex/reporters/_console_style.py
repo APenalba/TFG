@@ -19,30 +19,17 @@ class Colors:
     GREEN = "\033[92m"
     YELLOW = "\033[93m"
     BLUE = "\033[94m"
-    MAGENTA = "\033[95m"
     CYAN = "\033[96m"
-    WHITE = "\033[97m"
     GRAY = "\033[90m"
 
     # Colores brillantes
     BRIGHT_RED = "\033[91;1m"
     BRIGHT_GREEN = "\033[92;1m"
-    BRIGHT_YELLOW = "\033[93;1m"
-    BRIGHT_BLUE = "\033[94;1m"
-    BRIGHT_MAGENTA = "\033[95;1m"
     BRIGHT_CYAN = "\033[96;1m"
 
     # Formato
     BOLD = "\033[1m"
-    DIM = "\033[2m"
-    UNDERLINE = "\033[4m"
     RESET = "\033[0m"
-
-    # Fondo
-    BG_RED = "\033[101m"
-    BG_GREEN = "\033[102m"
-    BG_YELLOW = "\033[103m"
-    BG_BLUE = "\033[104m"
 
 
 class Icons:
@@ -62,19 +49,14 @@ class Icons:
     QUALITY = "💎"
 
     # Elementos
-    FILE = "📄"
-    FOLDER = "📁"
     FUNCTION = "⚡"
     CLASS = "🏗️"
-    METHOD = "🔧"
 
     # Análisis
     HOT_SPOT = "🔥"
     TREND_UP = "📈"
-    TREND_DOWN = "📉"
     CLOCK = "⏱️"
     ROCKET = "🚀"
-    TARGET = "🎯"
     CHART = "📊"
     STATS = "📈"
 
