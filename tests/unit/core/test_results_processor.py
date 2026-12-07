@@ -1847,3 +1847,61 @@ class TestQualityEvaluationRegressions:
 
         assert sum(len(v) for v in problematic.values()) == 3
         assert self.processor._calculate_quality_score(project, problematic) == 50.0
+
+
+class TestClassLevelEvaluation:
+    """Las clases solo se evalúan con métricas de clase; sus métodos, con todas."""
+
+    def setup_method(self):
+        self.processor = ResultsProcessor()
+
+    def _class_with_complex_method(self):
+        method = _scalar_entity(
+            "run", {"design_complexity": 30.0, "cyclomatic_complexity": 60.0}, "method"
+        )
+        cls = _scalar_entity(
+            "Service",
+            {
+                # Resumen de sus métodos: no debe volver a señalar la clase
+                "design_complexity": {"average": 30.0, "max": 30.0, "method_count": 1.0},
+                "cyclomatic_complexity": {"average": 60.0, "max": 60.0},
+                "lcom4": {"lcom4": 5.0, "total": 5.0},
+            },
+            "class",
+        )
+        cls.children = [method]
+        return cls, method
+
+    def test_class_is_not_flagged_for_its_methods_complexity(self):
+        cls, method = self._class_with_complex_method()
+        problematic = self.processor.find_problematic_entities(
+            _project_with_entities_list(cls),
+            {"design_complexity": 10.0, "cyclomatic_complexity": 20.0, "lcom4": 3.0},
+        )
+
+        assert problematic["design_complexity"] == [method]
+        assert problematic["cyclomatic_complexity"] == [method]
+        assert problematic["lcom4"] == [cls]
+
+    def test_threshold_level_lookup_skips_method_metrics_on_classes(self):
+        cls, method = self._class_with_complex_method()
+        project = _project_with_entities_list(cls)
+
+        found = self.processor.get_entities_by_threshold_level(
+            project, "cyclomatic_complexity", "high"
+        )
+        lcom4 = self.processor.get_entities_by_threshold_level(project, "lcom4", "high")
+
+        assert found == [method]
+        assert lcom4 == [cls]
+
+    def test_file_info_uses_class_scale_for_lines_of_code(self):
+        cls = _scalar_entity("Big", {"lines_of_code": 300.0}, "class")
+        func = _scalar_entity("long", {"lines_of_code": 300.0}, "function")
+
+        found = self.processor._get_entities_with_file_info(
+            _project_with_entities_list(cls, func), "lines_of_code", "high"
+        )
+
+        # 300 >= 150 (umbral high de función) pero < 1000 (umbral high de clase)
+        assert [info["entity"].name for info in found] == ["long"]

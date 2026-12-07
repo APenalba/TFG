@@ -27,8 +27,6 @@ from pypex.services.logging_service import get_logger
 logger = get_logger(__name__)
 
 
-# Claves candidatas (por orden de prioridad) para obtener un escalar representativo
-# de una métrica compuesta (dict de componentes).
 def _unique_entities(
     problematic: dict[str, list[EntityAnalysisResult]],
 ) -> dict[int, EntityAnalysisResult]:
@@ -45,6 +43,22 @@ _AGGREGATION_ENTITY_TYPES = {
     "project": "project",
 }
 
+# Métricas que miden la clase como un todo (cohesión, acoplamiento, tamaño). El resto solo
+# resume en la clase los valores de sus métodos (máximo, media...): evaluarlas también en
+# la clase señalaría dos veces el mismo problema, en el método y en la clase que lo contiene.
+_CLASS_LEVEL_METRICS = frozenset({"lcom4", "advanced_coupling", "lines_of_code"})
+
+def _is_evaluated(entity: EntityAnalysisResult, metric_name: str) -> bool:
+    """Indica si ``metric_name`` se evalúa contra umbrales en ``entity``.
+
+    Las funciones y métodos se evalúan con todas las métricas; las clases solo con las
+    métricas propias de clase (``_CLASS_LEVEL_METRICS``).
+    """
+    return getattr(entity, "entity_type", None) != "class" or metric_name in _CLASS_LEVEL_METRICS
+
+
+# Claves candidatas (por orden de prioridad) para obtener un escalar representativo
+# de una métrica compuesta (dict de componentes).
 _SCALAR_COMPONENT_PRIORITY = (
     "total",
     "sum",
@@ -308,9 +322,15 @@ class ResultsProcessor:
         threshold_level: str | None = None,
         threshold_cache: dict[tuple[str, str | None], float] | None = None,
     ) -> None:
-        """Verifica si una entidad alcanza los umbrales (misma frontera que ``interpret``)."""
+        """Verifica si una entidad alcanza los umbrales (misma frontera que ``interpret``).
+
+        Las clases solo se evalúan con métricas propias de clase: la complejidad de sus
+        métodos ya se evalúa en cada método.
+        """
         entity_type = _AGGREGATION_ENTITY_TYPES.get(getattr(entity, "entity_type", ""))
         for metric_name, threshold in thresholds.items():
+            if not _is_evaluated(entity, metric_name):
+                continue
             value = self._extract_metric_scalar(entity, metric_name)
             if value is None:
                 continue
@@ -720,34 +740,13 @@ class ResultsProcessor:
         """Obtiene entidades que superan un nivel específico de threshold para una métrica.
 
         Los umbrales respetan el perfil activo (``strict``/``normal``/``permissive``)
-        salvo que se indique ``profile`` explícitamente.
+        salvo que se indique ``profile`` explícitamente. Las clases solo se evalúan con
+        métricas propias de clase.
         """
-        threshold_value = self._resolve_threshold_value(metric_name, level, profile)
-
-        problematic_entities = []
-
-        for file_result in results.files.values():
-            if not file_result.was_successful:
-                continue
-
-            for entity in file_result.entities:
-                value = self._extract_metric_scalar(entity, metric_name)
-                if value is not None and value >= threshold_value:
-                    problematic_entities.append(entity)
-
-                # Incluir métodos de clases
-                for child in entity.children:
-                    child_value = self._extract_metric_scalar(child, metric_name)
-                    if child_value is not None and child_value >= threshold_value:
-                        problematic_entities.append(child)
-
-        # Ordenar por valor de métrica descendente
-        problematic_entities.sort(
-            key=lambda e: self._extract_metric_scalar(e, metric_name) or 0,
-            reverse=True,
-        )
-
-        return problematic_entities
+        return [
+            info["entity"]
+            for info in self._get_entities_with_file_info(results, metric_name, level, profile)
+        ]
 
     def _get_entities_with_file_info(
         self,
@@ -758,6 +757,10 @@ class ResultsProcessor:
     ) -> list[dict[str, Any]]:
         """Obtiene entidades problemáticas junto con la información del archivo donde se encuentran.
 
+        Las clases solo se evalúan con métricas propias de clase. Con el perfil activo
+        (``profile`` None), las clases usan el umbral de su tipo en las métricas con
+        escala propia (p. ej. líneas de código), como en ``find_problematic_entities``.
+
         Args:
             results: Resultados del análisis del proyecto
             metric_name: Nombre de la métrica a evaluar
@@ -765,9 +768,12 @@ class ResultsProcessor:
             profile: Perfil de umbrales (None para usar el perfil activo)
 
         Returns:
-            Lista de diccionarios con información de entidad y archivo
+            Lista de diccionarios con información de entidad y archivo, de mayor a menor
+            valor de la métrica
         """
         threshold_value = self._resolve_threshold_value(metric_name, level, profile)
+        threshold_level = level if level in ("low", "medium", "high") else "high"
+        entity_thresholds: dict[str | None, float] = {}
 
         entities_with_file: list[dict[str, Any]] = []
 
@@ -775,26 +781,28 @@ class ResultsProcessor:
             if not file_result.was_successful:
                 continue
 
-            for entity in file_result.entities:
-                value = self._extract_metric_scalar(entity, metric_name)
-                if value is not None and value >= threshold_value:
-                    entities_with_file.append(
-                        {
-                            "entity": entity,
-                            "file_path": file_path,
-                            "metric_value": value,
-                        }
-                    )
-
+            for parent in file_result.entities:
                 # Incluir métodos de clases
-                for child in entity.children:
-                    child_value = self._extract_metric_scalar(child, metric_name)
-                    if child_value is not None and child_value >= threshold_value:
+                for entity in (parent, *parent.children):
+                    if not _is_evaluated(entity, metric_name):
+                        continue
+                    value = self._extract_metric_scalar(entity, metric_name)
+                    if value is None:
+                        continue
+                    threshold = threshold_value
+                    entity_type = _AGGREGATION_ENTITY_TYPES.get(getattr(entity, "entity_type", ""))
+                    if profile is None and entity_type not in (None, "function"):
+                        if entity_type not in entity_thresholds:
+                            entity_thresholds[entity_type] = self._entity_threshold(
+                                metric_name, entity_type, threshold_level, threshold_value
+                            )
+                        threshold = entity_thresholds[entity_type]
+                    if value >= threshold:
                         entities_with_file.append(
                             {
-                                "entity": child,
+                                "entity": entity,
                                 "file_path": file_path,
-                                "metric_value": child_value,
+                                "metric_value": value,
                             }
                         )
 
