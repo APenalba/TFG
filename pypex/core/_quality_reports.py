@@ -1,7 +1,8 @@
 """Scores de calidad y reportes de calidad básico y detallado.
 
 Ambos scores parten de la misma base: el porcentaje de entidades (funciones, métodos y
-clases) sin problemas, menos una penalización por errores críticos. El básico cuenta 1
+clases) sin problemas, menos una penalización por errores críticos y archivos que no se
+han podido analizar. El básico cuenta 1
 por entidad con alguna métrica en HIGH; el detallado pondera cada entidad por el nivel
 más grave que alcanza.
 """
@@ -50,18 +51,38 @@ def count_critical_errors(results: ProjectAnalysisResult) -> int:
     return sum(1 for error in results.get_all_errors() if error.severity == ErrorSeverity.CRITICAL)
 
 
+def count_fatal_problems(results: ProjectAnalysisResult) -> int:
+    """Errores críticos más archivos fallidos sin error crítico propio.
+
+    Un archivo que no se ha podido analizar (p. ej. por un error de sintaxis, que se
+    registra con severidad ERROR) no aporta entidades, así que sus problemas no se
+    reflejan en la base del score. Los archivos que ya tienen un error crítico no se
+    cuentan dos veces.
+    """
+    failed_without_critical = sum(
+        1
+        for file in results.files.values()
+        if not file.was_successful
+        and not any(error.severity == ErrorSeverity.CRITICAL for error in file.errors)
+    )
+    return count_critical_errors(results) + failed_without_critical
+
+
 def entity_score(results: ProjectAnalysisResult, penalized_entities: float) -> float:
     """Score 0-100 a partir del número (ponderado) de entidades con problemas.
 
-    ``100 * (1 - penalizadas / entidades)`` menos 10 puntos por error crítico
-    (máximo 50). Sin entidades el score base es 100.
+    ``100 * (1 - penalizadas / entidades)`` menos 10 puntos por error crítico o
+    archivo que no se ha podido analizar (máximo 50, ver ``count_fatal_problems``).
+    Sin entidades el score base es 100, pero la penalización se aplica igualmente: un
+    proyecto en el que todos los archivos fallan (p. ej. por errores de sintaxis) no
+    puede obtener la puntuación máxima.
     """
     total_entities = count_entities(results)
     if total_entities == 0:
-        return 100.0
-
-    base_score = max(0.0, 100 - (penalized_entities / total_entities * 100))
-    error_penalty = min(count_critical_errors(results) * 10, 50)
+        base_score = 100.0
+    else:
+        base_score = max(0.0, 100 - (penalized_entities / total_entities * 100))
+    error_penalty = min(count_fatal_problems(results) * 10, 50)
     return max(0.0, base_score - error_penalty)
 
 
@@ -223,15 +244,19 @@ def _describe_problem(metric: Any, info: dict[str, Any]) -> dict[str, Any]:
         "entity": entity.name,
         "type": entity.entity_type,
         "value": info["metric_value"],
-        "interpretation": _interpret(metric, info["metric_value"]),
+        "interpretation": _interpret(metric, info["metric_value"], entity.entity_type),
         "file": info["file_path"],
     }
 
 
-def _interpret(metric: Any, value: float) -> str:
-    """Interpretación del valor según la métrica, o ``"N/A"`` si no se puede obtener."""
+def _interpret(metric: Any, value: float, entity_type: str | None = None) -> str:
+    """Interpretación del valor según la métrica, o ``"N/A"`` si no se puede obtener.
+
+    El tipo de entidad permite a las métricas con escalas propias por tipo (p. ej.
+    líneas de código de una clase) interpretar el valor con los umbrales adecuados.
+    """
     try:
-        interpretation: str = metric.interpret(float(value))
+        interpretation: str = metric.interpret(float(value), entity_type=entity_type)
     except Exception:
         interpretation = "N/A"
     return interpretation

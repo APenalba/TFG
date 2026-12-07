@@ -44,7 +44,7 @@ class TestConfigService:
         # Verificar configuración general
         assert config.get("verbose") is False
         assert config.get("log_file") is None
-        assert config.get("output_format") == "text"
+        assert config.get("output_format") == "console"
         assert config.get("max_file_size") == 1024 * 1024
 
         # Verificar patrones de ignore
@@ -94,7 +94,7 @@ class TestConfigService:
             assert config.get("thresholds.new_metric.low") == 1
             assert config.get("thresholds.new_metric.high") == 5
             # Los valores por defecto deben mantenerse
-            assert config.get("output_format") == "text"
+            assert config.get("output_format") == "console"
         finally:
             Path(tmp_file_path).unlink()
 
@@ -211,7 +211,7 @@ class TestConfigService:
         config = ConfigService()
 
         assert config.get("verbose") is False
-        assert config.get("output_format") == "text"
+        assert config.get("output_format") == "console"
 
     def test_get_with_default(self):
         """Prueba obtención con valor por defecto."""
@@ -320,7 +320,7 @@ class TestConfigService:
         # Verificar que volvió a los valores por defecto
         assert config.get("test_key") is None
         assert config.get("verbose") is False
-        assert config.get("output_format") == "text"
+        assert config.get("output_format") == "console"
 
     def test_get_config_function(self):
         """Prueba la función get_config."""
@@ -548,3 +548,85 @@ class TestConfigServiceDeepCopyAndYaml:
     def test_load_missing_file_raises(self, tmp_path):
         with pytest.raises(FileNotFoundError, match="no existe"):
             ConfigService().load_from_file(tmp_path / "missing.yaml")
+
+
+class TestConfigServiceIsolation:
+    """``get()`` y las actualizaciones no comparten contenedores mutables con el exterior."""
+
+    def setup_method(self):
+        ConfigService._instance = None
+
+    def test_default_output_format_is_console(self):
+        assert ConfigService().get("output_format") == "console"
+
+    def test_get_returns_copy_of_list(self):
+        config = ConfigService()
+
+        patterns = config.get("ignore_patterns")
+        patterns.append("**/extra/**")
+
+        assert "**/extra/**" not in config.get("ignore_patterns")
+
+    def test_get_returns_copy_of_nested_dict(self):
+        config = ConfigService()
+
+        config.get("logging")["console_level"] = "DEBUG"
+        config.get("thresholds")["x"] = {"low": 1, "medium": 2, "high": 3}
+
+        assert config.get("logging.console_level") == "INFO"
+        assert config.get("thresholds") == {}
+
+    def test_dotted_get_returns_copy(self):
+        config = ConfigService()
+        config.set("thresholds.m", {"low": 1, "medium": 2, "high": 3})
+
+        config.get("thresholds.m")["low"] = 99
+
+        assert config.get("thresholds.m.low") == 1
+
+    def test_get_default_is_returned_as_is_for_missing_key(self):
+        sentinel: list[str] = []
+
+        assert ConfigService().get("missing", sentinel) is sentinel
+        assert ConfigService().get("missing.nested", sentinel) is sentinel
+
+    def test_update_from_dict_copies_mutable_inputs(self):
+        config = ConfigService()
+        patterns = ["**/a/**"]
+        thresholds = {"m": {"low": 1, "medium": 2, "high": 3}}
+
+        config.update_from_dict({"ignore_patterns": patterns, "thresholds": thresholds})
+        patterns.append("**/b/**")
+        thresholds["m"]["low"] = 99
+
+        assert config.get("ignore_patterns") == ["**/a/**"]
+        assert config.get("thresholds.m.low") == 1
+
+    def test_update_from_dict_merges_nested_dicts(self):
+        config = ConfigService()
+
+        config.update_from_dict({"logging": {"console_level": "ERROR"}})
+
+        assert config.get("logging.console_level") == "ERROR"
+        assert config.get("logging.file_level") == "INFO"
+
+    def test_set_copies_mutable_values(self):
+        config = ConfigService()
+        patterns = ["**/a/**"]
+
+        config.set("ignore_patterns", patterns)
+        config.set("logging.extra", {"k": [1]})
+        patterns.append("**/b/**")
+
+        assert config.get("ignore_patterns") == ["**/a/**"]
+        assert config.get("logging.extra") == {"k": [1]}
+
+    def test_load_from_file_copies_into_config(self, tmp_path):
+        path = tmp_path / "c.yaml"
+        path.write_text("ignore_patterns:\n  - '**/x/**'\n", encoding="utf-8")
+        config = ConfigService()
+
+        config.load_from_file(path)
+        config.get("ignore_patterns").clear()
+
+        assert config.get("ignore_patterns") == ["**/x/**"]

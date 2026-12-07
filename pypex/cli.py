@@ -69,8 +69,9 @@ def _parse_config_file(config_file: Path, config_path: str) -> Any:
     try:
         with open(config_file, encoding="utf-8") as f:
             # YAML (.yaml/.yml) es el formato por defecto para cualquier otra extensión
-            is_json = config_file.suffix.lower() == ".json"
-            return json.load(f) if is_json else yaml.safe_load(f) or {}
+            if config_file.suffix.lower() == ".json":
+                return json.load(f)
+            data = yaml.safe_load(f)
     except (yaml.YAMLError, json.JSONDecodeError) as e:
         raise click.ClickException(
             f"Error al parsear archivo de configuración {config_path}: {e}"
@@ -79,6 +80,9 @@ def _parse_config_file(config_file: Path, config_path: str) -> Any:
         raise click.ClickException(
             f"Error al leer archivo de configuración {config_path}: {e}"
         ) from e
+    # Solo un YAML vacío (None) equivale a "sin opciones"; ``[]``, ``false``, ``0`` o
+    # ``""`` no son un diccionario y los rechaza load_config_file()
+    return {} if data is None else data
 
 
 def load_config_file(config_path: str) -> dict:
@@ -113,6 +117,7 @@ _STR_CONFIG_KEYS = (
     "format",
     "thresholds_profile",
     "verbosity",
+    "log_file",
 )
 _STR_LIST_CONFIG_KEYS = ("ignore_patterns", "metrics", "exclude_metrics")
 
@@ -139,7 +144,31 @@ _CONFIG_TYPE_RULES: tuple[tuple[str, str, Callable[[Any], bool]], ...] = (
     *((key, "una lista de cadenas", _is_str_list) for key in _STR_LIST_CONFIG_KEYS),
     *((key, "una cadena de texto", _is_str) for key in _STR_CONFIG_KEYS),
     ("thresholds", "un diccionario", _is_dict),
+    ("logging", "un diccionario", _is_dict),
 )
+
+# Claves admitidas en la sección ``logging`` del archivo de configuración
+_LOGGING_LEVEL_KEYS = ("console_level", "file_level")
+_LOGGING_KEYS = (*_LOGGING_LEVEL_KEYS, "format", "date_format")
+
+
+def _logging_section_error(section: dict[Any, Any]) -> str | None:
+    """Motivo por el que la sección ``logging`` no es válida, o None si lo es.
+
+    Solo admite las claves de ``_LOGGING_KEYS`` con valores de texto (o nulos); los
+    niveles deben ser nombres de nivel de ``logging`` (``DEBUG``, ``INFO``...).
+    """
+    valid_levels = logging.getLevelNamesMapping()
+    for key, value in section.items():
+        if key not in _LOGGING_KEYS:
+            return f"clave desconocida {key!r} (claves válidas: {', '.join(_LOGGING_KEYS)})"
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            return f"'{key}' debe ser una cadena de texto (recibido {type(value).__name__})"
+        if key in _LOGGING_LEVEL_KEYS and value.upper() not in valid_levels:
+            return f"'{key}' no es un nivel de logging válido: {value!r}"
+    return None
 
 
 def validate_config_types(config: dict[str, Any], config_path: str) -> None:
@@ -160,6 +189,14 @@ def validate_config_types(config: dict[str, Any], config_path: str) -> None:
             raise click.ClickException(
                 f"Configuración inválida en {config_path}: '{key}' debe ser {expected} "
                 f"(recibido {type(value).__name__}: {value!r})"
+            )
+
+    logging_section = config.get("logging")
+    if logging_section is not None:
+        error = _logging_section_error(logging_section)
+        if error is not None:
+            raise click.ClickException(
+                f"Configuración inválida en {config_path}: sección 'logging': {error}"
             )
 
 
@@ -260,7 +297,7 @@ def main(verbose: bool, log_file: str | None = None):
 
     \b
     📖 Para más información y documentación completa:
-      https://github.com/APenalba/TFG
+      https://github.com/APenalba/pypex
     """
     # Configurar nivel de log según verbosidad
     log_level = logging.DEBUG if verbose else logging.INFO
@@ -361,14 +398,75 @@ def _resolve_settings(ctx: click.Context, file_config: dict[str, Any]) -> _Analy
     )
 
 
+def _require_output_destination(settings: _AnalysisSettings) -> None:
+    """Falla antes de analizar si el formato necesita un archivo y no hay ``--output``."""
+    if settings.output_format != "console" and not settings.output:
+        raise click.ClickException(
+            f"Formato '{settings.output_format}' requiere especificar --output/-o "
+            "para el archivo de destino"
+        )
+
+
+@dataclass(frozen=True)
+class _CliLogging:
+    """Opciones de logging pasadas al grupo ``pypex`` (``--verbose``/``--log-file``)."""
+
+    verbose: bool
+    log_file: str | None
+
+    @classmethod
+    def from_context(cls, ctx: click.Context) -> "_CliLogging":
+        root_params = ctx.find_root().params
+        return cls(
+            verbose=bool(root_params.get("verbose", False)),
+            log_file=root_params.get("log_file"),
+        )
+
+
+def _analysis_console_level(
+    settings: _AnalysisSettings, logging_section: dict[str, Any], verbose: bool
+) -> int | str | None:
+    """Nivel de consola: ``--verbose`` > archivo de configuración > valor por defecto.
+
+    Por defecto, con el formato ``console`` se suben a WARNING para que los logs INFO
+    no se intercalen con el reporte; con el resto de formatos se mantiene el actual.
+    """
+    if verbose:
+        return logging.DEBUG
+    configured: str | None = logging_section.get("console_level")
+    if configured is not None:
+        return configured
+    return logging.WARNING if settings.output_format == "console" else None
+
+
+def _configure_analysis_logging(
+    settings: _AnalysisSettings, file_config: dict[str, Any], cli_logging: _CliLogging
+) -> None:
+    """Aplica la sección ``logging`` y ``log_file`` del archivo respetando el CLI.
+
+    ``_merge_file_config`` ya ha copiado el archivo en la configuración global
+    (formato, niveles...); aquí se restauran las opciones explícitas del CLI que el
+    archivo no puede sobrescribir y se reconfiguran los handlers.
+    """
+    config_obj = get_config()
+    if cli_logging.verbose:
+        config_obj.set("verbose", True)
+    log_file = cli_logging.log_file or file_config.get("log_file") or config_obj.get("log_file")
+    config_obj.set("log_file", log_file)
+
+    logging_section: dict[str, Any] = file_config.get("logging") or {}
+    configure_logging(
+        console_level=_analysis_console_level(
+            settings, logging_section, bool(config_obj.get("verbose", False))
+        ),
+        file_level=logging_section.get("file_level"),
+        log_file=log_file,
+    )
+
+
 def _apply_settings(settings: _AnalysisSettings) -> None:
     """Traslada las opciones resueltas a la configuración global y a los umbrales."""
     config_obj = get_config()
-
-    # Evitar logs INFO intercalados en el reporte de consola (salvo --verbose)
-    if settings.output_format == "console" and not config_obj.get("verbose", False):
-        configure_logging(console_level=logging.WARNING, log_file=config_obj.get("log_file", None))
-
     config_obj.set("output_format", settings.output_format)
     config_obj.set("max_file_size", settings.max_file_size)
     config_obj.set("thresholds_profile", settings.thresholds_profile)
@@ -448,10 +546,13 @@ def _run_analysis(
 ) -> ProjectAnalysisResult:
     """Construye el analizador con sus dependencias y analiza la ruta del comando."""
     path = ctx.params["path"]
-    file_processor = FileProcessor(
-        ignore_patterns=_resolve_ignore_patterns(ctx.params["ignore"], file_config),
-        max_file_size=settings.max_file_size,
-    )
+    try:
+        file_processor = FileProcessor(
+            ignore_patterns=_resolve_ignore_patterns(ctx.params["ignore"], file_config),
+            max_file_size=settings.max_file_size,
+        )
+    except ValueError as e:
+        raise click.ClickException(str(e)) from e
     analyzer = Analyzer(
         parser=ASTParser(),
         file_processor=file_processor,
@@ -517,21 +618,29 @@ def _show_console_report(results: ProjectAnalysisResult, verbosity: str) -> None
 
 
 def _emit_report(results: ProjectAnalysisResult, settings: _AnalysisSettings) -> None:
-    """Envía el reporte a un archivo o a la consola según las opciones."""
+    """Envía el reporte a un archivo o a la consola según las opciones.
+
+    ``_require_output_destination`` ya garantiza que los formatos de archivo tienen
+    ``output``.
+    """
     if settings.output:
         _save_report(results, settings, settings.output)
-    elif settings.output_format == "console":
-        _show_console_report(results, settings.verbosity)
     else:
-        raise click.ClickException(
-            f"Formato '{settings.output_format}' requiere especificar --output/-o "
-            "para el archivo de destino"
-        )
+        _show_console_report(results, settings.verbosity)
+
+
+def _without_nulls(config: dict[str, Any]) -> dict[str, Any]:
+    """Copia de ``config`` sin valores nulos, también en los diccionarios anidados."""
+    return {
+        key: _without_nulls(value) if isinstance(value, dict) else value
+        for key, value in config.items()
+        if value is not None
+    }
 
 
 def _merge_file_config(file_config: dict[str, Any]) -> None:
     """Vuelca el archivo en la configuración global, ignorando valores nulos."""
-    non_null_file_config = {k: v for k, v in file_config.items() if v is not None}
+    non_null_file_config = _without_nulls(file_config)
     if non_null_file_config:
         get_config().update_from_dict(non_null_file_config)
 
@@ -543,10 +652,13 @@ def _analyze_path(ctx: click.Context, path: str) -> None:
     _require_python_path(path)
     file_config = _load_analysis_config(ctx.params["config"])
 
+    # Resolver y validar las opciones antes de tocar el estado global (fail-fast)
+    settings = _resolve_settings(ctx, file_config)
+    _require_output_destination(settings)
+
     # El archivo se aplica primero (menor precedencia)
     _merge_file_config(file_config)
-
-    settings = _resolve_settings(ctx, file_config)
+    _configure_analysis_logging(settings, file_config, _CliLogging.from_context(ctx))
     _apply_settings(settings)
     _emit_report(_run_analysis(ctx, file_config, settings), settings)
 
@@ -557,7 +669,11 @@ def _analyze_path(ctx: click.Context, path: str) -> None:
     "--output",
     "-o",
     default=None,
-    help="Ruta del archivo de salida del reporte. Si no se especifica, se muestra resumen en consola.",
+    help=(
+        "Archivo de salida del reporte. Obligatorio con los formatos html y json; con "
+        "console guarda el reporte (sin colores) en el archivo en lugar de mostrarlo "
+        "en la terminal."
+    ),
     metavar="ARCHIVO",
 )
 @click.option(
@@ -579,6 +695,7 @@ def _analyze_path(ctx: click.Context, path: str) -> None:
     "--max-file-size",
     "-s",
     default=1024 * 1024,  # 1MB por defecto
+    type=click.IntRange(min=1),
     help="Tamaño máximo de archivo a analizar en bytes.",
     metavar="BYTES",
     show_default=True,
@@ -746,11 +863,14 @@ def _print_thresholds_footer() -> None:
     presentation_service = get_presentation_service()
     footer_panel = presentation_service.create_panel(
         "💡 [bold]Consejos de Uso:[/bold]\n\n"
-        "• [cyan]Valores por debajo del umbral bajo:[/cyan] Código excelente ✨\n"
-        "• [yellow]Valores entre bajo y medio:[/yellow] Código aceptable, revisar ocasionalmente 👀\n"
-        "• [red]Valores por encima del umbral alto:[/red] Código problemático, refactoring urgente 🚨\n\n"
+        "• [cyan]Por debajo del umbral bajo (Baja):[/cyan] Código excelente ✨\n"
+        "• [green]Desde el umbral bajo hasta el medio (Media):[/green] Código aceptable, "
+        "revisar ocasionalmente 👀\n"
+        "• [yellow]Desde el umbral medio hasta el alto (Alta):[/yellow] Código complejo, "
+        "conviene refactorizar ⚠️\n"
+        "• [red]Desde el umbral alto (Muy Alta):[/red] Código problemático, refactoring urgente 🚨\n\n"
         "🔧 [bold]Cambiar perfil:[/bold] Use [code]--thresholds-profile strict|normal|permissive[/code]\n"
-        "📚 [bold]Más info:[/bold] [link]https://github.com/APenalba/TFG#perfiles-de-umbrales[/link]",
+        "📚 [bold]Más info:[/bold] [link]https://github.com/APenalba/pypex#perfiles-de-umbrales[/link]",
         title="ℹ️  Información Adicional",
         border_style="green",
     )
@@ -759,7 +879,7 @@ def _print_thresholds_footer() -> None:
 
 def _print_thresholds_table(table: Any, metric_names: list[str]) -> None:
     """Muestra los umbrales con Rich: cabecera, tabla y consejos."""
-    _print_thresholds_header(get_threshold_config()._active_profile, len(metric_names))
+    _print_thresholds_header(get_threshold_config().active_profile, len(metric_names))
 
     table.add_column("#", style="bold dim", width=3, justify="right")
     table.add_column("Métrica", style="bold cyan", width=25, no_wrap=False)
@@ -827,7 +947,7 @@ def _echo_thresholds(metric_names: list[str]) -> None:
     """Muestra los umbrales en texto plano cuando Rich no está disponible."""
     click.echo("🎯 UMBRALES CONFIGURADOS PARA PYPEX")
     click.echo("=" * 80)
-    click.echo(f"📋 Perfil activo: {get_threshold_config()._active_profile}")
+    click.echo(f"📋 Perfil activo: {get_threshold_config().active_profile}")
     click.echo(f"📊 Métricas disponibles: {len(metric_names)}")
     click.echo("=" * 80)
 
@@ -835,8 +955,11 @@ def _echo_thresholds(metric_names: list[str]) -> None:
         _echo_threshold_entry(idx, metric_name)
 
     click.echo("\n" + "=" * 80)
+    click.echo(
+        "🟢 < bajo: Baja · 🟡 bajo..medio: Media · 🟠 medio..alto: Alta · 🔴 >= alto: Muy Alta"
+    )
     click.echo("💡 Cambiar perfil: Use --thresholds-profile strict|normal|permissive")
-    click.echo("📚 Más información: https://github.com/APenalba/TFG")
+    click.echo("📚 Más información: https://github.com/APenalba/pypex")
 
 
 def _show_thresholds() -> None:
@@ -860,8 +983,38 @@ def _show_thresholds() -> None:
         _echo_thresholds(metric_names)
 
 
+def _apply_thresholds_options(ctx: click.Context) -> None:
+    """Aplica ``--config`` y ``--thresholds-profile`` antes de mostrar los umbrales.
+
+    Precedencia del perfil: CLI explícito > ``thresholds_profile`` del archivo >
+    ``normal``. Los umbrales personalizados del archivo (``thresholds``) se aplican.
+    """
+    file_config = _load_analysis_config(ctx.params["config"])
+    profile = str(_resolve_option(ctx, file_config, "thresholds_profile")).lower()
+    _require_choice(profile, _THRESHOLD_PROFILES, "Perfil de umbrales inválido")
+    _merge_file_config(file_config)
+    get_config().set("thresholds_profile", profile)
+    get_threshold_config().set_active_profile(profile)
+
+
 @main.command()
-def thresholds():
+@click.option(
+    "--config",
+    "-c",
+    type=click.Path(exists=True),
+    help="Archivo de configuración YAML o JSON (perfil y umbrales personalizados).",
+    metavar="ARCHIVO",
+)
+@click.option(
+    "--thresholds-profile",
+    "-t",
+    default="normal",
+    type=click.Choice(_THRESHOLD_PROFILES, case_sensitive=False),
+    help="Perfil de umbrales a mostrar.",
+    show_default=True,
+)
+@click.pass_context
+def thresholds(ctx: click.Context, **_options: Any):
     """🎯 Muestra los umbrales configurados para todas las métricas.
 
     Presenta una tabla detallada con los umbrales de complejidad configurados
@@ -876,10 +1029,11 @@ def thresholds():
     • Descripción detallada de cada métrica
 
     \b
-    💡 INTERPRETACIÓN DE UMBRALES:
-    • Bajo:  Valores aceptables, código de calidad
-    • Medio: Valores moderados, revisar si es necesario
-    • Alto:  Valores problemáticos, refactoring recomendado
+    💡 INTERPRETACIÓN DE UMBRALES (valor de la métrica):
+    • < bajo:          Baja, código de calidad
+    • bajo .. medio:   Media, revisar si es necesario
+    • medio .. alto:   Alta, refactoring recomendado
+    • >= alto:         Muy Alta, refactoring urgente
 
     \b
     📋 PERFILES DISPONIBLES:
@@ -889,10 +1043,13 @@ def thresholds():
 
     \b
     🔧 CAMBIAR PERFIL:
-    Use --thresholds-profile en el comando analyze:
+    Use --thresholds-profile (aquí o en el comando analyze):
+      pypex thresholds --thresholds-profile strict
+      pypex thresholds --config pypex.yaml
       pypex analyze --thresholds-profile strict ./src
     """
     try:
+        _apply_thresholds_options(ctx)
         _show_thresholds()
     except click.ClickException:
         raise

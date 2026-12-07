@@ -1536,3 +1536,414 @@ class TestAnalyzeSingleFileFilters:
         assert result.exit_code == 1
         assert "No se encontraron archivos Python" in result.output
         assert "tamaño" in result.output
+
+
+def _mini_project(tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "mod.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    return proj
+
+
+class TestConfigFileFalsyValues:
+    """Solo un YAML vacío equivale a ``{}``; el resto de valores no-dict se rechazan."""
+
+    @pytest.mark.parametrize("content", ["[]", "false", "0", '""', "- a\n"])
+    def test_non_dict_yaml_is_rejected(self, tmp_path, content):
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(content, encoding="utf-8")
+
+        with pytest.raises(click.ClickException, match="debe contener un diccionario"):
+            load_config_file(str(cfg))
+
+    @pytest.mark.parametrize("content", ["", "# solo comentarios\n", "~\n", "null\n"])
+    def test_empty_yaml_is_empty_config(self, tmp_path, content):
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(content, encoding="utf-8")
+
+        assert load_config_file(str(cfg)) == {}
+
+    @pytest.mark.parametrize("content", ["[]", "false", "0", '""', "null"])
+    def test_non_dict_json_is_rejected(self, tmp_path, content):
+        cfg = tmp_path / "pypex.json"
+        cfg.write_text(content, encoding="utf-8")
+
+        with pytest.raises(click.ClickException, match="debe contener un diccionario"):
+            load_config_file(str(cfg))
+
+    def test_analyze_with_falsy_yaml_fails_cleanly(self, tmp_path):
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text("false\n", encoding="utf-8")
+
+        result = CliRunner().invoke(main, ["analyze", str(_mini_project(tmp_path)), "-c", str(cfg)])
+
+        assert result.exit_code == 1
+        assert "debe contener un diccionario" in result.output
+
+
+class TestLoggingSectionValidation:
+    @pytest.mark.parametrize(
+        ("section", "message"),
+        [
+            ("INFO", "'logging' debe ser un diccionario"),
+            (["INFO"], "'logging' debe ser un diccionario"),
+            ({"level": "INFO"}, "clave desconocida 'level'"),
+            ({"console_level": 10}, "'console_level' debe ser una cadena"),
+            ({"format": ["%(message)s"]}, "'format' debe ser una cadena"),
+            ({"file_level": "LOUD"}, "'file_level' no es un nivel de logging válido"),
+        ],
+    )
+    def test_invalid_logging_section_is_rejected(self, section, message):
+        from pypex.cli import validate_config_types
+
+        with pytest.raises(click.ClickException, match=message) as exc_info:
+            validate_config_types({"logging": section}, "cfg.yaml")
+
+        assert "Configuración inválida en cfg.yaml" in exc_info.value.message
+
+    def test_valid_logging_section_is_accepted(self):
+        from pypex.cli import validate_config_types
+
+        validate_config_types(
+            {
+                "logging": {
+                    "console_level": "warning",
+                    "file_level": "DEBUG",
+                    "format": "%(levelname)s %(message)s",
+                    "date_format": None,
+                },
+                "log_file": "pypex.log",
+            },
+            "cfg.yaml",
+        )
+
+    def test_log_file_must_be_string(self):
+        from pypex.cli import validate_config_types
+
+        with pytest.raises(click.ClickException, match="'log_file' debe ser una cadena"):
+            validate_config_types({"log_file": 3}, "cfg.yaml")
+
+
+class TestLoggingConfigApplied:
+    """La sección ``logging`` y ``log_file`` del archivo se aplican respetando el CLI."""
+
+    @pytest.fixture(autouse=True)
+    def _restore_logging(self):
+        import logging
+
+        from pypex.services.logging_service import configure_logging
+
+        yield
+        get_config().reset_for_testing()
+        configure_logging(console_level=logging.INFO, file_level="INFO", log_file=None)
+
+    @staticmethod
+    def _parent_handlers():
+        import logging
+
+        parent = logging.getLogger("pypex")
+        console = [h for h in parent.handlers if not isinstance(h, logging.FileHandler)]
+        files = [h for h in parent.handlers if isinstance(h, logging.FileHandler)]
+        return console, files
+
+    def _run(self, tmp_path, data, *cli_args, group_args=()):
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(yaml.safe_dump(data), encoding="utf-8")
+        out = tmp_path / "r.json"
+        return CliRunner().invoke(
+            main,
+            [
+                *group_args,
+                "analyze",
+                str(_mini_project(tmp_path)),
+                "-c",
+                str(cfg),
+                "-f",
+                "json",
+                "-o",
+                str(out),
+                *cli_args,
+            ],
+        )
+
+    def test_yaml_levels_and_log_file_are_applied(self, tmp_path):
+        import logging
+
+        log_file = tmp_path / "logs" / "pypex.log"
+        result = self._run(
+            tmp_path,
+            {
+                "log_file": str(log_file),
+                "logging": {
+                    "console_level": "ERROR",
+                    "file_level": "DEBUG",
+                    "format": "CUSTOM|%(levelname)s|%(message)s",
+                },
+            },
+        )
+
+        assert result.exit_code == 0, result.output
+        console, files = self._parent_handlers()
+        assert [h.level for h in console] == [logging.ERROR]
+        assert [h.baseFilename for h in files] == [str(log_file)]
+        assert files[0].level == logging.DEBUG
+        for handler in files:
+            handler.flush()
+        assert "CUSTOM|INFO|" in log_file.read_text(encoding="utf-8")
+        assert get_config().get("log_file") == str(log_file)
+
+    def test_cli_log_file_wins_over_yaml(self, tmp_path):
+        cli_log = tmp_path / "cli.log"
+        yaml_log = tmp_path / "yaml.log"
+
+        result = self._run(
+            tmp_path, {"log_file": str(yaml_log)}, group_args=("--log-file", str(cli_log))
+        )
+
+        assert result.exit_code == 0, result.output
+        _, files = self._parent_handlers()
+        assert [h.baseFilename for h in files] == [str(cli_log)]
+        assert not yaml_log.exists()
+        assert get_config().get("log_file") == str(cli_log)
+
+    def test_cli_verbose_wins_over_yaml_console_level(self, tmp_path):
+        import logging
+
+        result = self._run(
+            tmp_path, {"logging": {"console_level": "ERROR"}}, group_args=("--verbose",)
+        )
+
+        assert result.exit_code == 0, result.output
+        console, _ = self._parent_handlers()
+        assert [h.level for h in console] == [logging.DEBUG]
+        assert get_config().get("verbose") is True
+
+    def test_console_format_defaults_to_warning_without_yaml_level(self, tmp_path):
+        import logging
+
+        result = CliRunner().invoke(main, ["analyze", str(_mini_project(tmp_path))])
+
+        assert result.exit_code == 0, result.output
+        console, _ = self._parent_handlers()
+        assert [h.level for h in console] == [logging.WARNING]
+
+    def test_yaml_console_level_wins_over_console_format_default(self, tmp_path):
+        import logging
+
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(yaml.safe_dump({"logging": {"console_level": "ERROR"}}), encoding="utf-8")
+
+        result = CliRunner().invoke(main, ["analyze", str(_mini_project(tmp_path)), "-c", str(cfg)])
+
+        assert result.exit_code == 0, result.output
+        console, _ = self._parent_handlers()
+        assert [h.level for h in console] == [logging.ERROR]
+
+    def test_null_values_in_logging_section_are_ignored(self, tmp_path):
+        result = self._run(tmp_path, {"logging": {"format": None, "console_level": None}})
+
+        assert result.exit_code == 0, result.output
+        assert get_config().get("logging.format") is not None
+
+
+class TestOutputRequiredFailFast:
+    @pytest.mark.parametrize("output_format", ["json", "html"])
+    def test_missing_output_fails_before_analysis(self, tmp_path, output_format):
+        with patch("pypex.cli._run_analysis") as run_analysis:
+            result = CliRunner().invoke(
+                main, ["analyze", str(_mini_project(tmp_path)), "-f", output_format]
+            )
+
+        assert result.exit_code == 1
+        assert "requiere especificar --output" in result.output
+        run_analysis.assert_not_called()
+
+    def test_missing_output_does_not_touch_global_config(self, tmp_path):
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(yaml.safe_dump({"format": "json", "verbosity": "quiet"}), encoding="utf-8")
+
+        result = CliRunner().invoke(main, ["analyze", str(_mini_project(tmp_path)), "-c", str(cfg)])
+
+        assert result.exit_code == 1
+        assert "requiere especificar --output" in result.output
+        assert get_config().get("verbosity") is None
+
+    def test_output_from_config_file_satisfies_requirement(self, tmp_path):
+        out = tmp_path / "r.json"
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(yaml.safe_dump({"format": "json", "output_path": str(out)}), "utf-8")
+
+        result = CliRunner().invoke(main, ["analyze", str(_mini_project(tmp_path)), "-c", str(cfg)])
+
+        assert result.exit_code == 0, result.output
+        assert out.exists()
+
+
+class TestMaxFileSizeOption:
+    @pytest.mark.parametrize("value", ["0", "-5"])
+    def test_non_positive_values_are_usage_errors(self, tmp_path, value):
+        result = CliRunner().invoke(
+            main, ["analyze", str(_mini_project(tmp_path)), "--max-file-size", value]
+        )
+
+        assert result.exit_code == 2
+        assert "--max-file-size" in result.output
+
+    def test_positive_value_is_accepted(self, tmp_path):
+        result = CliRunner().invoke(
+            main, ["analyze", str(_mini_project(tmp_path)), "--max-file-size", "1"]
+        )
+
+        # El único archivo supera 1 byte: se excluye, pero la opción es válida
+        assert result.exit_code == 1
+        assert "No se encontraron archivos Python" in result.output
+
+
+class TestInvalidIgnorePatternCli:
+    def test_invalid_ignore_pattern_is_click_error(self, tmp_path):
+        result = CliRunner().invoke(
+            main, ["analyze", str(_mini_project(tmp_path)), "--ignore", "[z-a].py"]
+        )
+
+        assert result.exit_code == 1
+        assert "Patrón de exclusión inválido '[z-a].py'" in result.output
+        assert "Error durante el análisis" not in result.output
+
+    def test_invalid_ignore_pattern_from_config_file(self, tmp_path):
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(yaml.safe_dump({"ignore_patterns": ["[z-a]"]}), encoding="utf-8")
+
+        result = CliRunner().invoke(main, ["analyze", str(_mini_project(tmp_path)), "-c", str(cfg)])
+
+        assert result.exit_code == 1
+        assert "Patrón de exclusión inválido '[z-a]'" in result.output
+
+
+class TestThresholdsCommandOptions:
+    @pytest.fixture(autouse=True)
+    def _plain_output(self, monkeypatch):
+        monkeypatch.setattr(
+            "pypex.cli.get_presentation_service", lambda: FallbackPresentationService()
+        )
+
+    def test_default_profile_is_normal(self):
+        result = CliRunner().invoke(main, ["thresholds"])
+
+        assert result.exit_code == 0, result.output
+        assert "Perfil activo: normal" in result.output
+
+    @pytest.mark.parametrize("profile", ["strict", "permissive"])
+    def test_cli_profile_is_shown_and_applied(self, profile):
+        result = CliRunner().invoke(main, ["thresholds", "--thresholds-profile", profile])
+
+        assert result.exit_code == 0, result.output
+        assert f"Perfil activo: {profile}" in result.output
+        assert get_threshold_config().active_profile == profile
+
+    def test_profile_from_config_file(self, tmp_path):
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(yaml.safe_dump({"thresholds_profile": "permissive"}), encoding="utf-8")
+
+        result = CliRunner().invoke(main, ["thresholds", "--config", str(cfg)])
+
+        assert result.exit_code == 0, result.output
+        assert "Perfil activo: permissive" in result.output
+
+    def test_cli_profile_wins_over_config_file(self, tmp_path):
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(yaml.safe_dump({"thresholds_profile": "permissive"}), encoding="utf-8")
+
+        result = CliRunner().invoke(main, ["thresholds", "-c", str(cfg), "-t", "strict"])
+
+        assert result.exit_code == 0, result.output
+        assert "Perfil activo: strict" in result.output
+
+    def test_custom_thresholds_from_config_file_are_shown(self, tmp_path, monkeypatch):
+        # Otros tests sustituyen el singleton de ConfigService: que ThresholdConfig
+        # vuelva a resolverlo en lugar de usar una instancia antigua cacheada
+        monkeypatch.setattr(get_threshold_config(), "_config_service", None)
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(
+            yaml.safe_dump(
+                {"thresholds": {"cyclomatic_complexity": {"low": 111, "medium": 222, "high": 333}}}
+            ),
+            encoding="utf-8",
+        )
+
+        result = CliRunner().invoke(main, ["thresholds", "-c", str(cfg)])
+
+        assert result.exit_code == 0, result.output
+        assert "Bajo: 111.0" in result.output
+        assert "Alto: 333.0" in result.output
+
+    def test_invalid_profile_in_config_file_is_rejected(self, tmp_path):
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(yaml.safe_dump({"thresholds_profile": "extreme"}), encoding="utf-8")
+
+        result = CliRunner().invoke(main, ["thresholds", "-c", str(cfg)])
+
+        assert result.exit_code == 1
+        assert "Perfil de umbrales inválido: 'extreme'" in result.output
+
+    def test_invalid_config_types_are_rejected(self, tmp_path):
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(yaml.safe_dump({"thresholds": ["x"]}), encoding="utf-8")
+
+        result = CliRunner().invoke(main, ["thresholds", "-c", str(cfg)])
+
+        assert result.exit_code == 1
+        assert "Configuración inválida" in result.output
+
+    def test_plain_footer_lists_all_bands(self):
+        result = CliRunner().invoke(main, ["thresholds"])
+
+        assert "medio..alto: Alta" in result.output
+        assert ">= alto: Muy Alta" in result.output
+        assert "github.com/APenalba/pypex" in result.output
+
+    def test_reads_public_active_profile(self):
+        with patch("pypex.cli.get_threshold_config") as get_cfg:
+            get_cfg.return_value.active_profile = "strict"
+            get_cfg.return_value.get_thresholds.return_value = {
+                "low": 1,
+                "medium": 2,
+                "high": 3,
+            }
+            del get_cfg.return_value._active_profile
+            result = CliRunner().invoke(main, ["thresholds", "-t", "strict"])
+
+        assert result.exit_code == 0, result.output
+        assert "Perfil activo: strict" in result.output
+
+
+class TestThresholdsRichFooter:
+    def test_rich_footer_lists_high_band_and_new_url(self):
+        result = CliRunner().invoke(main, ["thresholds"], env={"COLUMNS": "200"})
+
+        assert result.exit_code == 0, result.output
+        text = " ".join(result.output.split())
+        assert "Desde el umbral medio hasta el alto (Alta)" in text
+        assert "Desde el umbral alto (Muy Alta)" in text
+        assert "APenalba/pypex" in text
+
+
+class TestRepositoryUrls:
+    def test_no_stale_repository_urls(self):
+        import inspect
+
+        import pypex.cli as cli_module
+
+        source = inspect.getsource(cli_module)
+        assert "APenalba/TFG" not in source
+        assert source.count("https://github.com/APenalba/pypex") == 3
+
+    def test_main_help_points_to_pypex_repository(self):
+        result = CliRunner().invoke(main, ["--help"])
+
+        assert "https://github.com/APenalba/pypex" in result.output
+
+    def test_output_help_mentions_required_formats(self):
+        result = CliRunner().invoke(main, ["analyze", "--help"], env={"COLUMNS": "200"})
+
+        text = " ".join(result.output.split())
+        assert "Obligatorio con los formatos html y json" in text

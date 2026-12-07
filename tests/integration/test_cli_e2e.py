@@ -492,3 +492,59 @@ class TestConsoleColorDetection:
         result = CliRunner().invoke(main, ["analyze", str(project)])
         assert "iniciado" not in result.output
         assert "Analizando ruta" not in result.output
+
+
+def test_project_where_every_file_has_syntax_errors_is_not_perfect(tmp_path: Path) -> None:
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "a.py").write_text("def f(:\n", encoding="utf-8")
+    (broken / "b.py").write_text("class (\n", encoding="utf-8")
+    report_path = tmp_path / "broken.json"
+
+    result = invoke(str(broken), "--format", "json", "--output", str(report_path))
+
+    assert result.exit_code == 0, result.output
+    quality = json.loads(report_path.read_text(encoding="utf-8"))["quality_reports"]
+    assert quality["basic_quality"]["overall_quality_score"] == 80.0
+    assert quality["advanced_quality"]["overall_score"] == 80.0
+
+
+def test_thresholds_command_honours_config_file_and_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ThresholdConfig cachea ConfigService; otros tests sustituyen ese singleton
+    monkeypatch.setattr(get_threshold_config(), "_config_service", None)
+    config_path = tmp_path / "pypex.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "thresholds_profile": "permissive",
+                "thresholds": {"nesting_depth": {"low": 11, "medium": 22, "high": 33}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    from_file = CliRunner().invoke(main, ["thresholds", "--config", str(config_path)])
+    overridden = CliRunner().invoke(
+        main, ["thresholds", "--config", str(config_path), "--thresholds-profile", "strict"]
+    )
+
+    assert from_file.exit_code == 0, from_file.output
+    assert overridden.exit_code == 0, overridden.output
+    assert "permissive" in from_file.output
+    assert "strict" in overridden.output
+    assert "33.0" in " ".join(click.unstyle(from_file.output).split())
+
+
+def test_invalid_inputs_fail_fast_with_clean_errors(project: Path, tmp_path: Path) -> None:
+    result = invoke(str(project), "--max-file-size", "0")
+    assert result.exit_code == 2
+
+    result = invoke(str(project), "--ignore", "[z-a].py")
+    assert result.exit_code == 1 and "Patrón de exclusión inválido" in result.output
+
+    empty_list = tmp_path / "list.yaml"
+    empty_list.write_text("[]\n", encoding="utf-8")
+    result = invoke(str(project), "--config", str(empty_list))
+    assert result.exit_code == 1 and "debe contener un diccionario" in result.output

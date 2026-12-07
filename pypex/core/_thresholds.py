@@ -5,7 +5,8 @@ Obtiene de ``ThresholdConfig`` y del registro de métricas los umbrales por nive
 fijos cuando una métrica no tiene umbrales configurados.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 from pypex.core._metric_values import aggregation_entity_type, is_number, registered_metric
 from pypex.core.results import EntityAnalysisResult
@@ -97,14 +98,12 @@ def entity_threshold_resolver(
 ) -> Callable[[EntityAnalysisResult], float]:
     """Devuelve la función que da el umbral de ``level`` aplicable a cada entidad.
 
-    Con un perfil explícito todas las entidades usan su umbral. Con el perfil activo
-    (``profile`` None), las entidades que no son funciones usan el umbral de su tipo
-    si la métrica lo define, calculado una sola vez por tipo.
+    Las funciones y métodos usan el umbral general de la métrica; el resto de
+    entidades usan el umbral de su tipo si la métrica lo define (p. ej. las clases en
+    líneas de código), calculado una sola vez por tipo. Los umbrales se resuelven con
+    ``profile`` o, si es None, con el perfil activo de ``ThresholdConfig``.
     """
     threshold_value = resolve_threshold_value(metric_name, level, profile)
-    if profile is not None:
-        return lambda entity: threshold_value
-
     threshold_level = _threshold_level(level)
     by_entity_type: dict[str, float] = {}
 
@@ -113,9 +112,34 @@ def entity_threshold_resolver(
         if entity_type is None or entity_type == "function":
             return threshold_value
         if entity_type not in by_entity_type:
-            by_entity_type[entity_type] = entity_threshold(
-                metric_name, entity_type, threshold_level, threshold_value
-            )
+            with _using_profile(profile):
+                by_entity_type[entity_type] = entity_threshold(
+                    metric_name, entity_type, threshold_level, threshold_value
+                )
         return by_entity_type[entity_type]
 
     return threshold_for
+
+
+@contextmanager
+def _using_profile(profile: str | None) -> Iterator[None]:
+    """Activa temporalmente ``profile`` en ``ThresholdConfig``.
+
+    Los umbrales por tipo de entidad de las métricas se calculan con el perfil activo;
+    así también respetan un perfil explícito. Un perfil no válido se trata como
+    ``normal``, igual que en ``ThresholdConfig.get_thresholds``. Con ``profile`` None
+    se mantiene el perfil activo.
+    """
+    config = get_threshold_config()
+    previous = config.active_profile
+    if profile is None or profile == previous:
+        yield
+        return
+    try:
+        config.set_active_profile(profile)
+    except ValueError:
+        config.set_active_profile("normal")
+    try:
+        yield
+    finally:
+        config.set_active_profile(previous)

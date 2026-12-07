@@ -231,3 +231,20 @@ def test_level_for_value_uses_first_threshold_not_reached(value, expected):
     thresholds = {"low": 5.0, "medium": 10.0, "high": 15.0}
 
     assert level_for_value(value, thresholds) is expected
+
+
+class TestActiveProfileProperty:
+    def test_defaults_to_normal(self):
+        assert ThresholdConfig().active_profile == "normal"
+
+    def test_reflects_set_active_profile(self):
+        config = ThresholdConfig()
+        config.set_active_profile("permissive")
+
+        assert config.active_profile == "permissive"
+
+    def test_is_read_only(self):
+        config = ThresholdConfig()
+
+        with pytest.raises(AttributeError):
+            config.active_profile = "strict"  # type: ignore[misc]

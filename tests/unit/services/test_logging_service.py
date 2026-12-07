@@ -231,6 +231,45 @@ class TestConfigureLogging:
         assert not any(isinstance(h, logging.FileHandler) for h in parent.handlers)
 
 
+@pytest.mark.usefixtures("clean_logging_state")
+class TestConfigureLoggingPreservesState:
+    @staticmethod
+    def _file_handlers():
+        parent = logging.getLogger("pypex")
+        return [h for h in parent.handlers if isinstance(h, logging.FileHandler)]
+
+    def test_omitting_log_file_keeps_active_file(self, tmp_path):
+        log_file = tmp_path / "keep.log"
+        configure_logging(log_file=log_file)
+
+        configure_logging(console_level=logging.WARNING)
+
+        assert [h.baseFilename for h in self._file_handlers()] == [str(log_file)]
+        assert logging_service._active_log_file == log_file
+        _new_logger("keep").warning("sigue escribiendo")
+        for handler in self._file_handlers():
+            handler.flush()
+        assert "sigue escribiendo" in log_file.read_text(encoding="utf-8")
+
+    def test_explicit_none_still_clears_active_file(self, tmp_path):
+        configure_logging(log_file=tmp_path / "gone.log")
+
+        configure_logging(log_file=None)
+
+        assert self._file_handlers() == []
+        assert logging_service._active_log_file is None
+
+    def test_does_not_modify_root_logger(self, tmp_path):
+        root = logging.getLogger()
+        handlers_before = list(root.handlers)
+        level_before = root.level
+
+        configure_logging(console_level=logging.DEBUG, log_file=tmp_path / "r.log")
+
+        assert root.handlers == handlers_before
+        assert root.level == level_before
+
+
 @pytest.mark.parametrize(
     "manager",
     [
