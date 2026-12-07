@@ -6,15 +6,14 @@ from typing import Any
 
 from pypex.core.results import ProjectAnalysisResult
 from pypex.core.results_processor import ResultsProcessor
-from pypex.reporters._quality import resolve_quality_reports
 from pypex.services.config_service import get_config
 from pypex.services.logging_service import get_logger
 
+from ._document import assemble_document, build_model
 from .html_renderer import HTMLRenderer
 from .metrics_documentation import MetricsDocumentationGenerator
 from .package_organizer import PackageOrganizer
 from .page_layout import PageLayout
-from .view_model import ReportModelBuilder
 
 logger = get_logger(__name__)
 
@@ -22,10 +21,10 @@ logger = get_logger(__name__)
 class HTMLReporter:
     """Genera el reporte HTML: vista de análisis y vista de metodología.
 
-    Orquesta los componentes especializados: ``ReportModelBuilder`` decide qué se
-    muestra, ``HTMLRenderer`` pinta la vista de análisis,
-    ``MetricsDocumentationGenerator`` la de metodología y ``PageLayout`` ensambla
-    el documento con los estilos y scripts incrustados.
+    Orquesta los componentes especializados, que se combinan en ``_document``:
+    ``ReportModelBuilder`` decide qué se muestra, ``HTMLRenderer`` pinta la vista de
+    análisis, ``MetricsDocumentationGenerator`` la de metodología y ``PageLayout``
+    ensambla el documento con los estilos y scripts incrustados.
     """
 
     def __init__(self, output_path: str | Path = "reporte_pypex.html"):
@@ -75,15 +74,8 @@ class HTMLReporter:
 
     def build_html(self, results: ProjectAnalysisResult) -> str:
         """Construye el documento HTML completo del reporte."""
-        quality_report, advanced_report = resolve_quality_reports(self.processor, results)
-        builder = ReportModelBuilder(self.processor, self.renderer.formatter)
-        model = builder.build(results, quality_report, advanced_report)
-        return self.layout.render_page(
-            model,
-            analysis=self.renderer.render_analysis(model),
-            methodology=self.docs.generate_metrics_documentation(model.score.profile),
-            doc_nav=self.docs.get_navigation(),
-        )
+        model = build_model(results, self.processor, self.renderer.formatter)
+        return assemble_document(model, self.renderer, self.layout, self.docs)
 
     def get_package_statistics(self, results: ProjectAnalysisResult) -> dict[str, Any]:
         """
