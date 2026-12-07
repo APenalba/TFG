@@ -68,38 +68,31 @@ class TestEntityFactory:
 
         Returns:
             Function: Función con nodo astroid para testing de métricas avanzadas
+
+        Raises:
+            ValueError: Si el código no se puede parsear o no contiene una
+                función llamada ``function_name``. Así un test mal escrito falla
+                en lugar de analizar en silencio una función vacía.
         """
         try:
-            # Parsear código con astroid
             module_node = astroid.parse(code)
+        except astroid.AstroidSyntaxError as e:
+            raise ValueError(f"No se pudo parsear el código para {function_name!r}: {e}") from e
 
-            # Buscar la función por nombre
-            for node in module_node.nodes_of_class(astroid.nodes.FunctionDef):
-                if node.name == function_name:
-                    # Crear entidad Function con nodo astroid
-                    function = Function(
-                        name=node.name,
-                        line_start=node.lineno,
-                        line_end=node.end_lineno or node.lineno,
-                        astroid_node=node,
-                    )
+        for node in module_node.nodes_of_class(astroid.nodes.FunctionDef):
+            if node.name == function_name:
+                function = Function(
+                    name=node.name,
+                    line_start=node.lineno,
+                    line_end=node.end_lineno or node.lineno,
+                    astroid_node=node,
+                )
+                function.is_async = isinstance(node, astroid.nodes.AsyncFunctionDef)
+                if node.args:
+                    function.parameters = [arg.name for arg in node.args.args]
+                return function
 
-                    # Determinar si es async
-                    function.is_async = isinstance(node, astroid.nodes.AsyncFunctionDef)
-
-                    # Extraer parámetros básicos
-                    if node.args:
-                        function.parameters = [arg.name for arg in node.args.args]
-
-                    return function
-
-            # Si no se encontró la función, crear una vacía
-            return TestEntityFactory.create_simple_function(function_name)
-
-        except Exception as e:
-            # Fallback en caso de error de parsing
-            print(f"Warning: Could not parse code for {function_name}: {e}")
-            return TestEntityFactory.create_simple_function(function_name)
+        raise ValueError(f"El código no define ninguna función llamada {function_name!r}")
 
     @staticmethod
     def create_complex_function(

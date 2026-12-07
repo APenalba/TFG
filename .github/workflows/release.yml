@@ -19,11 +19,33 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: false
+      - name: Check tag matches project version
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          project_version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          if [ "$tag_version" != "$project_version" ]; then
+            echo "::error file=pyproject.toml::La etiqueta $GITHUB_REF_NAME no coincide con [project].version = $project_version"
+            exit 1
+          fi
+          echo "Versión $project_version coincide con la etiqueta $GITHUB_REF_NAME"
       - run: uv sync --locked
       - run: uv run ruff check --output-format=github .
+      - run: uv run ruff format --check .
       - run: uv run mypy pypex
-      - run: uv run pytest
+      - run: uv run pytest --cov-fail-under=95
       - run: uv build
+      - name: Smoke test wheel and sdist
+        run: |
+          for artifact in dist/*.whl dist/*.tar.gz; do
+            venv="$(mktemp -d)/venv"
+            uv venv --python 3.12 "$venv"
+            uv pip install --python "$venv/bin/python" "$artifact"
+            "$venv/bin/pypex" --version
+            "$venv/bin/pypex" analyze --format html --output "$venv/smoke.html" pypex
+            test -s "$venv/smoke.html"
+            "$venv/bin/python" -c "import importlib.resources as r; assert r.files('pypex').joinpath('py.typed').is_file()"
+            echo "Smoke test OK: $artifact"
+          done
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

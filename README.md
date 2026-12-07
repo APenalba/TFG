@@ -724,7 +724,7 @@ uv run mypy pypex            # type checking
 uv run pre-commit run --all-files
 ```
 
-CI (`.github/workflows/ci.yml`) runs lint, formatting, mypy, build + wheel smoke tests, and the test suite on Python 3.12, 3.13, and 3.14.
+CI (`.github/workflows/ci.yml`) runs lint, formatting, mypy, build + wheel and sdist smoke tests, and the test suite on Python 3.12, 3.13, and 3.14 (with a 95% minimum coverage gate).
 
 ---
 
@@ -738,7 +738,7 @@ CI (`.github/workflows/ci.yml`) runs lint, formatting, mypy, build + wheel smoke
 
 ### Adding a Metric
 
-Subclass `BaseMetric`, compute its value per entity, define default thresholds, and register it in `MetricsRegistry`:
+Subclass `BaseMetric`, declare its identity and default thresholds as class attributes (`NAME`, `DESCRIPTION`, `DEFAULT_THRESHOLDS`), compute its value per entity, and register it in `MetricsRegistry`. There is no need to override `__init__` or `get_default_thresholds()`; if `DEFAULT_THRESHOLDS` is omitted, generic thresholds are used.
 
 ```python
 from pypex.metrics.base import BaseMetric
@@ -747,14 +747,12 @@ from pypex.parser.code_entities import Function
 
 
 class MyMetric(BaseMetric):
-    def __init__(self) -> None:
-        super().__init__("my_metric", "Description of my metric")
+    NAME = "my_metric"
+    DESCRIPTION = "Description of my metric"
+    DEFAULT_THRESHOLDS = {"low": 3.0, "medium": 5.0, "high": 7.0}
 
     def calculate_function(self, function: Function) -> float:
         return float(len(function.parameters))
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        return {"low": 3.0, "medium": 5.0, "high": 7.0}
 
 
 get_registry().register_metric(MyMetric())

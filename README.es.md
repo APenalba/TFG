@@ -730,7 +730,7 @@ uv run mypy pypex            # tipos
 uv run pre-commit run --all-files
 ```
 
-La CI (`.github/workflows/ci.yml`) ejecuta lint, formato, mypy y la suite de tests en Python 3.12, 3.13 y 3.14.
+La CI (`.github/workflows/ci.yml`) ejecuta lint, formato, mypy, build + smoke tests del wheel y del sdist, y la suite de tests en Python 3.12, 3.13 y 3.14 (con cobertura mínima del 95 %).
 
 ---
 
@@ -744,7 +744,7 @@ La CI (`.github/workflows/ci.yml`) ejecuta lint, formato, mypy y la suite de tes
 
 ### Añadir una métrica
 
-Una métrica hereda de `BaseMetric`, calcula su valor por entidad, define sus umbrales por defecto y se registra en el `MetricsRegistry`:
+Una métrica hereda de `BaseMetric`, declara su identidad y sus umbrales por defecto como atributos de clase (`NAME`, `DESCRIPTION`, `DEFAULT_THRESHOLDS`), calcula su valor por entidad y se registra en el `MetricsRegistry`. No hace falta sobrescribir `__init__` ni `get_default_thresholds()`; si se omite `DEFAULT_THRESHOLDS`, se usan los umbrales genéricos.
 
 ```python
 from pypex.metrics.base import BaseMetric
@@ -753,14 +753,12 @@ from pypex.parser.code_entities import Function
 
 
 class MiMetrica(BaseMetric):
-    def __init__(self) -> None:
-        super().__init__("mi_metrica", "Descripción de mi métrica")
+    NAME = "mi_metrica"
+    DESCRIPTION = "Descripción de mi métrica"
+    DEFAULT_THRESHOLDS = {"low": 3.0, "medium": 5.0, "high": 7.0}
 
     def calculate_function(self, function: Function) -> float:
         return float(len(function.parameters))
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        return {"low": 3.0, "medium": 5.0, "high": 7.0}
 
 
 get_registry().register_metric(MiMetrica())
