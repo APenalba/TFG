@@ -51,10 +51,11 @@ class DesignComplexityMetric(BaseMetric):
 
     ## Interpretación de valores:
 
-    - **1-2**: Integración sencilla, poco control gobernando llamadas ✅
-    - **3-5**: Integración moderada 🟨
-    - **6-10**: Integración compleja, difícil de probar por integración 🟧
-    - **10+**: Muy compleja, candidata a refactoring ❌
+    - **1-4**: Integración sencilla, poco control gobernando llamadas ✅
+    - **5-9**: Integración moderada 🟨
+    - **10-19**: Integración compleja, tantas rutas de integración como el límite de McCabe
+      para v(G) 🟧
+    - **20+**: Muy compleja, candidata a refactoring ❌
 
     ## ¿Cuándo se aplica?
 
@@ -97,15 +98,25 @@ class DesignComplexityMetric(BaseMetric):
     def get_default_thresholds(self) -> dict[str, float]:
         """Obtiene los umbrales por defecto para design_complexity.
 
-        Basado en patrones de diseño y estructura.
+        iv(G) es la parte de v(G) que gobierna llamadas (1 <= iv(G) <= v(G)) y acota las
+        pruebas de integración de la función (McCabe y Butler, 1989). Se usa la escala de
+        McCabe para v(G), cuyo límite recomendado por función es 10 (McCabe y Watson,
+        1996): una función es de complejidad alta cuando su integración, por sí sola,
+        alcanza ese límite. Orquestar unas pocas llamadas con ``if``/``for`` (iv(G) de 5
+        a 9) es normal y no se marca como problema.
+
+        Con el umbral ``medium`` anterior (5) se marcaba en torno al 23 % de las funciones
+        del propio PyPex; con 10, en torno al 6 %, y con 20 menos del 1 %. Como
+        iv(G) <= v(G) y el umbral ``medium`` de ``cyclomatic_complexity`` es 20, la
+        complejidad de diseño señala antes las funciones con mucha lógica de integración.
 
         Returns:
             Dict[str, float]: Umbrales por defecto {low, medium, high}.
         """
         return {
-            "low": 2.0,
-            "medium": 5.0,
-            "high": 10.0,
+            "low": 5.0,  # < 5: integración sencilla
+            "medium": 10.0,  # 5-9: moderada; 10+: alta (límite de McCabe para v(G))
+            "high": 20.0,  # 10-19: alta; 20+: muy alta
         }
 
     def calculate_function(self, function: Function) -> float:

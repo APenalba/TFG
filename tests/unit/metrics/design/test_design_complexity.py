@@ -4,6 +4,7 @@ Tests básicos pero robustos que verifican la funcionalidad core de la métrica.
 """
 
 import textwrap
+from unittest.mock import patch
 
 import astroid
 import pytest
@@ -38,9 +39,9 @@ class TestDesignComplexityBasic:
         assert "low" in thresholds
         assert "medium" in thresholds
         assert "high" in thresholds
-        assert thresholds["low"] == 2.0
-        assert thresholds["medium"] == 5.0
-        assert thresholds["high"] == 10.0
+        assert thresholds["low"] == 5.0
+        assert thresholds["medium"] == 10.0
+        assert thresholds["high"] == 20.0
 
 
 def _functions(source: str) -> dict[str, Function]:
@@ -415,6 +416,25 @@ class TestDesignComplexityEdgeCases:
 
         assert isinstance(interpretation, str)
         assert len(interpretation) > 0
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            (1.0, "Baja"),
+            (4.0, "Baja"),
+            (5.0, "Media"),
+            (9.0, "Media"),
+            (10.0, "Alta"),
+            (19.0, "Alta"),
+            (20.0, "Muy Alta"),
+        ],
+    )
+    def test_interpret_calibrated_boundaries(self, value, expected):
+        """Escala de McCabe: orquestar unas pocas llamadas (iv(G) 5-9) no es complejidad alta."""
+        from pypex.metrics.thresholds import ThresholdConfig
+
+        with patch("pypex.metrics.base.get_threshold_config", return_value=ThresholdConfig()):
+            assert self.metric.interpret(value) == expected
 
 
 if __name__ == "__main__":

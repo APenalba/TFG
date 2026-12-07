@@ -32,6 +32,8 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Umbrales de `design_complexity`**: pasan de 2/5/10 a 5/10/20, la escala de McCabe para v(G)
+  (límite 10 por función). Con `medium = 5` se marcaba en torno al 23 % de las funciones normales.
 - **Experiencia de usuario de los reporters**: mejoras de UX en el reporte HTML, incluida la
   barra lateral en móvil, y uso seguro del almacenamiento del navegador.
 - **Iconos SVG**: `SVGIconManager` carga los iconos desde el paquete `pypex.assets` con

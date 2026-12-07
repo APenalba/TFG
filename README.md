@@ -312,7 +312,9 @@ nunca está en posición final.
   `try` o el `except` llaman a algo), cada `case` (y su guarda), los `if` de una comprensión y los
   operandos `and`/`or`, siempre que contengan una llamada. No entra en funciones ni clases anidadas.
   Una función sin decisiones que gobiernen llamadas vale 1 aunque llame a muchas funciones, y siempre
-  se cumple 1 ≤ iv(G) ≤ v(G).
+  se cumple 1 ≤ iv(G) ≤ v(G). Los umbrales (5/10/20) siguen la escala de McCabe para v(G), con 10 como
+  límite por función: orquestar unas pocas llamadas (iv(G) de 5 a 9) es normal, y con el antiguo
+  `medium` de 5 se marcaba en torno al 23 % de las funciones del propio PyPex (con 10, el 6 %).
 - `lcom4`: grafo cuyos nodos son los métodos de la clase, sin contar los `@staticmethod`. Hay arista si dos
   métodos acceden al mismo atributo a través de su primer parámetro (`self.x`, también al escribirlo o
   borrarlo; no se mira dentro de funciones o clases anidadas) o si uno llama al otro con `self.m()`,
@@ -589,7 +591,7 @@ Umbrales por defecto (`pypex thresholds`):
 | cognitive_complexity | 15 | 25 | 50 |
 | comprehension_complexity | 2 | 5 | 8 |
 | cyclomatic_complexity | 10 | 20 | 50 |
-| design_complexity | 2 | 5 | 10 |
+| design_complexity | 5 | 10 | 20 |
 | essential_complexity | 2 | 4 | 7 |
 | exception_handling_complexity | 3 | 6 | 9 |
 | fan_in_out | 5 | 10 | 20 |
