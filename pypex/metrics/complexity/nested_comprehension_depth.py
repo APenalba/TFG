@@ -6,7 +6,7 @@ from pypex.metrics._ast_utils import (
     iter_function_body,
 )
 from pypex.metrics.base import BaseMetric
-from pypex.parser.code_entities import Class, Function, Module, Project
+from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
@@ -86,26 +86,14 @@ class NestedComprehensionDepthMetric(BaseMetric):
     - "Clean Code" by Robert Martin - Comprehension Guidelines
     """
 
-    def __init__(self):
-        """Inicializa el calculador de profundidad de comprensión anidada."""
-        super().__init__(
-            name="nested_comprehension_depth",
-            description="Mide la profundidad máxima de anidamiento en expresiones de comprensión.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para nested_comprehension_depth.
-
-        Basado en legibilidad de comprehensions anidadas.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 2.0,  # 1: comprensión simple
-            "medium": 3.0,  # 2: anidamiento moderado
-            "high": 4.0,  # 3: profundo; 4+: muy profundo
-        }
+    NAME = "nested_comprehension_depth"
+    DESCRIPTION = "Mide la profundidad máxima de anidamiento en expresiones de comprensión."
+    # Basado en legibilidad de comprehensions anidadas.
+    DEFAULT_THRESHOLDS = {
+        "low": 2.0,  # 1: comprensión simple
+        "medium": 3.0,  # 2: anidamiento moderado
+        "high": 4.0,  # 3: profundo; 4+: muy profundo
+    }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula la profundidad máxima de comprensión anidada de una función.
@@ -185,17 +173,3 @@ class NestedComprehensionDepthMetric(BaseMetric):
         }
 
         return result
-
-    def calculate_module(self, module: Module) -> None:
-        """La profundidad de comprensión anidada no se calcula a nivel de módulo."""
-        logger.debug(
-            f"Profundidad de comprensión anidada no aplica a módulo: {module.name} - devolviendo None"
-        )
-        return None
-
-    def calculate_project(self, project: Project) -> None:
-        """La profundidad de comprensión anidada no se calcula a nivel de proyecto."""
-        logger.debug(
-            f"Profundidad de comprensión anidada no aplica a proyecto: {project.name} - devolviendo None"
-        )
-        return None

@@ -6,7 +6,7 @@ from pypex.metrics._ast_utils import (
     iter_function_body,
 )
 from pypex.metrics.base import BaseMetric
-from pypex.parser.code_entities import Class, Function, Module, Project
+from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
@@ -79,26 +79,14 @@ class ComprehensionComplexityMetric(BaseMetric):
     - PEP 289 - Generator Expressions
     """
 
-    def __init__(self):
-        """Inicializa el calculador de complejidad de comprensión."""
-        super().__init__(
-            name="comprehension_complexity",
-            description="Mide la complejidad de expresiones de comprensión basada en condiciones.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para comprehension_complexity.
-
-        Basado en dificultad de comprensión de sintaxis Python.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 2.0,
-            "medium": 5.0,
-            "high": 8.0,
-        }
+    NAME = "comprehension_complexity"
+    DESCRIPTION = "Mide la complejidad de expresiones de comprensión basada en condiciones."
+    # Basado en dificultad de comprensión de sintaxis Python.
+    DEFAULT_THRESHOLDS = {
+        "low": 2.0,
+        "medium": 5.0,
+        "high": 8.0,
+    }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula la complejidad de comprensión de una función.
@@ -178,17 +166,3 @@ class ComprehensionComplexityMetric(BaseMetric):
         }
 
         return result
-
-    def calculate_module(self, module: Module) -> None:
-        """La complejidad de comprensión no se calcula a nivel de módulo."""
-        logger.debug(
-            f"Complejidad de comprensión no aplica a módulo: {module.name} - devolviendo None"
-        )
-        return None
-
-    def calculate_project(self, project: Project) -> None:
-        """La complejidad de comprensión no se calcula a nivel de proyecto."""
-        logger.debug(
-            f"Complejidad de comprensión no aplica a proyecto: {project.name} - devolviendo None"
-        )
-        return None

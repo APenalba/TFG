@@ -154,26 +154,16 @@ class FanInOutMetric(BaseMetric):
     - ISO/IEC 25023:2016 Systems and software engineering
     """
 
-    def __init__(self):
-        """Inicializa el calculador de métricas Fan-In/Fan-Out."""
-        super().__init__(
-            name="fan_in_out",
-            description="Mide el acoplamiento aferente (Fan-In) y eferente (Fan-Out) de entidades de código.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para fan_in_out.
-
-        Basado en métricas de acoplamiento CK.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 5.0,
-            "medium": 10.0,
-            "high": 20.0,
-        }
+    NAME = "fan_in_out"
+    DESCRIPTION = (
+        "Mide el acoplamiento aferente (Fan-In) y eferente (Fan-Out) de entidades de código."
+    )
+    # Basado en métricas de acoplamiento CK.
+    DEFAULT_THRESHOLDS = {
+        "low": 5.0,
+        "medium": 10.0,
+        "high": 20.0,
+    }
 
     def _build_call_graph(self, project: Project) -> dict[str, set[str]]:
         """Construye el grafo de llamadas del proyecto completo.

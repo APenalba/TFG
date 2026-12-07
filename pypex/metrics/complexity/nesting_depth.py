@@ -8,7 +8,7 @@ from pypex.metrics._ast_utils import (
     iter_function_body,
 )
 from pypex.metrics.base import BaseMetric
-from pypex.parser.code_entities import Class, Function, Module, Project
+from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
@@ -159,26 +159,16 @@ class NestingDepth(BaseMetric):
     - Martin, R. C. (2008). "Clean Code: A Handbook of Agile Software Craftsmanship"
     """
 
-    def __init__(self):
-        """Inicializa el calculador de profundidad de anidamiento."""
-        super().__init__(
-            name="nesting_depth",
-            description="Mide la profundidad máxima de anidamiento de estructuras de control en el código.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para nesting_depth.
-
-        Basado en mejores prácticas de legibilidad de código.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 3.0,
-            "medium": 6.0,
-            "high": 9.0,
-        }
+    NAME = "nesting_depth"
+    DESCRIPTION = (
+        "Mide la profundidad máxima de anidamiento de estructuras de control en el código."
+    )
+    # Basado en mejores prácticas de legibilidad de código.
+    DEFAULT_THRESHOLDS = {
+        "low": 3.0,
+        "medium": 6.0,
+        "high": 9.0,
+    }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula la profundidad máxima de anidamiento para una función.
@@ -294,50 +284,6 @@ class NestingDepth(BaseMetric):
         }
 
         return result
-
-    def calculate_module(self, module: Module) -> None:
-        """La profundidad de anidamiento no se calcula a nivel de módulo.
-
-        La profundidad de anidamiento es una métrica específica para evaluar
-        la complejidad estructural de funciones individuales. No tiene sentido
-        agregar esta métrica a nivel de módulo, ya que:
-
-        - Los umbrales están definidos para funciones individuales
-        - La profundidad máxima no es representativa del módulo completo
-        - No hay forma meaningful de interpretar la agregación
-
-        Para análisis a nivel de módulo, use métricas específicas como:
-        - Métricas de acoplamiento
-        - Análisis de dependencias
-        - Líneas de código
-
-        Args:
-            module: Módulo a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a módulos.
-        """
-        logger.debug(
-            f"Profundidad de anidamiento no aplica a módulo: {module.name} - devolviendo None"
-        )
-        return None
-
-    def calculate_project(self, project: Project) -> None:
-        """La profundidad de anidamiento no se calcula a nivel de proyecto.
-
-        Similar a módulos, la profundidad de anidamiento es una métrica específica
-        para funciones individuales y no debe agregarse a nivel de proyecto.
-
-        Args:
-            project: Proyecto a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a proyectos.
-        """
-        logger.debug(
-            f"Profundidad de anidamiento no aplica a proyecto: {project.name} - devolviendo None"
-        )
-        return None
 
     def get_aggregated_value(self, entity) -> float:
         """Obtiene un valor agregado para usar con umbrales.

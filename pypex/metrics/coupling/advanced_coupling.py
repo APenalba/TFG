@@ -243,27 +243,15 @@ class AdvancedCouplingMetric(BaseMetric):
     - IEEE Standard 982.1-2005 for Software Engineering Metrics
     """
 
-    def __init__(self):
-        """Inicializa el calculador de métricas de acoplamiento avanzadas."""
-        super().__init__(
-            name="advanced_coupling",
-            description="Calcula métricas de acoplamiento avanzadas: CBO, RFC, MPC para clases; Ca, Ce, Instability, Abstractness y Distance from Main Sequence para módulos.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para advanced_coupling.
-
-        Basado en CBO (Coupling Between Objects). Es la escala de las clases; la
-        distancia a la secuencia principal (rango 0-1) usa ``get_distance_thresholds``.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 5.0,
-            "medium": 10.0,
-            "high": 20.0,
-        }
+    NAME = "advanced_coupling"
+    DESCRIPTION = "Calcula métricas de acoplamiento avanzadas: CBO, RFC, MPC para clases; Ca, Ce, Instability, Abstractness y Distance from Main Sequence para módulos."
+    # Basado en CBO (Coupling Between Objects). Es la escala de las clases; la
+    # distancia a la secuencia principal (rango 0-1) usa ``get_distance_thresholds``.
+    DEFAULT_THRESHOLDS = {
+        "low": 5.0,
+        "medium": 10.0,
+        "high": 20.0,
+    }
 
     def get_distance_thresholds(self, profile: str | None = None) -> dict[str, float]:
         """Obtiene los umbrales para la distancia a la secuencia principal (D ∈ [0, 1]).
@@ -348,18 +336,6 @@ class AdvancedCouplingMetric(BaseMetric):
             if call.startswith(f"{prefix}.") and "." not in call[len(prefix) + 1 :]:
                 return True
         return False
-
-    def calculate_function(self, function: Function) -> float | None:
-        """Las métricas de acoplamiento avanzadas no se aplican a funciones individuales.
-
-        Args:
-            function: Función a analizar.
-
-        Returns:
-            None: Estas métricas no aplican a funciones.
-        """
-        logger.debug(f"Métricas de acoplamiento avanzadas no aplican a función: {function.name}")
-        return None
 
     def calculate_class(self, cls: Class) -> dict[str, float] | None:
         """Calcula métricas de acoplamiento avanzadas para una clase (CBO, RFC, MPC).

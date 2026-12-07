@@ -347,26 +347,14 @@ class HalsteadMetric(BaseMetric):
     - McCabe, T. J. (1976). "A Complexity Measure" (para comparación con métricas relacionadas)
     """
 
-    def __init__(self):
-        """Inicializa el calculador de métricas de Halstead."""
-        super().__init__(
-            name="halstead",
-            description="Calcula métricas de Halstead basadas en operadores y operandos: longitud, vocabulario, volumen, dificultad, esfuerzo, tiempo y errores estimados.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para halstead.
-
-        Basado en volumen de Halstead y vocabulario.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 500.0,
-            "medium": 2000.0,
-            "high": 8000.0,
-        }
+    NAME = "halstead"
+    DESCRIPTION = "Calcula métricas de Halstead basadas en operadores y operandos: longitud, vocabulario, volumen, dificultad, esfuerzo, tiempo y errores estimados."
+    # Basado en volumen de Halstead y vocabulario.
+    DEFAULT_THRESHOLDS = {
+        "low": 500.0,
+        "medium": 2000.0,
+        "high": 8000.0,
+    }
 
     def _calculate_halstead_metrics(
         self, operators_count: dict[str, int], operands_count: dict[str, int]

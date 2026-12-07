@@ -11,7 +11,7 @@ from pypex.metrics._ast_utils import (
     iter_function_body,
 )
 from pypex.metrics.base import BaseMetric
-from pypex.parser.code_entities import Class, Function, Module, Project
+from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
@@ -137,29 +137,17 @@ class CognitiveComplexity(BaseMetric):
     - ISO/IEC 25023:2016 Systems and software engineering
     """
 
-    def __init__(self):
-        """Inicializa el calculador de complejidad cognitiva."""
-        super().__init__(
-            name="cognitive_complexity",
-            description="Mide la dificultad de comprensión del código para los desarrolladores.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para complejidad cognitiva.
-
-        Basado en investigación de SonarSource y mejores prácticas:
-        - 0-15: Fácil de entender
-        - 16-25: Moderadamente complejo
-        - 26+: Difícil de entender, refactoring recomendado
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 15.0,  # 0-15: fácil de entender
-            "medium": 25.0,  # 16-25: moderadamente complejo
-            "high": 50.0,  # 26+: difícil de entender
-        }
+    NAME = "cognitive_complexity"
+    DESCRIPTION = "Mide la dificultad de comprensión del código para los desarrolladores."
+    # Basado en investigación de SonarSource y mejores prácticas:
+    # - 0-15: Fácil de entender
+    # - 16-25: Moderadamente complejo
+    # - 26+: Difícil de entender, refactoring recomendado
+    DEFAULT_THRESHOLDS = {
+        "low": 15.0,  # 0-15: fácil de entender
+        "medium": 25.0,  # 16-25: moderadamente complejo
+        "high": 50.0,  # 26+: difícil de entender
+    }
 
     def _calculate_cognitive_complexity_astroid(
         self, node: astroid_nodes.NodeNG, nesting_level: int = 0
@@ -350,46 +338,3 @@ class CognitiveComplexity(BaseMetric):
         }
 
         return result
-
-    def calculate_module(self, module: Module) -> None:
-        """La complejidad cognitiva no se calcula a nivel de módulo.
-
-        La complejidad cognitiva es una métrica específica para evaluar
-        la dificultad mental de seguir el flujo de control de funciones
-        individuales. No tiene sentido agregar esta métrica a nivel
-        de módulo, ya que:
-
-        - Los umbrales están definidos para funciones individuales
-        - La suma no proporciona información sobre mantenibilidad
-        - No hay forma meaningful de interpretar la agregación
-
-        Para análisis a nivel de módulo, use métricas específicas como:
-        - Métricas de acoplamiento
-        - Análisis de dependencias
-        - Líneas de código
-
-        Args:
-            module: Módulo a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a módulos.
-        """
-        logger.debug(f"Complejidad cognitiva no aplica a módulo: {module.name} - devolviendo None")
-        return None
-
-    def calculate_project(self, project: Project) -> None:
-        """La complejidad cognitiva no se calcula a nivel de proyecto.
-
-        Similar a módulos, la complejidad cognitiva es una métrica específica
-        para funciones individuales y no debe agregarse a nivel de proyecto.
-
-        Args:
-            project: Proyecto a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a proyectos.
-        """
-        logger.debug(
-            f"Complejidad cognitiva no aplica a proyecto: {project.name} - devolviendo None"
-        )
-        return None

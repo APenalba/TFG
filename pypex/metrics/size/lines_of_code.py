@@ -169,26 +169,14 @@ class LinesOfCodeMetric(BaseMetric):
     - Boehm, B. (1981). "Software Engineering Economics"
     """
 
-    def __init__(self):
-        """Inicializa el calculador de métricas de líneas de código."""
-        super().__init__(
-            name="lines_of_code",
-            description="Mide el tamaño del software contando diferentes tipos de líneas de código.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para lines_of_code.
-
-        Basado en estudios de mantenibilidad de código.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 30.0,
-            "medium": 75.0,
-            "high": 150.0,
-        }
+    NAME = "lines_of_code"
+    DESCRIPTION = "Mide el tamaño del software contando diferentes tipos de líneas de código."
+    # Basado en estudios de mantenibilidad de código.
+    DEFAULT_THRESHOLDS = {
+        "low": 30.0,
+        "medium": 75.0,
+        "high": 150.0,
+    }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula las líneas de código fuente efectivas para una función.

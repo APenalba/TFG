@@ -4,7 +4,7 @@ from astroid import nodes
 
 from pypex.metrics._ast_utils import _COMPREHENSION_NODES, _NESTED_DEF_NODES
 from pypex.metrics.base import BaseMetric
-from pypex.parser.code_entities import Class, Function, Module, Project
+from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
@@ -88,36 +88,26 @@ class DesignComplexityMetric(BaseMetric):
       Using the Cyclomatic Complexity Metric". NIST SP 500-235.
     """
 
-    def __init__(self):
-        """Inicializa el calculador de complejidad de diseño."""
-        super().__init__(
-            name="design_complexity",
-            description="Mide la complejidad de diseño McCabe iv(G), contando decisiones que gobiernan llamadas.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para design_complexity.
-
-        iv(G) es la parte de v(G) que gobierna llamadas (1 <= iv(G) <= v(G)) y acota las
-        pruebas de integración de la función (McCabe y Butler, 1989). Se usa la escala de
-        McCabe para v(G), cuyo límite recomendado por función es 10 (McCabe y Watson,
-        1996): una función es de complejidad alta cuando su integración, por sí sola,
-        alcanza ese límite. Orquestar unas pocas llamadas con ``if``/``for`` (iv(G) de 5
-        a 9) es normal y no se marca como problema.
-
-        Con el umbral ``medium`` anterior (5) se marcaba en torno al 23 % de las funciones
-        del propio PyPex; con 10, en torno al 6 %, y con 20 menos del 1 %. Como
-        iv(G) <= v(G) y el umbral ``medium`` de ``cyclomatic_complexity`` es 20, la
-        complejidad de diseño señala antes las funciones con mucha lógica de integración.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 5.0,  # < 5: integración sencilla
-            "medium": 10.0,  # 5-9: moderada; 10+: alta (límite de McCabe para v(G))
-            "high": 20.0,  # 10-19: alta; 20+: muy alta
-        }
+    NAME = "design_complexity"
+    DESCRIPTION = (
+        "Mide la complejidad de diseño McCabe iv(G), contando decisiones que gobiernan llamadas."
+    )
+    # iv(G) es la parte de v(G) que gobierna llamadas (1 <= iv(G) <= v(G)) y acota las
+    # pruebas de integración de la función (McCabe y Butler, 1989). Se usa la escala de
+    # McCabe para v(G), cuyo límite recomendado por función es 10 (McCabe y Watson,
+    # 1996): una función es de complejidad alta cuando su integración, por sí sola,
+    # alcanza ese límite. Orquestar unas pocas llamadas con ``if``/``for`` (iv(G) de 5
+    # a 9) es normal y no se marca como problema.
+    #
+    # Con el umbral ``medium`` anterior (5) se marcaba en torno al 23 % de las funciones
+    # del propio PyPex; con 10, en torno al 6 %, y con 20 menos del 1 %. Como
+    # iv(G) <= v(G) y el umbral ``medium`` de ``cyclomatic_complexity`` es 20, la
+    # complejidad de diseño señala antes las funciones con mucha lógica de integración.
+    DEFAULT_THRESHOLDS = {
+        "low": 5.0,  # < 5: integración sencilla
+        "medium": 10.0,  # 5-9: moderada; 10+: alta (límite de McCabe para v(G))
+        "high": 20.0,  # 10-19: alta; 20+: muy alta
+    }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula iv(G) de una función.
@@ -212,33 +202,3 @@ class DesignComplexityMetric(BaseMetric):
         }
 
         return result
-
-    def calculate_module(self, module: Module) -> None:
-        """La complejidad de diseño no se calcula a nivel de módulo.
-
-        Aunque el diseño puede ser relevante a nivel de módulo,
-        la suma de llamadas individuales no es representativa
-        de la calidad arquitectónica del módulo.
-
-        Args:
-            module: Módulo a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a módulos.
-        """
-        logger.debug(f"Complejidad de diseño no aplica a módulo: {module.name} - devolviendo None")
-        return None
-
-    def calculate_project(self, project: Project) -> None:
-        """La complejidad de diseño no se calcula a nivel de proyecto.
-
-        Args:
-            project: Proyecto a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a proyectos.
-        """
-        logger.debug(
-            f"Complejidad de diseño no aplica a proyecto: {project.name} - devolviendo None"
-        )
-        return None

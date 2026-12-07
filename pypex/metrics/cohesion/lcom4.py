@@ -103,46 +103,18 @@ class LCOM4(BaseMetric):
     - ISO/IEC 25023:2016 Systems and software engineering
     """
 
-    def __init__(self):
-        """Inicializa el calculador LCOM4."""
-        super().__init__(
-            name="lcom4",
-            description="Mide la cohesión de clases contando componentes conectados entre métodos.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para LCOM4.
-
-        Basado en investigación de Hitz & Montazeri y mejores prácticas:
-        - LCOM4 = 1: Excelente cohesión (todos los métodos están interconectados)
-        - LCOM4 = 2: Buena cohesión (dos grupos de métodos relacionados)
-        - LCOM4 = 3: Cohesión moderada (considerar refactoring)
-        - LCOM4 > 3: Pobre cohesión (refactoring necesario)
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 2.0,  # LCOM4 < 2 (=1): excelente cohesión
-            "medium": 3.0,  # 2 <= LCOM4 < 3: buena cohesión
-            "high": 4.0,  # 3 <= LCOM4 < 4: moderada; >= 4: pobre
-        }
-
-    def calculate_function(self, function: Function) -> float | None:
-        """LCOM4 no aplica a funciones individuales.
-
-        LCOM4 está diseñada específicamente para medir la cohesión entre métodos
-        de una clase. Las funciones no tienen métodos internos, por lo que el
-        concepto de cohesión entre métodos no aplica.
-
-        Args:
-            function: Función a analizar.
-
-        Returns:
-            None: Siempre None porque LCOM4 no aplica a funciones.
-        """
-        logger.debug(f"LCOM4 no aplica a función: {function.name} - devolviendo None")
-        return None
+    NAME = "lcom4"
+    DESCRIPTION = "Mide la cohesión de clases contando componentes conectados entre métodos."
+    # Basado en investigación de Hitz & Montazeri y mejores prácticas:
+    # - LCOM4 = 1: Excelente cohesión (todos los métodos están interconectados)
+    # - LCOM4 = 2: Buena cohesión (dos grupos de métodos relacionados)
+    # - LCOM4 = 3: Cohesión moderada (considerar refactoring)
+    # - LCOM4 > 3: Pobre cohesión (refactoring necesario)
+    DEFAULT_THRESHOLDS = {
+        "low": 2.0,  # LCOM4 < 2 (=1): excelente cohesión
+        "medium": 3.0,  # 2 <= LCOM4 < 3: buena cohesión
+        "high": 4.0,  # 3 <= LCOM4 < 4: moderada; >= 4: pobre
+    }
 
     def calculate_class(self, cls: Class) -> dict[str, float]:
         """Calcula LCOM4 para una clase.
@@ -206,50 +178,6 @@ class LCOM4(BaseMetric):
             "attribute_connections": attribute_connections,
             "total": lcom4_value,  # Para compatibilidad con umbrales
         }
-
-    def calculate_module(self, module: Module) -> dict[str, float] | None:
-        """LCOM4 no aplica a módulos.
-
-        LCOM4 es una métrica específica para la cohesión interna de clases,
-        midiendo las relaciones entre métodos de una misma clase. Los módulos
-        pueden contener múltiples clases independientes, por lo que aplicar
-        LCOM4 a nivel de módulo no tiene sentido conceptual.
-
-        Para analizar cohesión a nivel de módulo, considere otras métricas como:
-        - Análisis de dependencias entre clases
-        - Métricas de acoplamiento entre componentes
-        - Análisis de responsabilidades funcionales
-
-        Args:
-            module: Módulo a analizar.
-
-        Returns:
-            None: Siempre None porque LCOM4 no aplica a módulos.
-        """
-        logger.debug(f"LCOM4 no aplica a módulo: {module.name} - devolviendo None")
-        return None
-
-    def calculate_project(self, project: Project) -> dict[str, float] | None:
-        """LCOM4 no aplica a proyectos.
-
-        LCOM4 es una métrica a nivel de clase que mide la cohesión entre métodos.
-        Los proyectos requieren métricas de nivel arquitectónico que analicen
-        la estructura general del sistema, no la cohesión interna de clases.
-
-        Para analizar proyectos, considere métricas como:
-        - Métricas de acoplamiento entre módulos
-        - Análisis de dependencias del proyecto
-        - Métricas de complejidad arquitectónica
-        - Análisis de patrones de diseño
-
-        Args:
-            project: Proyecto a analizar.
-
-        Returns:
-            None: Siempre None porque LCOM4 no aplica a proyectos.
-        """
-        logger.debug(f"LCOM4 no aplica a proyecto: {project.name} - devolviendo None")
-        return None
 
     def _build_method_connection_graph(self, cls: Class) -> dict[str, set[str]]:
         """Construye un grafo de conexiones entre métodos de una clase.

@@ -215,26 +215,14 @@ class ParameterCountMetric(BaseMetric):
     - IEEE Standard 982.1-2005 for Software Engineering
     """
 
-    def __init__(self):
-        """Inicializa el calculador de métricas de conteo de parámetros."""
-        super().__init__(
-            name="parameter_count",
-            description="Mide la complejidad de interfaces contando parámetros de funciones y métodos.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para parameter_count.
-
-        Basado en principios de Clean Code de Robert Martin.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 3.0,
-            "medium": 5.0,
-            "high": 7.0,
-        }
+    NAME = "parameter_count"
+    DESCRIPTION = "Mide la complejidad de interfaces contando parámetros de funciones y métodos."
+    # Basado en principios de Clean Code de Robert Martin.
+    DEFAULT_THRESHOLDS = {
+        "low": 3.0,
+        "medium": 5.0,
+        "high": 7.0,
+    }
 
     def _effective_parameters(self, function: Function, *, as_method: bool | None = None) -> list:
         """Devuelve los parámetros que cuentan para la interfaz de la función.
@@ -326,48 +314,6 @@ class ParameterCountMetric(BaseMetric):
         }
 
         return result
-
-    def calculate_module(self, module: Module) -> None:
-        """El conteo de parámetros no se calcula a nivel de módulo.
-
-        El conteo de parámetros es una métrica específica para evaluar
-        la complejidad de interfaces de funciones individuales. No tiene
-        sentido agregar esta métrica a nivel de módulo, ya que:
-
-        - Los umbrales están definidos para funciones individuales
-        - La suma total no es representativa de la calidad del módulo
-        - No hay forma meaningful de interpretar la agregación
-
-        Para análisis a nivel de módulo, use métricas específicas como:
-        - Líneas de código
-        - Métricas de acoplamiento
-        - Análisis de dependencias
-
-        Args:
-            module: Módulo a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a módulos.
-        """
-        logger.debug(f"Conteo de parámetros no aplica a módulo: {module.name} - devolviendo None")
-        return None
-
-    def calculate_project(self, project: Project) -> None:
-        """El conteo de parámetros no se calcula a nivel de proyecto.
-
-        Similar a módulos, el conteo de parámetros es una métrica específica
-        para funciones individuales y no debe agregarse a nivel de proyecto.
-
-        Args:
-            project: Proyecto a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a proyectos.
-        """
-        logger.debug(
-            f"Conteo de parámetros no aplica a proyecto: {project.name} - devolviendo None"
-        )
-        return None
 
     def calculate(self, entity: CodeEntity) -> float | dict[str, float] | None:
         """Calcula la métrica para una entidad específica delegando al método apropiado.

@@ -4,7 +4,7 @@ from astroid import nodes as astroid_nodes
 
 from pypex.metrics._ast_utils import walk_function_body
 from pypex.metrics.base import BaseMetric
-from pypex.parser.code_entities import Class, Function, Module, Project
+from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
@@ -105,26 +105,14 @@ class ExceptionHandlingComplexityMetric(BaseMetric):
     - "Clean Code" by Robert Martin - Error Handling
     """
 
-    def __init__(self):
-        """Inicializa el calculador de complejidad de manejo de excepciones."""
-        super().__init__(
-            name="exception_handling_complexity",
-            description="Mide la complejidad del manejo de excepciones en el código.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para exception_handling_complexity.
-
-        Basado en manejo de excepciones y flujo de error.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 3.0,  # 0-2: sin manejo o try/except básico
-            "medium": 6.0,  # 3-5: manejo moderado
-            "high": 9.0,  # 6-8: manejo complejo; 9+: muy complejo
-        }
+    NAME = "exception_handling_complexity"
+    DESCRIPTION = "Mide la complejidad del manejo de excepciones en el código."
+    # Basado en manejo de excepciones y flujo de error.
+    DEFAULT_THRESHOLDS = {
+        "low": 3.0,  # 0-2: sin manejo o try/except básico
+        "medium": 6.0,  # 3-5: manejo moderado
+        "high": 9.0,  # 6-8: manejo complejo; 9+: muy complejo
+    }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula la complejidad de manejo de excepciones de una función."""
@@ -169,17 +157,3 @@ class ExceptionHandlingComplexityMetric(BaseMetric):
         }
 
         return result
-
-    def calculate_module(self, module: Module) -> None:
-        """La complejidad de manejo de excepciones no se calcula a nivel de módulo."""
-        logger.debug(
-            f"Complejidad de excepciones no aplica a módulo: {module.name} - devolviendo None"
-        )
-        return None
-
-    def calculate_project(self, project: Project) -> None:
-        """La complejidad de manejo de excepciones no se calcula a nivel de proyecto."""
-        logger.debug(
-            f"Complejidad de excepciones no aplica a proyecto: {project.name} - devolviendo None"
-        )
-        return None

@@ -21,7 +21,8 @@ Note:
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from typing import ClassVar, TypeGuard
 
 from pypex.metrics.thresholds import get_threshold_config
 from pypex.parser.code_entities import (
@@ -34,6 +35,53 @@ from pypex.parser.code_entities import (
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+# Claves con las que una métrica compuesta expone su valor agregado, por prioridad.
+_AGGREGATE_KEYS = ("total", "sum", "aggregate", "value")
+# Claves de respaldo (máximos y medias) cuando no hay un agregado explícito.
+_FALLBACK_AGGREGATE_KEYS = ("max", "max_depth", "average", "average_depth", "avg_depth")
+
+# Tipo de entidad con el que se agrega el resultado de cada clase de entidad.
+_ENTITY_TYPES: tuple[tuple[type[CodeEntity], str], ...] = (
+    (Function, "function"),
+    (Class, "class"),
+    (Module, "module"),
+    (Project, "project"),
+)
+
+# Umbrales genéricos para métricas que no declaran los suyos.
+_GENERIC_THRESHOLDS: Mapping[str, float] = {"low": 5.0, "medium": 10.0, "high": 15.0}
+
+
+def _is_number(value: object) -> TypeGuard[int | float]:
+    """Indica si ``value`` es un número real (los ``bool`` no cuentan)."""
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def entity_type_of(entity: CodeEntity) -> str | None:
+    """Nombre del tipo de entidad (``function``, ``class``, ``module`` o ``project``)."""
+    return next((name for cls, name in _ENTITY_TYPES if isinstance(entity, cls)), None)
+
+
+def _aggregate_mapping(result: Mapping[str, object]) -> float | None:
+    """Valor agregado de un resultado compuesto: clave conocida o suma de sus números."""
+    keys = (*_AGGREGATE_KEYS, *_FALLBACK_AGGREGATE_KEYS)
+    found = next((value for key in keys if _is_number(value := result.get(key))), None)
+    if found is not None:
+        return float(found)
+    numbers = [value for value in result.values() if _is_number(value)]
+    return float(sum(numbers)) if numbers else None
+
+
+def _simple_aggregate(result: float | dict[str, float] | None) -> float | None:
+    """Agregado simple de ``IMetric.get_aggregated_value``: clave de total o suma numérica."""
+    if isinstance(result, dict):
+        key = next((key for key in _AGGREGATE_KEYS if key in result), None)
+        if key is not None:
+            return float(result[key])
+        numbers = [value for value in result.values() if isinstance(value, int | float)]
+        return sum(numbers) if numbers else None
+    return float(result) if isinstance(result, int | float) else None
 
 
 class MetricError(Exception):
@@ -215,27 +263,9 @@ class IMetric(ABC):
         self, result: float | dict[str, float] | None, entity_type: str | None = None
     ) -> float | None:
         """Convert a rich metric result to one comparable value when possible."""
-        if result is None:
-            return None
-        if isinstance(result, (int, float)) and not isinstance(result, bool):
-            return float(result)
         if isinstance(result, dict):
-            for key in ("total", "sum", "aggregate", "value"):
-                value = result.get(key)
-                if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    return float(value)
-            for key in ("max", "max_depth", "average", "average_depth", "avg_depth"):
-                value = result.get(key)
-                if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    return float(value)
-            values = [
-                value
-                for value in result.values()
-                if isinstance(value, (int, float)) and not isinstance(value, bool)
-            ]
-            if values:
-                return float(sum(values))
-        return None
+            return _aggregate_mapping(result)
+        return float(result) if _is_number(result) else None
 
     def get_aggregated_value(self, entity: CodeEntity) -> float:
         """Obtiene un valor agregado simple para usar con thresholds.
@@ -253,32 +283,13 @@ class IMetric(ABC):
             float: Valor numérico agregado.
         """
         result = self.calculate(entity)
-
-        # Si la métrica no aplica, devolver 0
-        if result is None:
-            return 0.0
-
-        # Si la métrica devuelve un valor simple, usarlo directamente
-        if isinstance(result, (int, float)):
-            return float(result)
-
-        # Si es un diccionario, buscar valor total o suma
-        if isinstance(result, dict):
-            # Buscar claves comunes para valores agregados
-            for key in ["total", "sum", "aggregate", "value"]:
-                if key in result:
-                    return float(result[key])
-
-            # Si no hay clave obvia, sumar valores numéricos
-            numeric_values = [v for v in result.values() if isinstance(v, (int, float))]
-            if numeric_values:
-                return sum(numeric_values)
-
-        # Fallback: devolver 0 si no se puede obtener valor agregado
-        logger.warning(
-            f"No se pudo obtener un valor agregado para la métrica {self.name} en {entity.name}"
-        )
-        return 0.0
+        value = _simple_aggregate(result)
+        if value is None and result is not None:
+            logger.warning(
+                f"No se pudo obtener un valor agregado para la métrica {self.name} en {entity.name}"
+            )
+        # Si la métrica no aplica o no hay valor agregado, devolver 0
+        return value if value is not None else 0.0
 
 
 class BaseMetric(IMetric):
@@ -289,32 +300,47 @@ class BaseMetric(IMetric):
     y funcionalidades de interpretación. Las métricas concretas solo necesitan
     implementar los métodos específicos de cálculo.
 
+    Las métricas concretas declaran su identidad como atributos de clase
+    (``NAME``, ``DESCRIPTION`` y ``DEFAULT_THRESHOLDS``), de modo que se
+    instancian sin argumentos.
+
     Attributes:
+        NAME: Nombre único por defecto de la métrica
+        DESCRIPTION: Descripción por defecto de la métrica
+        DEFAULT_THRESHOLDS: Umbrales por defecto (low, medium, high); None usa los genéricos
         _name: Nombre único de la métrica
         _description: Descripción de la métrica
 
     Example:
         >>> class MiMetrica(BaseMetric):
+        ...     NAME = "params"
+        ...     DESCRIPTION = "Cuenta parámetros"
+        ...     DEFAULT_THRESHOLDS = {"low": 3.0, "medium": 5.0, "high": 7.0}
+        ...
         ...     def calculate_function(self, function):
         ...         return len(function.parameters)
-        >>> metrica = MiMetrica("params", "Cuenta parámetros")
+        >>> metrica = MiMetrica()
         >>> valor = metrica.calculate(mi_funcion)
 
     Note:
         Los métodos calculate_* deben devolver None si la métrica no aplica
-        al tipo de entidad específico.
+        al tipo de entidad específico; las implementaciones por defecto ya lo hacen.
     """
 
-    def __init__(self, name: str, description: str):
+    NAME: ClassVar[str] = ""
+    DESCRIPTION: ClassVar[str] = ""
+    DEFAULT_THRESHOLDS: ClassVar[Mapping[str, float] | None] = None
+
+    def __init__(self, name: str | None = None, description: str | None = None):
         """Inicializa la métrica base.
 
         Args:
-            name: Nombre único de la métrica.
-            description: Descripción de la métrica.
+            name: Nombre único de la métrica (por defecto, ``NAME``).
+            description: Descripción de la métrica (por defecto, ``DESCRIPTION``).
         """
-        self._name = name
-        self._description = description
-        logger.debug(f"Inicializando métrica {name}")
+        self._name = self.NAME if name is None else name
+        self._description = self.DESCRIPTION if description is None else description
+        logger.debug(f"Inicializando métrica {self._name}")
 
     @property
     def name(self) -> str:
@@ -426,18 +452,20 @@ class BaseMetric(IMetric):
     def get_default_thresholds(self) -> dict[str, float]:
         """Obtiene los umbrales por defecto específicos de esta métrica.
 
-        Implementación por defecto que devuelve umbrales genéricos.
-        Las métricas específicas deben sobreescribir este método con
+        Devuelve una copia de ``DEFAULT_THRESHOLDS``. Si la métrica no los declara,
+        avisa y devuelve umbrales genéricos; las métricas específicas deben declarar
         umbrales basados en investigación y mejores prácticas.
 
         Returns:
-            Dict[str, float]: Diccionario con umbrales genéricos por defecto.
+            Dict[str, float]: Diccionario con los umbrales por defecto.
         """
+        if self.DEFAULT_THRESHOLDS is not None:
+            return dict(self.DEFAULT_THRESHOLDS)
         logger.warning(
             f"Métrica '{self.name}' usando umbrales genéricos. "
-            f"Considere implementar get_default_thresholds() específicos."
+            f"Considere declarar DEFAULT_THRESHOLDS específicos."
         )
-        return {"low": 5.0, "medium": 10.0, "high": 15.0}
+        return dict(_GENERIC_THRESHOLDS)
 
     def interpret(
         self,
@@ -463,16 +491,5 @@ class BaseMetric(IMetric):
         return self.get_thresholds()
 
     def get_aggregated_value(self, entity: CodeEntity) -> float:
-        entity_type = (
-            "function"
-            if isinstance(entity, Function)
-            else "class"
-            if isinstance(entity, Class)
-            else "module"
-            if isinstance(entity, Module)
-            else "project"
-            if isinstance(entity, Project)
-            else None
-        )
-        value = self.aggregate_result(self.calculate(entity), entity_type)
+        value = self.aggregate_result(self.calculate(entity), entity_type_of(entity))
         return value if value is not None else 0.0
