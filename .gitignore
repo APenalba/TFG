@@ -22,6 +22,7 @@ htmlcov/
 # Tool caches
 .mypy_cache/
 .ruff_cache/
+.pypex_cache/
 
 # Editors
 .idea/

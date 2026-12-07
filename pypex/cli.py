@@ -43,7 +43,7 @@ Ejemplos de uso:
 import logging
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -179,6 +179,10 @@ def _is_bool(value: Any) -> bool:
     return isinstance(value, bool)
 
 
+def _is_non_empty_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _is_score(value: Any) -> bool:
     """Número (no booleano) finito entre 0 y 100."""
     is_number = isinstance(value, int | float) and not isinstance(value, bool)
@@ -193,6 +197,7 @@ _CONFIG_TYPE_RULES: tuple[tuple[str, str, Callable[[Any], bool]], ...] = (
     *((key, "una cadena de texto", _is_str) for key in _STR_CONFIG_KEYS),
     ("min_score", "un número entre 0 y 100", _is_score),
     ("strict_parse", "un booleano (true/false)", _is_bool),
+    ("cache_dir", "una ruta de directorio (cadena no vacía)", _is_non_empty_str),
     ("thresholds", "un diccionario", _is_dict),
     ("logging", "un diccionario", _is_dict),
 )
@@ -402,6 +407,7 @@ class _AnalysisSettings:
     jobs: int = 1
     sarif_min_level: str | None = None
     junit_min_level: str | None = None
+    cache_dir: Path | None = None
 
     def min_level_for(self, output_format: str) -> str | None:
         """``min_level`` configurado para el reporter de ``output_format`` (o None)."""
@@ -527,6 +533,37 @@ def _resolve_settings(ctx: click.Context, file_config: dict[str, Any]) -> _Analy
         sarif_min_level=_resolve_optional_choice(ctx, file_config, "sarif_min_level"),
         junit_min_level=_resolve_optional_choice(ctx, file_config, "junit_min_level"),
     )
+
+
+def _config_cache_dir(file_config: dict[str, Any], config_path: str | None) -> Path | None:
+    """``cache_dir`` del archivo de configuración, relativo al directorio del archivo."""
+    cache_dir = file_config.get("cache_dir")
+    if cache_dir is None:
+        return None
+    path = Path(cache_dir).expanduser()
+    if config_path is not None and not path.is_absolute():
+        path = Path(config_path).parent / path
+    return path
+
+
+def _resolve_cache_dir(
+    ctx: click.Context, file_config: dict[str, Any], config_path: str | None
+) -> Path | None:
+    """Caché de análisis: ``--no-cache`` > ``--cache-dir`` > ``cache_dir`` del archivo > None.
+
+    Raises:
+        click.ClickException: Si la ruta elegida existe y no es un directorio.
+    """
+    if ctx.params["no_cache"]:
+        return None
+    cache_dir: Path | None = ctx.params["cache_dir"]
+    if cache_dir is None:
+        cache_dir = _config_cache_dir(file_config, config_path)
+    if cache_dir is not None and cache_dir.exists() and not cache_dir.is_dir():
+        raise click.ClickException(
+            f"El directorio de caché '{cache_dir}' existe y no es un directorio"
+        )
+    return cache_dir
 
 
 def _require_output_destination(settings: _AnalysisSettings) -> None:
@@ -695,27 +732,42 @@ def _ensure_files_analyzed(results: ProjectAnalysisResult, path: str) -> None:
     )
 
 
-def _run_analysis(
+def _new_file_processor(
     ctx: click.Context, file_config: dict[str, Any], settings: _AnalysisSettings
-) -> ProjectAnalysisResult:
-    """Construye el analizador con sus dependencias y analiza la ruta del comando."""
-    path = ctx.params["path"]
+) -> FileProcessor:
+    """Procesador de archivos con los patrones de exclusión y el tamaño máximo resueltos."""
     try:
-        file_processor = FileProcessor(
+        return FileProcessor(
             ignore_patterns=_resolve_ignore_patterns(ctx.params["ignore"], file_config),
             max_file_size=settings.max_file_size,
         )
     except ValueError as e:
         raise click.ClickException(str(e)) from e
-    analyzer = Analyzer(
+
+
+def _new_analyzer(
+    ctx: click.Context, file_config: dict[str, Any], settings: _AnalysisSettings
+) -> Analyzer:
+    """Construye el analizador con sus dependencias y las opciones resueltas."""
+    if settings.cache_dir is not None:
+        logger.info(f"Usando caché de análisis en: {settings.cache_dir}")
+    return Analyzer(
         parser=ASTParser(),
-        file_processor=file_processor,
+        file_processor=_new_file_processor(ctx, file_config, settings),
         specific_metrics=_select_metrics(
             ctx.params["metrics"], ctx.params["exclude_metrics"], file_config
         ),
         max_workers=settings.jobs,
+        cache_dir=settings.cache_dir,
     )
-    results = analyzer.analyze(path)
+
+
+def _run_analysis(
+    ctx: click.Context, file_config: dict[str, Any], settings: _AnalysisSettings
+) -> ProjectAnalysisResult:
+    """Construye el analizador y analiza la ruta del comando."""
+    path = ctx.params["path"]
+    results = _new_analyzer(ctx, file_config, settings).analyze(path)
     _ensure_files_analyzed(results, path)
     return results
 
@@ -959,8 +1011,12 @@ def _prepare_analysis(ctx: click.Context, path: str) -> tuple[dict[str, Any], _A
     No toca el estado global, así que un error en las opciones falla antes de analizar.
     """
     _require_python_path(path)
-    file_config = _load_analysis_config(_config_path(ctx, path))
-    settings = _resolve_settings(ctx, file_config)
+    config_path = _config_path(ctx, path)
+    file_config = _load_analysis_config(config_path)
+    settings = replace(
+        _resolve_settings(ctx, file_config),
+        cache_dir=_resolve_cache_dir(ctx, file_config, config_path),
+    )
     _require_output_destination(settings)
     return file_config, settings
 
@@ -1120,6 +1176,22 @@ def _analyze_path(ctx: click.Context, path: str) -> list[str]:
         "reporte JUnit XML (por defecto, high). Solo aplica con --format junit."
     ),
 )
+@click.option(
+    "--cache-dir",
+    default=None,
+    type=click.Path(file_okay=False, path_type=Path),
+    help=(
+        "Directorio de la caché incremental de análisis (por hash de contenido): solo "
+        "se vuelven a analizar los archivos que cambian. Por defecto, el valor "
+        "'cache_dir' del archivo de configuración o sin caché."
+    ),
+    metavar="DIR",
+)
+@click.option(
+    "--no-cache",
+    is_flag=True,
+    help="No usar la caché de análisis, aunque se indique --cache-dir o 'cache_dir'.",
+)
 @click.pass_context
 def analyze(ctx: click.Context, path: str, **_options: Any):
     """📊 Analiza código Python y genera reportes de complejidad.
@@ -1156,6 +1228,11 @@ def analyze(ctx: click.Context, path: str, **_options: Any):
     \b
     Análisis en paralelo (varios procesos):
       pypex analyze --jobs 4 ./src
+
+    \b
+    Análisis incremental con caché (solo reanaliza los archivos que cambian):
+      pypex analyze --cache-dir .pypex_cache ./src
+      pypex analyze --no-cache ./src
 
     \b
     Análisis con métricas específicas:

@@ -63,6 +63,7 @@ Use cases:
 - **Four analysis levels**: function/method, class, module, and project. Not every metric applies at every level; the [Available Metrics](#available-metrics) tables specify each one.
 - **Six output formats**: console (ANSI colors and four verbosity levels), JSON, SARIF 2.1.0 (GitHub code scanning), JUnit XML (Jenkins, GitLab CI, Azure DevOps), GitHub-flavored Markdown (PR comments and `$GITHUB_STEP_SUMMARY`), and a self-contained HTML report with inline SVG charts and CSV export.
 - **CI quality gates**: `--fail-on`, `--min-score`, and `--strict-parse` exit with code 1 after writing the report.
+- **Fast repeated runs**: an incremental content-hash cache (`--cache-dir`) re-analyzes only the files that changed (~25× faster warm runs on PyPex itself), and parallel analysis with `--jobs`.
 - **Configurable thresholds** per metric (`low`/`medium`/`high`) and three built-in profiles (`strict`, `normal`, `permissive`).
 - **Flexible configuration** via YAML, JSON, or `pyproject.toml` (`[tool.pypex]`), discovered automatically from the analyzed path, plus CLI flags (CLI flags take precedence).
 - **Filtering**: glob ignore patterns, metric include/exclude lists, and maximum file size limits.
@@ -123,6 +124,9 @@ pypex analyze --fail-on high --min-score 80 --strict-parse ./src
 
 # Analyze files in parallel with 4 worker processes
 pypex analyze --jobs 4 ./src
+
+# Incremental analysis: only changed files are re-analyzed on the next run
+pypex analyze --cache-dir .pypex_cache ./src
 
 # Run a subset of metrics
 pypex analyze -m cyclomatic_complexity -m cognitive_complexity ./src
@@ -427,6 +431,8 @@ pypex analyze [OPTIONS] PATH
 | `-j`, `--jobs N` | Number of worker processes used to analyze files in parallel (default: `jobs` from the config file, or `1` = sequential). Results are identical to a sequential run |
 | `--sarif-min-level LEVEL` | Lowest level reported as a SARIF result: `medium` (default), `high`, or `very_high`. Only applies to `--format sarif` |
 | `--junit-min-level LEVEL` | Lowest level that turns an entity into a failed JUnit test case: `medium`, `high` (default), or `very_high`. Only applies to `--format junit` |
+| `--cache-dir DIR` | Directory of the incremental analysis cache (default: `cache_dir` from the config file, or no cache). Results are identical to an uncached run |
+| `--no-cache` | Disable the analysis cache, even if `--cache-dir` or `cache_dir` is set |
 
 Explicit CLI flags override the config file, which in turn overrides defaults.
 
@@ -440,6 +446,18 @@ same score the reports show (the advanced score under `strict`). All three can a
 analyzed in `N` worker processes; project-level metrics are still computed in the main process, so reports are
 identical to a sequential run. It pays off on large projects; for a handful of files the process start-up cost
 dominates.
+
+**Incremental cache.** With `--cache-dir DIR` (or `cache_dir: DIR` in the config file), each file's results are
+stored as JSON keyed by a hash of its content and of the project files it imports, plus the PyPex version, the
+active metrics, and thresholds. On the next run only changed files (and the files that depend on them) are
+re-analyzed; if nothing changed, project metrics are reused as well. Reports are identical to an uncached run.
+On PyPex itself (84 files) a warm run analyzes about 25× faster than a cold one. Precedence is `--no-cache` >
+`--cache-dir` > `cache_dir` > no cache; a relative `cache_dir` is resolved against the config file's directory
+(`--cache-dir` against the working directory). Add the directory (e.g. `.pypex_cache/`) to `.gitignore`.
+
+Independently of the disk cache, the metrics engine memoizes per-entity calculations within each file's
+analysis (a method is computed once even though its class, its module, and the entity list all need it), which
+cuts the metrics step by roughly 24–35%.
 
 `--verbosity` levels:
 
@@ -544,6 +562,9 @@ jobs: 1
 
 # Lowest level that fails a JUnit test case: medium, high, very_high (same as --junit-min-level)
 # junit_min_level: "medium"
+
+# Incremental analysis cache, relative to this file (same as --cache-dir; --no-cache disables it)
+# cache_dir: ".pypex_cache"
 
 # strict, normal, permissive (same as --thresholds-profile)
 thresholds_profile: "normal"

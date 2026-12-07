@@ -61,6 +61,14 @@ max_file_size: 1048576  # 1 MiB
 # -j/--jobs). 1 = secuencial; los resultados son idénticos con cualquier valor.
 jobs: 1
 
+# Directorio de la caché incremental de análisis (equivale a --cache-dir). Los
+# resultados de cada archivo se guardan por hash de su contenido (y del de los
+# archivos que importa): en el siguiente análisis solo se reanalizan los archivos
+# que cambiaron, con un resultado idéntico al de un análisis sin caché. Una ruta
+# relativa se resuelve desde el directorio de este archivo. --no-cache la
+# desactiva puntualmente. Sin caché por defecto.
+# cache_dir: ".pypex_cache"
+
 # Perfil de umbrales: strict, normal, permissive (equivale a --thresholds-profile)
 # Selecciona el informe básico/avanzado y escala los umbrales por defecto
 # (strict x0.7, normal x1.0, permissive x1.5). Los umbrales definidos en la

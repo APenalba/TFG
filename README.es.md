@@ -63,6 +63,7 @@ Casos de uso:
 - **Cuatro niveles de análisis**: función/método, clase, módulo y proyecto. No todas las métricas se calculan en todos los niveles; la tabla de [métricas](#métricas-disponibles) lo indica.
 - **Seis formatos de salida**: consola (con colores ANSI y cuatro niveles de verbosidad), JSON, SARIF 2.1.0 (*code scanning* de GitHub), JUnit XML (Jenkins, GitLab CI, Azure DevOps), Markdown de GitHub (comentarios de PR y `$GITHUB_STEP_SUMMARY`) e informe HTML autocontenido con gráficos SVG en línea y exportación a CSV.
 - **Puertas de calidad para CI**: `--fail-on`, `--min-score` y `--strict-parse` terminan con código 1 después de escribir el reporte.
+- **Análisis repetidos rápidos**: una caché incremental por hash de contenido (`--cache-dir`) solo vuelve a analizar los archivos que cambian (~25× más rápido en caliente sobre el propio PyPex), y análisis en paralelo con `--jobs`.
 - **Umbrales configurables** por métrica (`low`/`medium`/`high`) y tres perfiles (`strict`, `normal`, `permissive`).
 - **Configuración por archivo** YAML, JSON o `pyproject.toml` (`[tool.pypex]`), que se descubre automáticamente desde la ruta analizada, y por opciones de línea de comandos (estas últimas tienen precedencia).
 - **Filtros**: patrones glob de exclusión, selección y exclusión de métricas, y límite de tamaño de archivo.
@@ -123,6 +124,9 @@ pypex analyze --fail-on high --min-score 80 --strict-parse ./src
 
 # Analizar los archivos en paralelo con 4 procesos
 pypex analyze --jobs 4 ./src
+
+# Análisis incremental: en la siguiente ejecución solo se reanalizan los archivos que cambian
+pypex analyze --cache-dir .pypex_cache ./src
 
 # Solo algunas métricas
 pypex analyze -m cyclomatic_complexity -m cognitive_complexity ./src
@@ -433,6 +437,8 @@ pypex analyze [OPCIONES] RUTA
 | `-j`, `--jobs N` | Procesos con los que se analizan los archivos en paralelo (por defecto, `jobs` del archivo de configuración o `1`, secuencial). Los resultados son idénticos a los de un análisis secuencial |
 | `--sarif-min-level NIVEL` | Nivel mínimo de los resultados SARIF: `medium` (por defecto), `high` o `very_high`. Solo aplica con `--format sarif` |
 | `--junit-min-level NIVEL` | Nivel mínimo para que una entidad sea un test fallido en el reporte JUnit: `medium`, `high` (por defecto) o `very_high`. Solo aplica con `--format junit` |
+| `--cache-dir DIR` | Directorio de la caché incremental de análisis (por defecto, `cache_dir` del archivo de configuración o sin caché). Los resultados son idénticos a los de un análisis sin caché |
+| `--no-cache` | Desactiva la caché de análisis aunque se indique `--cache-dir` o `cache_dir` |
 
 Las opciones explícitas tienen precedencia sobre el archivo de configuración, y este sobre los valores por defecto.
 
@@ -446,6 +452,20 @@ fijar también en el archivo de configuración (`fail_on`, `min_score`, `strict_
 archivos se analizan en `N` procesos; las métricas de proyecto se siguen calculando en el proceso principal, de
 modo que los reportes son idénticos a los de un análisis secuencial. Compensa en proyectos grandes; con pocos
 archivos domina el coste de arrancar los procesos.
+
+**Caché incremental.** Con `--cache-dir DIR` (o `cache_dir: DIR` en el archivo de configuración), los resultados de
+cada archivo se guardan en JSON con una clave que combina el hash de su contenido y el de los archivos del proyecto
+que importa, además de la versión de PyPex, las métricas activas y los umbrales. En el siguiente análisis solo se
+reanalizan los archivos que cambiaron (y los que dependen de ellos); si no cambió ninguno, también se reutilizan las
+métricas de proyecto. Los reportes son idénticos a los de un análisis sin caché. Sobre el propio PyPex (84
+archivos), un análisis en caliente es unas 25 veces más rápido que uno en frío. La precedencia es `--no-cache` >
+`--cache-dir` > `cache_dir` > sin caché; un `cache_dir` relativo se resuelve desde el directorio del archivo de
+configuración (`--cache-dir`, desde el directorio de trabajo). Añade el directorio (p. ej. `.pypex_cache/`) al
+`.gitignore`.
+
+Con independencia de la caché en disco, el motor de métricas memoiza los cálculos por entidad dentro del análisis
+de cada archivo (un método se calcula una sola vez aunque lo necesiten su clase, su módulo y la lista de
+entidades), lo que reduce el paso de métricas entre un 24 % y un 35 % aproximadamente.
 
 Niveles de `--verbosity`:
 
@@ -550,6 +570,9 @@ jobs: 1
 
 # Nivel mínimo de los tests fallidos JUnit: medium, high, very_high (equivale a --junit-min-level)
 # junit_min_level: "medium"
+
+# Caché incremental de análisis, relativa a este archivo (equivale a --cache-dir; --no-cache la desactiva)
+# cache_dir: ".pypex_cache"
 
 # strict, normal, permissive (equivale a --thresholds-profile)
 thresholds_profile: "normal"

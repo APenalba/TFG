@@ -5,6 +5,7 @@ error y edge cases siguiendo las mejores prácticas de testing.
 """
 
 import json
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import click
@@ -3358,3 +3359,315 @@ class TestJunitMinLevelOption:
 
         assert "--junit-min-level" in result.output
         assert "Solo aplica con --format junit" in " ".join(result.output.split())
+
+
+def _report_without_timings(report_path):
+    """Secciones deterministas de un reporte JSON (sin tiempos ni marcas de fecha)."""
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    for entry in report["files"].values():
+        entry["file_info"].pop("analysis_time_ms", None)
+    return {key: report[key] for key in ("files", "quality_reports", "hot_spots")}
+
+
+class TestCacheDirOption:
+    """``--cache-dir`` / ``--no-cache`` / ``cache_dir``.
+
+    Precedencia: ``--no-cache`` > ``--cache-dir`` > ``cache_dir`` del archivo > sin caché.
+    """
+
+    @staticmethod
+    def _config(directory, data, name="cache.yaml"):
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / name
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        return str(path)
+
+    @staticmethod
+    def _cache_dir(src, *args):
+        """Ejecuta ``analyze`` con el ``Analyzer`` real y devuelve su ``cache_dir``."""
+        from pypex.core.analyzer import Analyzer
+
+        with patch("pypex.cli.Analyzer", wraps=Analyzer) as spy:
+            result = _run_analyze(str(src), *args)
+        assert result.exit_code == 0, result.output
+        spy.assert_called_once()
+        return spy.call_args.kwargs["cache_dir"]
+
+    @staticmethod
+    def _has_entries(cache_dir):
+        return any((cache_dir / "entries").rglob("*.json"))
+
+    def test_default_is_no_cache(self, tmp_path):
+        assert self._cache_dir(_gate_project(tmp_path)) is None
+
+    def test_cli_value_is_passed_to_analyzer_and_populated(self, tmp_path):
+        cache = tmp_path / "cli-cache"
+
+        assert self._cache_dir(_gate_project(tmp_path), "--cache-dir", str(cache)) == cache
+        assert self._has_entries(cache)
+
+    def test_cli_relative_path_is_relative_to_cwd(self, tmp_path, monkeypatch):
+        src = _gate_project(tmp_path)
+        monkeypatch.chdir(tmp_path)
+
+        cache_dir = self._cache_dir(src, "--cache-dir", "rel-cache")
+
+        assert cache_dir == Path("rel-cache")
+        assert self._has_entries(tmp_path / "rel-cache")
+
+    def test_value_from_config_file_is_relative_to_config(self, tmp_path, monkeypatch):
+        src = _gate_project(tmp_path)
+        cfg = self._config(tmp_path / "conf", {"cache_dir": ".pypex_cache"})
+        monkeypatch.chdir(src)
+
+        cache_dir = self._cache_dir(src, "-c", cfg)
+
+        assert cache_dir == tmp_path / "conf" / ".pypex_cache"
+        assert self._has_entries(cache_dir)
+        assert not (src / ".pypex_cache").exists()
+
+    def test_absolute_config_value_is_kept(self, tmp_path):
+        cache = tmp_path / "abs-cache"
+        cfg = self._config(tmp_path / "conf", {"cache_dir": str(cache)})
+
+        assert self._cache_dir(_gate_project(tmp_path), "-c", cfg) == cache
+
+    def test_value_from_discovered_config(self, tmp_path):
+        src = _gate_project(tmp_path)
+        (src.parent / ".pypex.yaml").write_text("cache_dir: .cache/pypex\n", encoding="utf-8")
+
+        assert self._cache_dir(src) == src.parent / ".cache" / "pypex"
+
+    def test_value_from_pyproject(self, tmp_path):
+        src = _gate_project(tmp_path)
+        (src.parent / "pyproject.toml").write_text(
+            '[tool.pypex]\ncache_dir = "build/pypex-cache"\n', encoding="utf-8"
+        )
+
+        assert self._cache_dir(src) == src.parent / "build" / "pypex-cache"
+
+    def test_cli_overrides_config_file(self, tmp_path):
+        cli_cache = tmp_path / "cli-cache"
+        cfg = self._config(tmp_path / "conf", {"cache_dir": "from-config"})
+
+        assert self._cache_dir(
+            _gate_project(tmp_path), "-c", cfg, "--cache-dir", str(cli_cache)
+        ) == (cli_cache)
+        assert not (tmp_path / "conf" / "from-config").exists()
+
+    def test_no_cache_overrides_config_file(self, tmp_path):
+        cfg = self._config(tmp_path / "conf", {"cache_dir": "from-config"})
+
+        assert self._cache_dir(_gate_project(tmp_path), "-c", cfg, "--no-cache") is None
+        assert not (tmp_path / "conf" / "from-config").exists()
+
+    def test_no_cache_overrides_cli_cache_dir(self, tmp_path):
+        cache = tmp_path / "cli-cache"
+
+        cache_dir = self._cache_dir(
+            _gate_project(tmp_path), "--cache-dir", str(cache), "--no-cache"
+        )
+
+        assert cache_dir is None
+        assert not cache.exists()
+
+    def test_null_config_value_means_no_cache(self, tmp_path):
+        cfg = self._config(tmp_path / "conf", {"cache_dir": None})
+
+        assert self._cache_dir(_gate_project(tmp_path), "-c", cfg) is None
+
+    def test_no_config_ignores_discovered_cache_dir(self, tmp_path):
+        src = _gate_project(tmp_path)
+        (src.parent / ".pypex.yaml").write_text("cache_dir: .pypex_cache\n", encoding="utf-8")
+
+        assert self._cache_dir(src, "--no-config") is None
+        assert not (src.parent / ".pypex_cache").exists()
+
+    @pytest.mark.parametrize("value", [3, 1.5, True, False, [".cache"], {"dir": "x"}, "", "   "])
+    def test_invalid_config_values_are_rejected(self, tmp_path, value):
+        cfg = self._config(tmp_path / "conf", {"cache_dir": value})
+
+        result = _run_analyze(str(_gate_project(tmp_path)), "-c", cfg)
+
+        assert result.exit_code == 1
+        assert "Configuración inválida" in result.output
+        assert "'cache_dir' debe ser una ruta de directorio" in result.output
+
+    def test_invalid_config_value_fails_before_analysis(self, tmp_path):
+        cfg = self._config(tmp_path / "conf", {"cache_dir": 7})
+
+        with patch("pypex.cli.Analyzer") as analyzer_cls:
+            result = _run_analyze(str(_gate_project(tmp_path)), "-c", cfg)
+
+        assert result.exit_code == 1
+        analyzer_cls.assert_not_called()
+
+    def test_cli_cache_dir_must_not_be_a_file(self, tmp_path):
+        not_a_dir = tmp_path / "file.txt"
+        not_a_dir.write_text("x", encoding="utf-8")
+
+        result = _run_analyze(str(_gate_project(tmp_path)), "--cache-dir", str(not_a_dir))
+
+        assert result.exit_code == 2
+        assert "--cache-dir" in result.output
+
+    def test_config_cache_dir_must_not_be_a_file(self, tmp_path):
+        conf = tmp_path / "conf"
+        cfg = self._config(conf, {"cache_dir": "file.txt"})
+        (conf / "file.txt").write_text("x", encoding="utf-8")
+
+        with patch("pypex.cli.Analyzer") as analyzer_cls:
+            result = _run_analyze(str(_gate_project(tmp_path)), "-c", cfg)
+
+        assert result.exit_code == 1
+        assert "no es un directorio" in result.output
+        analyzer_cls.assert_not_called()
+
+    def test_validate_config_types_accepts_cache_dir(self):
+        from pypex.cli import validate_config_types
+
+        validate_config_types({"cache_dir": ".pypex_cache"}, "cfg.yaml")
+        validate_config_types({"cache_dir": None}, "cfg.yaml")
+
+    def test_warm_cache_matches_uncached_analysis(self, tmp_path):
+        src = _gate_project(
+            tmp_path, _LEVEL_SOURCES["medium"], _LEVEL_SOURCES["high"], _LEVEL_SOURCES["very_high"]
+        )
+        cache = tmp_path / "cache"
+
+        def report(name, *args):
+            out = tmp_path / f"{name}.json"
+            result = _run_analyze(str(src), "-f", "json", "-o", str(out), *args)
+            assert result.exit_code == 0, result.output
+            return _report_without_timings(out)
+
+        uncached = report("uncached", "--no-cache")
+        cold = report("cold", "--cache-dir", str(cache))
+        warm = report("warm", "--cache-dir", str(cache))
+
+        assert cold == uncached
+        assert warm == uncached
+
+    def test_warm_cache_serves_files_without_reanalysis(self, tmp_path):
+        from pypex.core.analyzer import Analyzer
+
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["high"])
+        cache = tmp_path / "cache"
+        assert _run_analyze(str(src), "--cache-dir", str(cache)).exit_code == 0
+
+        with patch.object(Analyzer, "analyze_file", autospec=True) as analyze_file:
+            result = _run_analyze(str(src), "--cache-dir", str(cache))
+
+        assert result.exit_code == 0, result.output
+        analyze_file.assert_not_called()
+
+    def test_logs_cache_location(self, tmp_path):
+        import pypex.cli as cli_module
+
+        cache = tmp_path / "cache"
+
+        with patch.object(cli_module.logger, "info") as info:
+            _run_analyze(str(_gate_project(tmp_path)), "--cache-dir", str(cache))
+
+        messages = [str(call.args[0]) for call in info.call_args_list]
+        assert any("caché de análisis" in m and str(cache) in m for m in messages)
+
+    def test_help_documents_options(self):
+        result = CliRunner().invoke(main, ["analyze", "--help"])
+        output = " ".join(result.output.split())
+
+        assert "--cache-dir" in output
+        assert "--no-cache" in output
+        assert "'cache_dir'" in output
+
+
+class TestModuleMetricsMemoization:
+    """``apply_module_metrics`` calcula módulo y entidades en un mismo ámbito de memoización."""
+
+    @staticmethod
+    def _result():
+        from pypex.core.results import FileAnalysisResult
+
+        return FileAnalysisResult(
+            file_path=Path("mod.py"), module_name="mod", file_size=0, line_count=0
+        )
+
+    def test_both_calls_share_one_memoization_scope(self):
+        from pypex.core._file_analysis import apply_module_metrics
+        from pypex.metrics._memo import memoization_active
+        from pypex.metrics.engine import MetricsEngine
+
+        engine = MetricsEngine([])
+        seen = []
+        with (
+            patch.object(
+                engine,
+                "calculate_all_for_module",
+                side_effect=lambda _m: seen.append(memoization_active()) or {},
+            ),
+            patch.object(
+                engine,
+                "get_entities_from_module",
+                side_effect=lambda _m: seen.append(memoization_active()) or [],
+            ),
+            patch.object(engine, "memoization_scope", wraps=engine.memoization_scope) as scope,
+        ):
+            apply_module_metrics(engine, Mock(), self._result())
+
+        scope.assert_called_once_with()
+        assert seen == [True, True]
+        assert not memoization_active()
+
+    def test_each_metric_computes_each_entity_once_per_file(self, tmp_path):
+        from pypex.core._file_analysis import apply_module_metrics, build_module_entity
+        from pypex.metrics.complexity.halstead import HalsteadMetric
+        from pypex.metrics.engine import MetricsEngine
+        from pypex.parser.ast_parser import ASTParser
+
+        calls: list[str] = []
+
+        class CountingHalstead(HalsteadMetric):
+            # ``BaseMetric.__init_subclass__`` memoiza este ``calculate_function``
+            def calculate_function(self, function):
+                calls.append(function.name)
+                return super().calculate_function(function)
+
+        source = (
+            "class Box:\n"
+            "    def get(self, a):\n"
+            "        return a if a else 0\n\n"
+            "def helper(x):\n"
+            "    return x\n"
+        )
+        path = tmp_path / "box.py"
+        path.write_text(source, encoding="utf-8")
+        module = build_module_entity(ASTParser(), path, source)
+        assert module is not None
+        result = self._result()
+
+        # Halstead agrega el módulo a partir de sus funciones y métodos: sin un ámbito
+        # compartido, cada uno se calcularía de nuevo al recorrer las entidades.
+        apply_module_metrics(MetricsEngine([CountingHalstead()]), module, result)
+
+        assert sorted(calls) == ["get", "helper"]
+        assert {entity.name for entity in result.entities} == {"Box", "helper"}
+
+    @pytest.mark.parametrize(
+        "engine",
+        [
+            Mock(spec=["calculate_all_for_module", "get_entities_from_module"]),
+            Mock(),  # ``memoization_scope()`` devuelve un Mock, no un gestor de contexto
+        ],
+        ids=["without-scope", "plain-mock"],
+    )
+    def test_engine_without_scope_is_used_without_memoization(self, engine):
+        from pypex.core._file_analysis import apply_module_metrics
+
+        engine.calculate_all_for_module.return_value = {"m": 1}
+        engine.get_entities_from_module.return_value = []
+        result = self._result()
+
+        apply_module_metrics(engine, Mock(), result)
+
+        assert result.module_metrics == {"m": 1}
+        assert result.entities == []
