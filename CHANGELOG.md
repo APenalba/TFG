@@ -9,6 +9,8 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Orden de las métricas**: los reportes listan las métricas en el orden del registro; antes
+  cambiaba entre ejecuciones según `PYTHONHASHSEED`.
 - **Puntuación de calidad avanzada**: cuenta cada entidad una vez, ponderada por su peor nivel
   (1 en `high`, 0.5 en `medium`), en lugar de `100 - 30 * pares (entidad, métrica) / entidades`.
   Es coherente con la puntuación básica y no depende del número de métricas activas.

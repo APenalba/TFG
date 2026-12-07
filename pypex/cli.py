@@ -167,27 +167,28 @@ def validate_metrics_list(metrics: list[str], exclude_metrics: list[str]) -> lis
         click.ClickException: Si hay métricas inválidas.
     """
     registry = get_registry()
-    available_metrics = set(registry.get_available_metrics())
+    # Lista, no conjunto: el orden del registro fija el orden de las métricas en los reportes
+    available_metrics = registry.get_available_metrics()
 
     # Validar métricas especificadas
     if metrics:
-        invalid_metrics = set(metrics) - available_metrics
+        invalid_metrics = set(metrics).difference(available_metrics)
         if invalid_metrics:
             raise click.ClickException(
-                f"Métricas no válidas especificadas: {', '.join(invalid_metrics)}\n"
+                f"Métricas no válidas especificadas: {', '.join(sorted(invalid_metrics))}\n"
                 f"Métricas disponibles: {', '.join(sorted(available_metrics))}"
             )
-        final_metrics = list(set(metrics))
+        final_metrics = [m for m in available_metrics if m in metrics]
     else:
         # Usar todas las métricas disponibles
         final_metrics = list(available_metrics)
 
     # Excluir métricas especificadas
     if exclude_metrics:
-        invalid_exclude = set(exclude_metrics) - available_metrics
+        invalid_exclude = set(exclude_metrics).difference(available_metrics)
         if invalid_exclude:
             raise click.ClickException(
-                f"Métricas a excluir no válidas: {', '.join(invalid_exclude)}\n"
+                f"Métricas a excluir no válidas: {', '.join(sorted(invalid_exclude))}\n"
                 f"Métricas disponibles: {', '.join(sorted(available_metrics))}"
             )
         final_metrics = [m for m in final_metrics if m not in exclude_metrics]

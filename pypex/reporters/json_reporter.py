@@ -31,6 +31,9 @@ from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
 
+# Métodos a partir de los cuales (sin incluirlo) una clase se considera grande
+_LARGE_CLASS_METHOD_COUNT = 10
+
 
 class JSONReporter:
     """
@@ -650,82 +653,91 @@ class JSONReporter:
 
         thresholds = get_threshold_config()
         long_threshold = thresholds.get_thresholds("lines_of_code")["medium"]
-        lcom_high = thresholds.get_thresholds("lcom4")["high"]
-        complexity_high = thresholds.get_thresholds("cyclomatic_complexity")["high"]
-        size_high = thresholds.get_thresholds("lines_of_code")["high"]
-        cbo_high = thresholds.get_thresholds("advanced_coupling")["high"]
+        god_limits = {
+            metric: thresholds.get_thresholds(metric)["high"]
+            for metric in ("lcom4", "cyclomatic_complexity", "lines_of_code", "advanced_coupling")
+        }
 
-        def append_long_method(entity: EntityAnalysisResult, name: str, file_path: str) -> None:
-            loc = self._extract_scalar_from_metric(
-                "lines_of_code", entity.metrics.metrics.get("lines_of_code")
-            )
-            if loc is not None and loc > long_threshold:
-                patterns["long_methods"].append(
-                    {"name": name, "file": file_path, "lines_of_code": loc}
-                )
-
-        # Identificar clases grandes
         for file_result in results.files.values():
             if not file_result.was_successful:
                 continue
 
+            file_path = str(file_result.file_path)
             for entity in file_result.entities:
                 if entity.entity_type == "class":
-                    method_count = len(entity.children)
-                    if method_count > 10:  # Threshold configurable
-                        patterns["large_classes"].append(
-                            {
-                                "name": entity.name,
-                                "file": str(file_result.file_path),
-                                "method_count": method_count,
-                            }
-                        )
-                    metrics = entity.metrics.metrics
-                    lcom = self._extract_scalar_from_metric("lcom4", metrics.get("lcom4"))
-                    complexity = (
-                        self._extract_scalar_from_metric(
-                            "cyclomatic_complexity", metrics.get("cyclomatic_complexity")
-                        )
-                        or 0
-                    )
-                    loc = (
-                        self._extract_scalar_from_metric(
-                            "lines_of_code", metrics.get("lines_of_code")
-                        )
-                        or 0
-                    )
-                    coupling = metrics.get("advanced_coupling", {})
-                    cbo = coupling.get("cbo", 0) if isinstance(coupling, dict) else 0
-                    if (
-                        lcom is not None
-                        and lcom > lcom_high
-                        and (
-                            complexity > complexity_high
-                            or loc > size_high
-                            or method_count > 10
-                            or cbo > cbo_high
-                        )
-                    ):
-                        patterns["god_classes"].append(
-                            {
-                                "name": entity.name,
-                                "file": str(file_result.file_path),
-                                "lcom4": lcom,
-                                "cyclomatic_complexity": complexity,
-                                "lines_of_code": loc,
-                                "method_count": method_count,
-                                "cbo": cbo,
-                            }
-                        )
-
-                if entity.entity_type in ["function", "method"]:
-                    append_long_method(entity, entity.name, str(file_result.file_path))
-                for child in entity.children:
-                    append_long_method(
-                        child, f"{entity.name}.{child.name}", str(file_result.file_path)
-                    )
+                    self._collect_class_patterns(entity, file_path, god_limits, patterns)
+                self._collect_long_methods(
+                    entity, file_path, long_threshold, patterns["long_methods"]
+                )
 
         return patterns
+
+    def _collect_class_patterns(
+        self,
+        entity: EntityAnalysisResult,
+        file_path: str,
+        god_limits: dict[str, float],
+        patterns: dict[str, list[dict[str, Any]]],
+    ) -> None:
+        """Añade la clase a ``large_classes`` y ``god_classes`` si corresponde."""
+        method_count = len(entity.children)
+        is_large = method_count > _LARGE_CLASS_METHOD_COUNT
+        if is_large:
+            patterns["large_classes"].append(
+                {"name": entity.name, "file": file_path, "method_count": method_count}
+            )
+
+        metrics = entity.metrics.metrics
+        lcom = self._extract_scalar_from_metric("lcom4", metrics.get("lcom4"))
+        if lcom is None or lcom <= god_limits["lcom4"]:
+            return
+
+        complexity = (
+            self._extract_scalar_from_metric(
+                "cyclomatic_complexity", metrics.get("cyclomatic_complexity")
+            )
+            or 0
+        )
+        loc = self._extract_scalar_from_metric("lines_of_code", metrics.get("lines_of_code")) or 0
+        coupling = metrics.get("advanced_coupling", {})
+        cbo = coupling.get("cbo", 0) if isinstance(coupling, dict) else 0
+        # Baja cohesión solo delata una "god class" si además la clase es compleja o grande
+        if (
+            is_large
+            or complexity > god_limits["cyclomatic_complexity"]
+            or loc > god_limits["lines_of_code"]
+            or cbo > god_limits["advanced_coupling"]
+        ):
+            patterns["god_classes"].append(
+                {
+                    "name": entity.name,
+                    "file": file_path,
+                    "lcom4": lcom,
+                    "cyclomatic_complexity": complexity,
+                    "lines_of_code": loc,
+                    "method_count": method_count,
+                    "cbo": cbo,
+                }
+            )
+
+    def _collect_long_methods(
+        self,
+        entity: EntityAnalysisResult,
+        file_path: str,
+        threshold: float,
+        long_methods: list[dict[str, Any]],
+    ) -> None:
+        """Añade la función, o los métodos de la clase, que superan el umbral de líneas."""
+        candidates = [(f"{entity.name}.{child.name}", child) for child in entity.children]
+        if entity.entity_type in ["function", "method"]:
+            candidates.insert(0, (entity.name, entity))
+
+        for name, candidate in candidates:
+            loc = self._extract_scalar_from_metric(
+                "lines_of_code", candidate.metrics.metrics.get("lines_of_code")
+            )
+            if loc is not None and loc > threshold:
+                long_methods.append({"name": name, "file": file_path, "lines_of_code": loc})
 
     def _get_thresholds_info(self) -> dict[str, Any]:
         """Obtiene información sobre los thresholds utilizados."""
