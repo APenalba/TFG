@@ -10,7 +10,13 @@ Classes:
 Note:
     El motor puede usar todas las métricas registradas o un subconjunto específico.
     Maneja automáticamente errores en métricas individuales sin afectar el análisis global.
+    Cada cálculo multinivel (clase, módulo, proyecto) se ejecuta dentro de un ámbito de
+    memoización: cada métrica recorre el AST de cada entidad una sola vez por ámbito, y
+    la caché se descarta al terminar.
 """
+
+from collections.abc import Iterator
+from contextlib import AbstractContextManager
 
 from pypex.core.results import (
     AnalysisError,
@@ -18,6 +24,7 @@ from pypex.core.results import (
     ErrorSeverity,
     MetricsResult,
 )
+from pypex.metrics._memo import memoization_scope
 from pypex.metrics.base import IMetric, entity_type_of
 from pypex.metrics.registry import get_registry
 from pypex.parser.code_entities import (
@@ -70,6 +77,9 @@ class MetricsEngine:
     Note:
         Los errores en métricas individuales se capturan y reportan sin detener
         el análisis completo. Las métricas que no aplican devuelven None.
+        ``calculate_all_for_class``, ``calculate_all_for_module``,
+        ``calculate_all_for_project`` y ``get_entities_from_module`` memoizan los
+        cálculos por entidad solo mientras se ejecutan (ver ``memoization_scope``).
     """
 
     def __init__(self, specific_metrics: list[IMetric] | None = None):
@@ -85,6 +95,22 @@ class MetricsEngine:
             list(specific_metrics) if specific_metrics is not None else None
         )
         logger.debug("Motor de métricas inicializado")
+
+    @staticmethod
+    def memoization_scope() -> AbstractContextManager[None]:
+        """Ámbito en el que cada métrica calcula cada entidad una sola vez.
+
+        Permite compartir la caché entre varias llamadas al motor sobre las mismas
+        entidades (p. ej. ``calculate_all_for_module`` y ``get_entities_from_module``).
+        Es reentrante y la caché se vacía al salir del ámbito más externo, por lo que
+        no retiene entidades ni sirve valores obsoletos en análisis posteriores.
+
+        Example:
+            >>> with engine.memoization_scope():
+            ...     module_metrics = engine.calculate_all_for_module(module)
+            ...     entities = engine.get_entities_from_module(module)
+        """
+        return memoization_scope()
 
     def _get_metrics_to_apply(self) -> list[IMetric]:
         """Devuelve las métricas a aplicar: las específicas o todas las registradas.
@@ -160,7 +186,11 @@ class MetricsEngine:
             EntityAnalysisResult: Resultado completo del análisis de la clase.
         """
         logger.debug(f"Calculando métricas para clase: {cls.name}")
+        with memoization_scope():
+            return self._class_result(cls)
 
+    def _class_result(self, cls: Class) -> EntityAnalysisResult:
+        """Resultado de la clase con un hijo por método (dentro de un ámbito memoizado)."""
         # Métricas de la definición de la clase
         class_metrics = self.calculate_all(cls)
 
@@ -195,7 +225,8 @@ class MetricsEngine:
             MetricsResult: Resultado unificado de métricas para el módulo.
         """
         logger.debug(f"Calculando métricas para módulo: {module.name}")
-        return self.calculate_all(module)
+        with memoization_scope():
+            return self.calculate_all(module)
 
     def calculate_all_for_project(self, project: Project) -> MetricsResult:
         """Calcula todas las métricas aplicables a un proyecto.
@@ -207,7 +238,11 @@ class MetricsEngine:
             MetricsResult: Resultado unificado de métricas para el proyecto.
         """
         logger.debug(f"Calculando métricas para proyecto: {project.name}")
+        with memoization_scope():
+            return self._project_result(project)
 
+    def _project_result(self, project: Project) -> MetricsResult:
+        """Métricas de proyecto de todas las métricas (dentro de un ámbito memoizado)."""
         metrics_dict: dict[str, float | dict[str, float]] = {}
         errors: list[AnalysisError] = []
         metrics_to_apply = self._get_metrics_to_apply()
@@ -248,25 +283,20 @@ class MetricsEngine:
         Returns:
             List[EntityAnalysisResult]: Lista de entidades analizadas.
         """
-        entities: list[EntityAnalysisResult] = []
+        with memoization_scope():
+            return list(self._module_entities(module))
 
-        # Procesar funciones a nivel de módulo
+    def _module_entities(self, module: Module) -> Iterator[EntityAnalysisResult]:
+        """Funciones del módulo y, después, sus clases con sus métricas."""
         for func in module.functions:
-            func_metrics = self.calculate_all(func)
-            func_result = EntityAnalysisResult(
+            yield EntityAnalysisResult(
                 name=func.name,
                 entity_type="function",
-                metrics=func_metrics,
+                metrics=self.calculate_all(func),
                 source_info=_source_info(func),
             )
-            entities.append(func_result)
-
-        # Procesar clases en el módulo
         for cls in module.classes:
-            class_result = self.calculate_all_for_class(cls)
-            entities.append(class_result)
-
-        return entities
+            yield self.calculate_all_for_class(cls)
 
     def get_metrics_info(self) -> dict[str, dict]:
         """Obtiene información sobre todas las métricas disponibles (descripción, umbrales).
