@@ -10,8 +10,11 @@ from unittest.mock import Mock, patch
 import click
 import pytest
 import yaml
+from click.testing import CliRunner
 
 from pypex.cli import (
+    _echo_description,
+    _truncate_description,
     analyze,
     load_config_file,
     main,
@@ -20,6 +23,7 @@ from pypex.cli import (
 )
 from pypex.metrics.thresholds import get_threshold_config
 from pypex.services.config_service import get_config
+from pypex.services.logging_service import FallbackPresentationService, RichPresentationService
 
 
 @pytest.fixture(autouse=True)
@@ -950,6 +954,52 @@ class TestThresholdsCommand:
         assert result.exit_code == 0, result.output
         assert "Sistema de Umbrales" in result.output
         assert "Umbrales Detallados por Métrica" in result.output
+
+
+class TestThresholdsHelpers:
+    """Tests para el formateo de la tabla de umbrales."""
+
+    def test_short_description_is_not_truncated(self):
+        assert _truncate_description("a" * 180) == "a" * 180
+
+    def test_long_description_is_cut_at_sentence_end(self):
+        description = "a" * 160 + ". " + "b" * 60
+
+        assert _truncate_description(description) == "a" * 160 + "...."
+
+    def test_long_description_without_sentence_end_is_cut_by_length(self):
+        assert _truncate_description("a" * 250) == "a" * 180 + "..."
+
+    def test_long_plain_description_is_limited_to_three_lines(self, capsys):
+        _echo_description(" ".join(["palabra"] * 40))
+
+        lines = capsys.readouterr().out.splitlines()
+        assert lines[0].startswith("     📖 palabra")
+        assert len(lines) == 4
+        assert lines[-1] == "        ..."
+
+    @pytest.mark.parametrize(
+        ("renderer", "expected"),
+        [
+            ("rich", "Error: sin métrica"),
+            ("plain", "❌ lcom4 - Error: sin métrica"),
+        ],
+    )
+    def test_failing_metric_is_reported_without_aborting(self, renderer, expected):
+        registry = Mock()
+        registry.get_available_metrics.return_value = ["lcom4"]
+        registry.get_metric.side_effect = KeyError("sin métrica")
+        service = RichPresentationService() if renderer == "rich" else FallbackPresentationService()
+
+        with (
+            patch("pypex.cli.get_registry", return_value=registry),
+            patch("pypex.cli.get_presentation_service", return_value=service),
+            patch("pypex.cli.configure_presentation_service"),
+        ):
+            result = CliRunner().invoke(main, ["thresholds"], env={"COLUMNS": "140"})
+
+        assert result.exit_code == 0, result.output
+        assert expected.replace("sin métrica", "'sin métrica'") in result.output
 
 
 # Tests de integración básicos

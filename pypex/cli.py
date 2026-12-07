@@ -28,6 +28,7 @@ Ejemplos de uso:
 
 import json
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +39,7 @@ from click.core import ParameterSource
 from pypex import __version__
 from pypex.core.analyzer import Analyzer
 from pypex.core.file_processor import FileProcessor
-from pypex.core.results import ErrorSeverity
+from pypex.core.results import ErrorSeverity, ProjectAnalysisResult
 from pypex.metrics import get_registry
 from pypex.metrics.thresholds import get_threshold_config
 from pypex.parser.ast_parser import ASTParser
@@ -52,6 +53,10 @@ from pypex.services.logging_service import (
 )
 
 logger = get_logger(__name__)
+
+_FORMATS = ("html", "json", "console")
+_THRESHOLD_PROFILES = ("strict", "normal", "permissive")
+_VERBOSITY_LEVELS = ("quiet", "normal", "verbose", "debug")
 
 
 def load_config_file(config_path: str) -> dict:
@@ -262,6 +267,257 @@ def main(verbose: bool, log_file: str | None = None):
     logger.debug(f"PyPex v{__version__} iniciado")
 
 
+@dataclass(frozen=True)
+class _AnalysisSettings:
+    """Opciones de ``analyze`` ya resueltas entre CLI y archivo de configuración."""
+
+    output_format: str
+    max_file_size: int
+    thresholds_profile: str
+    verbosity: str
+    output: str | None
+
+
+def _require_python_path(path: str) -> None:
+    """Rechaza los archivos que no son código Python (los directorios se aceptan)."""
+    path_obj = Path(path)
+    if path_obj.is_file() and path_obj.suffix != ".py":
+        raise click.ClickException(f"La ruta '{path}' no es un archivo Python (.py).")
+
+
+def _load_analysis_config(config_path: str | None) -> dict[str, Any]:
+    """Carga y valida el archivo de configuración, si se ha especificado."""
+    if not config_path:
+        return {}
+    logger.debug(f"Cargando configuración desde: {config_path}")
+    file_config = load_config_file(config_path)
+    validate_config_types(file_config, config_path)
+    logger.debug(f"Configuración cargada: {file_config}")
+    return file_config
+
+
+def _config_value(file_config: dict[str, Any], *keys: str, fallback: Any = None) -> Any:
+    """Primer valor no nulo de ``keys`` en el archivo de configuración."""
+    for key in keys:
+        value = file_config.get(key)
+        if value is not None:
+            return value
+    return fallback
+
+
+def _resolve_option(ctx: click.Context, file_config: dict[str, Any], name: str, *keys: str) -> Any:
+    """Precedencia: CLI explícito > archivo de configuración > valor por defecto de Click.
+
+    Args:
+        ctx: Contexto de Click del comando.
+        file_config: Configuración cargada del archivo.
+        name: Nombre del parámetro de Click.
+        keys: Claves del archivo de configuración (por defecto, ``name``).
+    """
+    value = ctx.params[name]
+    if ctx.get_parameter_source(name) not in (ParameterSource.DEFAULT, None):
+        return value
+    return _config_value(file_config, *(keys or (name,)), fallback=value)
+
+
+def _require_choice(value: str, choices: tuple[str, ...], error: str) -> str:
+    """Devuelve ``value`` si es una de las opciones válidas."""
+    if value not in choices:
+        raise click.ClickException(f"{error}: '{value}'. Opciones: {', '.join(choices)}")
+    return value
+
+
+def _resolve_settings(ctx: click.Context, file_config: dict[str, Any]) -> _AnalysisSettings:
+    """Combina las opciones de línea de comandos con el archivo de configuración."""
+    output_format = str(
+        _resolve_option(ctx, file_config, "format", "output_format", "format")
+    ).lower()
+    max_file_size = _resolve_option(ctx, file_config, "max_file_size")
+    profile = str(_resolve_option(ctx, file_config, "thresholds_profile")).lower()
+    verbosity = str(_resolve_option(ctx, file_config, "verbosity")).lower()
+    output = ctx.params["output"]
+    if output is None:
+        output = _config_value(file_config, "output_path", "output")
+
+    return _AnalysisSettings(
+        output_format=_require_choice(output_format, _FORMATS, "Formato inválido"),
+        max_file_size=max_file_size,
+        thresholds_profile=_require_choice(
+            profile, _THRESHOLD_PROFILES, "Perfil de umbrales inválido"
+        ),
+        verbosity=_require_choice(verbosity, _VERBOSITY_LEVELS, "Verbosidad inválida"),
+        output=output,
+    )
+
+
+def _apply_settings(settings: _AnalysisSettings) -> None:
+    """Traslada las opciones resueltas a la configuración global y a los umbrales."""
+    config_obj = get_config()
+
+    # Evitar logs INFO intercalados en el reporte de consola (salvo --verbose)
+    if settings.output_format == "console" and not config_obj.get("verbose", False):
+        configure_logging(console_level=logging.WARNING, log_file=config_obj.get("log_file", None))
+
+    config_obj.set("output_format", settings.output_format)
+    config_obj.set("max_file_size", settings.max_file_size)
+    config_obj.set("thresholds_profile", settings.thresholds_profile)
+    config_obj.set("verbosity", settings.verbosity)
+    if settings.output:
+        config_obj.set("output_path", settings.output)
+
+    get_threshold_config().set_active_profile(settings.thresholds_profile)
+    logger.info(
+        f"Usando perfil de umbrales: {settings.thresholds_profile} (para selección de análisis)"
+    )
+
+
+def _resolve_ignore_patterns(cli_ignore: tuple, file_config: dict[str, Any]) -> Any:
+    """Patrones de exclusión: CLI > archivo de configuración > configuración global."""
+    config_obj = get_config()
+    patterns = list(cli_ignore) if cli_ignore else file_config.get("ignore_patterns")
+    if patterns is None:
+        return config_obj.get("ignore_patterns")
+    config_obj.set("ignore_patterns", patterns)
+    return patterns
+
+
+def _select_metrics(
+    cli_metrics: tuple, cli_exclude: tuple, file_config: dict[str, Any]
+) -> list | None:
+    """Instancia las métricas a calcular (None para usar todas las disponibles)."""
+    metrics = list(cli_metrics) or _config_value(file_config, "metrics", fallback=[])
+    excluded = list(cli_exclude) or _config_value(file_config, "exclude_metrics", fallback=[])
+    metric_names = validate_metrics_list(metrics, excluded)
+
+    if not metric_names:
+        logger.info("Usando todas las métricas disponibles")
+        return None
+
+    configured_metrics = _load_metrics(metric_names)
+    if not configured_metrics:
+        logger.warning("No se pudieron cargar métricas válidas. Usando todas las disponibles.")
+        return None
+
+    logger.info(f"Configuradas {len(configured_metrics)} métricas específicas")
+    logger.info(f"Métricas activas: {', '.join(metric_names)}")
+    if excluded:
+        logger.info(f"Métricas excluidas: {', '.join(excluded)}")
+    return configured_metrics
+
+
+def _load_metrics(metric_names: list[str]) -> list:
+    """Obtiene del registro las métricas indicadas, omitiendo las que fallen."""
+    registry = get_registry()
+    configured_metrics = []
+    for metric_name in metric_names:
+        try:
+            configured_metrics.append(registry.get_metric(metric_name))
+            logger.debug(f"Métrica configurada: {metric_name}")
+        except Exception as e:
+            logger.warning(f"Error al cargar métrica {metric_name}: {str(e)}")
+    return configured_metrics
+
+
+def _ensure_files_analyzed(results: ProjectAnalysisResult, path: str) -> None:
+    """Falla si el análisis no ha encontrado ningún archivo."""
+    if results.files:
+        return
+    critical = [
+        e.message for e in results.global_errors if e.severity == ErrorSeverity.CRITICAL
+    ] or [e.message for e in results.global_errors]
+    detail = f" Detalle: {critical[0]}" if critical else ""
+    raise click.ClickException(
+        f"No se encontraron archivos Python que analizar en '{path}'. Revisa la ruta y "
+        f"los patrones de exclusión (--ignore / ignore_patterns).{detail}"
+    )
+
+
+def _run_analysis(
+    ctx: click.Context, file_config: dict[str, Any], settings: _AnalysisSettings
+) -> ProjectAnalysisResult:
+    """Construye el analizador con sus dependencias y analiza la ruta del comando."""
+    path = ctx.params["path"]
+    file_processor = FileProcessor(
+        ignore_patterns=_resolve_ignore_patterns(ctx.params["ignore"], file_config),
+        max_file_size=settings.max_file_size,
+    )
+    analyzer = Analyzer(
+        parser=ASTParser(),
+        file_processor=file_processor,
+        specific_metrics=_select_metrics(
+            ctx.params["metrics"], ctx.params["exclude_metrics"], file_config
+        ),
+    )
+    results = analyzer.analyze(path)
+    _ensure_files_analyzed(results, path)
+    return results
+
+
+def _write_report(
+    results: ProjectAnalysisResult, settings: _AnalysisSettings, output_path: Path
+) -> None:
+    """Genera el reporte en ``output_path`` con el reporter del formato elegido."""
+    if settings.output_format != "console":
+        reporter_cls = ReporterRegistry.get_reporter(settings.output_format)
+        reporter_cls(output_path).generate_report(results)
+        return
+
+    from pypex.reporters.console_reporter import ConsoleReporter
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(output_path, "w", encoding="utf-8") as stream:
+        ConsoleReporter(output_stream=stream, use_colors=False).generate_report(
+            results, verbosity=settings.verbosity, show_files=True
+        )
+
+
+def _announce_report(output_path: Path, output_format: str) -> None:
+    """Informa al usuario del archivo generado."""
+    presentation_service = get_presentation_service()
+    presentation_service.print_success(f"Reporte generado exitosamente: {output_path}")
+    presentation_service.print_info(f"Formato: {output_format.upper()}")
+    if output_path.stat().st_size > 0:
+        size_mb = output_path.stat().st_size / (1024 * 1024)
+        presentation_service.print_info(f"Tamaño: {size_mb:.2f} MB")
+
+
+def _save_report(results: ProjectAnalysisResult, settings: _AnalysisSettings, output: str) -> None:
+    """Escribe el reporte en un archivo."""
+    output_path = Path(output)
+    try:
+        _write_report(results, settings, output_path)
+        logger.info(f"Reporte {settings.output_format} generado en {output_path}")
+        _announce_report(output_path, settings.output_format)
+    except Exception as e:
+        logger.error(f"Error al generar reporte: {e}")
+        raise click.ClickException(f"Error al generar reporte {settings.output_format}: {e}") from e
+
+
+def _show_console_report(results: ProjectAnalysisResult, verbosity: str) -> None:
+    """Muestra el reporte en la terminal."""
+    try:
+        from pypex.reporters.console_reporter import ConsoleReporter
+
+        console_reporter = ConsoleReporter()  # autodetecta TTY, NO_COLOR y FORCE_COLOR
+        console_reporter.generate_report(results, verbosity=verbosity, show_files=True)
+    except Exception as e:
+        logger.error(f"Error usando ConsoleReporter: {e}")
+        raise click.ClickException(f"Error al mostrar resultados en consola: {e}") from e
+
+
+def _emit_report(results: ProjectAnalysisResult, settings: _AnalysisSettings) -> None:
+    """Envía el reporte a un archivo o a la consola según las opciones."""
+    if settings.output:
+        _save_report(results, settings, settings.output)
+    elif settings.output_format == "console":
+        _show_console_report(results, settings.verbosity)
+    else:
+        raise click.ClickException(
+            f"Formato '{settings.output_format}' requiere especificar --output/-o "
+            "para el archivo de destino"
+        )
+
+
 @main.command()
 @click.argument("path", type=click.Path(exists=True), metavar="RUTA")
 @click.option(
@@ -275,7 +531,7 @@ def main(verbose: bool, log_file: str | None = None):
     "--format",
     "-f",
     default="console",
-    type=click.Choice(["html", "json", "console"], case_sensitive=False),
+    type=click.Choice(_FORMATS, case_sensitive=False),
     help="Formato del reporte de salida.",
     show_default=True,
 )
@@ -319,31 +575,19 @@ def main(verbose: bool, log_file: str | None = None):
     "--thresholds-profile",
     "-t",
     default="normal",
-    type=click.Choice(["strict", "normal", "permissive"], case_sensitive=False),
+    type=click.Choice(_THRESHOLD_PROFILES, case_sensitive=False),
     help="Perfil de umbrales para la interpretación de métricas.",
     show_default=True,
 )
 @click.option(
     "--verbosity",
     default="normal",
-    type=click.Choice(["quiet", "normal", "verbose", "debug"], case_sensitive=False),
+    type=click.Choice(_VERBOSITY_LEVELS, case_sensitive=False),
     help="Nivel de detalle para la salida en consola (solo aplica con formato 'console').",
     show_default=True,
 )
 @click.pass_context
-def analyze(
-    ctx: click.Context,
-    path: str,
-    output: str | None,
-    format: str,
-    config: str | None,
-    max_file_size: int,
-    ignore: tuple,
-    metrics: tuple,
-    exclude_metrics: tuple,
-    thresholds_profile: str,
-    verbosity: str,
-):
+def analyze(ctx: click.Context, path: str, **_options: Any):
     """📊 Analiza código Python y genera reportes de complejidad.
 
     Analiza el código Python en la RUTA especificada (archivo o directorio)
@@ -407,230 +651,172 @@ def analyze(
     try:
         logger.debug(f"Analizando ruta: {path}")
 
-        path_obj = Path(path)
-        if path_obj.is_file() and path_obj.suffix != ".py":
-            raise click.ClickException(f"La ruta '{path}' no es un archivo Python (.py).")
+        _require_python_path(path)
+        file_config = _load_analysis_config(ctx.params["config"])
 
-        # Cargar configuración del archivo si se especifica
-        file_config = {}
-        if config:
-            logger.debug(f"Cargando configuración desde: {config}")
-            file_config = load_config_file(config)
-            validate_config_types(file_config, config)
-            logger.debug(f"Configuración cargada: {file_config}")
-
-        # Actualizar configuración global con los parámetros del CLI y archivo
-        config_obj = get_config()
-
-        # Aplicar configuración del archivo primero (menor precedencia), ignorando valores nulos
+        # El archivo se aplica primero (menor precedencia), ignorando valores nulos
         non_null_file_config = {k: v for k, v in file_config.items() if v is not None}
         if non_null_file_config:
-            config_obj.update_from_dict(non_null_file_config)
+            get_config().update_from_dict(non_null_file_config)
 
-        def _explicit(name: str) -> bool:
-            return ctx.get_parameter_source(name) not in (ParameterSource.DEFAULT, None)
-
-        def _from_config(*keys: str, fallback: Any = None) -> Any:
-            for key in keys:
-                value = file_config.get(key)
-                if value is not None:
-                    return value
-            return fallback
-
-        # Precedencia: CLI explícito > archivo de configuración > valor por defecto de Click
-        effective_format = str(
-            format
-            if _explicit("format")
-            else _from_config("output_format", "format", fallback=format)
-        ).lower()
-        effective_max_file_size = (
-            max_file_size
-            if _explicit("max_file_size")
-            else _from_config("max_file_size", fallback=max_file_size)
-        )
-        effective_thresholds_profile = str(
-            thresholds_profile
-            if _explicit("thresholds_profile")
-            else _from_config("thresholds_profile", fallback=thresholds_profile)
-        ).lower()
-        effective_verbosity = str(
-            verbosity if _explicit("verbosity") else _from_config("verbosity", fallback=verbosity)
-        ).lower()
-        effective_output = (
-            output if output is not None else _from_config("output_path", "output", fallback=None)
-        )
-
-        if effective_format not in {"html", "json", "console"}:
-            raise click.ClickException(
-                f"Formato inválido: '{effective_format}'. Opciones: html, json, console"
-            )
-        if effective_thresholds_profile not in {"strict", "normal", "permissive"}:
-            raise click.ClickException(
-                f"Perfil de umbrales inválido: '{effective_thresholds_profile}'. "
-                "Opciones: strict, normal, permissive"
-            )
-        if effective_verbosity not in {"quiet", "normal", "verbose", "debug"}:
-            raise click.ClickException(
-                f"Verbosidad inválida: '{effective_verbosity}'. "
-                "Opciones: quiet, normal, verbose, debug"
-            )
-
-        # Evitar logs INFO intercalados en el reporte de consola (salvo --verbose)
-        if effective_format == "console" and not config_obj.get("verbose", False):
-            configure_logging(
-                console_level=logging.WARNING, log_file=config_obj.get("log_file", None)
-            )
-
-        config_obj.set("output_format", effective_format)
-        config_obj.set("max_file_size", effective_max_file_size)
-        config_obj.set("thresholds_profile", effective_thresholds_profile)
-        config_obj.set("verbosity", effective_verbosity)
-
-        if ignore:
-            effective_ignore = list(ignore)
-            config_obj.set("ignore_patterns", effective_ignore)
-        elif "ignore_patterns" in file_config and file_config["ignore_patterns"] is not None:
-            effective_ignore = file_config["ignore_patterns"]
-            config_obj.set("ignore_patterns", effective_ignore)
-        else:
-            effective_ignore = config_obj.get("ignore_patterns")
-
-        if effective_output:
-            config_obj.set("output_path", effective_output)
-
-        get_threshold_config().set_active_profile(effective_thresholds_profile)
-
-        logger.info(
-            f"Usando perfil de umbrales: {effective_thresholds_profile} "
-            "(para selección de análisis)"
-        )
-
-        # Crear las dependencias
-        file_processor = FileProcessor(
-            ignore_patterns=effective_ignore,
-            max_file_size=effective_max_file_size,
-        )
-        ast_parser = ASTParser()
-
-        # Procesar métricas a utilizar ANTES de crear el analizador
-        registry = get_registry()
-
-        # Obtener métricas de configuración del archivo si no se especificaron en CLI
-        cli_metrics = list(metrics) if metrics else _from_config("metrics", fallback=[])
-        cli_exclude = (
-            list(exclude_metrics)
-            if exclude_metrics
-            else _from_config("exclude_metrics", fallback=[])
-        )
-
-        # Validar y procesar métricas
-        final_metrics_names = validate_metrics_list(cli_metrics, cli_exclude)
-
-        # Configurar métricas específicas si se especificaron
-        specific_metrics = None
-        if final_metrics_names:
-            configured_metrics = []
-            for metric_name in final_metrics_names:
-                try:
-                    metric = registry.get_metric(metric_name)
-                    configured_metrics.append(metric)
-                    logger.debug(f"Métrica configurada: {metric_name}")
-                except Exception as e:
-                    logger.warning(f"Error al cargar métrica {metric_name}: {str(e)}")
-
-            if configured_metrics:
-                specific_metrics = configured_metrics
-                logger.info(f"Configuradas {len(configured_metrics)} métricas específicas")
-                logger.info(f"Métricas activas: {', '.join(final_metrics_names)}")
-                if cli_exclude:
-                    logger.info(f"Métricas excluidas: {', '.join(cli_exclude)}")
-            else:
-                logger.warning(
-                    "No se pudieron cargar métricas válidas. Usando todas las disponibles."
-                )
-        else:
-            logger.info("Usando todas las métricas disponibles")
-
-        # Crear y ejecutar el analizador (dependency injection)
-        analyzer = Analyzer(
-            parser=ast_parser,
-            file_processor=file_processor,
-            specific_metrics=specific_metrics,
-        )
-
-        # Ejecutar el análisis
-        results = analyzer.analyze(path)
-
-        if not results.files:
-            critical = [
-                e.message for e in results.global_errors if e.severity == ErrorSeverity.CRITICAL
-            ] or [e.message for e in results.global_errors]
-            detail = f" Detalle: {critical[0]}" if critical else ""
-            raise click.ClickException(
-                f"No se encontraron archivos Python que analizar en '{path}'. Revisa la ruta y "
-                f"los patrones de exclusión (--ignore / ignore_patterns).{detail}"
-            )
-
-        # Generar el reporte
-        if effective_output:
-            # Si se especifica un archivo de salida, usar el reporter correspondiente
-            output_path = Path(effective_output)
-            try:
-                if effective_format == "console":
-                    from pypex.reporters.console_reporter import ConsoleReporter
-
-                    output_path.parent.mkdir(parents=True, exist_ok=True)
-                    with open(output_path, "w", encoding="utf-8") as stream:
-                        ConsoleReporter(output_stream=stream, use_colors=False).generate_report(
-                            results, verbosity=effective_verbosity, show_files=True
-                        )
-                else:
-                    reporter_cls = ReporterRegistry.get_reporter(effective_format)
-                    reporter = reporter_cls(output_path)
-                    reporter.generate_report(results)
-                logger.info(f"Reporte {effective_format} generado en {output_path}")
-
-                presentation_service = get_presentation_service()
-                presentation_service.print_success(f"Reporte generado exitosamente: {output_path}")
-                presentation_service.print_info(f"Formato: {effective_format.upper()}")
-                if output_path.stat().st_size > 0:
-                    size_mb = output_path.stat().st_size / (1024 * 1024)
-                    presentation_service.print_info(f"Tamaño: {size_mb:.2f} MB")
-
-            except Exception as e:
-                logger.error(f"Error al generar reporte: {e}")
-                raise click.ClickException(
-                    f"Error al generar reporte {effective_format}: {e}"
-                ) from e
-        else:
-            # Sin archivo de salida: usar ConsoleReporter o fallback
-            if effective_format == "console":
-                # Usar ConsoleReporter directamente
-                try:
-                    from pypex.reporters.console_reporter import (
-                        ConsoleReporter,
-                    )
-
-                    console_reporter = ConsoleReporter()  # autodetecta TTY, NO_COLOR y FORCE_COLOR
-                    console_reporter.generate_report(
-                        results, verbosity=effective_verbosity, show_files=True
-                    )
-                except Exception as e:
-                    logger.error(f"Error usando ConsoleReporter: {e}")
-                    raise click.ClickException(
-                        f"Error al mostrar resultados en consola: {e}"
-                    ) from e
-            else:
-                # Para formatos html/json sin output, mostrar error
-                raise click.ClickException(
-                    f"Formato '{effective_format}' requiere especificar --output/-o para el archivo de destino"
-                )
+        settings = _resolve_settings(ctx, file_config)
+        _apply_settings(settings)
+        _emit_report(_run_analysis(ctx, file_config, settings), settings)
 
     except click.ClickException:
         raise  # Re-lanzar excepciones de Click sin modificar
     except Exception as e:
         logger.error(f"Error durante el análisis: {str(e)}", exc_info=True)
         raise click.ClickException(f"Error durante el análisis: {str(e)}") from e
+
+
+def _metric_title(metric_name: str) -> str:
+    return metric_name.replace("_", " ").title()
+
+
+def _truncate_description(description: str) -> str:
+    """Recorta las descripciones largas para la tabla, preferiblemente en un punto."""
+    if len(description) <= 180:
+        return description
+    cut_point = description.find(". ", 150)
+    if 0 < cut_point < 200:
+        return description[: cut_point + 1] + "..."
+    return description[:180] + "..."
+
+
+def _add_threshold_row(table: Any, idx: int, metric_name: str) -> None:
+    """Añade a la tabla la fila de una métrica (o una fila de error)."""
+    try:
+        metric = get_registry().get_metric(metric_name)
+        values = get_threshold_config().get_thresholds(metric_name)
+        table.add_row(
+            str(idx),
+            _metric_title(metric_name),
+            str(values.get("low", "N/A")),
+            str(values.get("medium", "N/A")),
+            str(values.get("high", "N/A")),
+            _truncate_description(metric.description),
+        )
+    except Exception as e:
+        logger.warning(f"Error obteniendo thresholds para {metric_name}: {e}")
+        table.add_row(
+            str(idx),
+            _metric_title(metric_name),
+            "❌",
+            "❌",
+            "❌",
+            f"[red]Error: {str(e)}[/red]",
+        )
+
+
+def _print_thresholds_header(profile: str, metric_count: int) -> None:
+    presentation_service = get_presentation_service()
+    header_panel = presentation_service.create_panel(
+        f"🎯 [bold cyan]Configuración de Umbrales PyPex[/bold cyan]\n\n"
+        f"📋 [yellow]Perfil activo:[/yellow] [bold magenta]{profile}[/bold magenta]\n"
+        f"📊 [yellow]Métricas disponibles:[/yellow] [bold]{metric_count}[/bold]\n"
+        f"💡 [dim]Los umbrales determinan cuándo una métrica indica código problemático[/dim]",
+        title="📈 Sistema de Umbrales",
+        border_style="blue",
+    )
+    presentation_service.print_panel(header_panel)
+
+
+def _print_thresholds_footer() -> None:
+    presentation_service = get_presentation_service()
+    footer_panel = presentation_service.create_panel(
+        "💡 [bold]Consejos de Uso:[/bold]\n\n"
+        "• [cyan]Valores por debajo del umbral bajo:[/cyan] Código excelente ✨\n"
+        "• [yellow]Valores entre bajo y medio:[/yellow] Código aceptable, revisar ocasionalmente 👀\n"
+        "• [red]Valores por encima del umbral alto:[/red] Código problemático, refactoring urgente 🚨\n\n"
+        "🔧 [bold]Cambiar perfil:[/bold] Use [code]--thresholds-profile strict|normal|permissive[/code]\n"
+        "📚 [bold]Más info:[/bold] [link]https://github.com/APenalba/TFG#perfiles-de-umbrales[/link]",
+        title="ℹ️  Información Adicional",
+        border_style="green",
+    )
+    presentation_service.print_panel(footer_panel)
+
+
+def _print_thresholds_table(table: Any, metric_names: list[str]) -> None:
+    """Muestra los umbrales con Rich: cabecera, tabla y consejos."""
+    _print_thresholds_header(get_threshold_config()._active_profile, len(metric_names))
+
+    table.add_column("#", style="bold dim", width=3, justify="right")
+    table.add_column("Métrica", style="bold cyan", width=25, no_wrap=False)
+    table.add_column("🟢 Bajo", style="bold green", justify="center", width=8)
+    table.add_column("🟡 Medio", style="bold yellow", justify="center", width=8)
+    table.add_column("🔴 Alto", style="bold red", justify="center", width=8)
+    table.add_column("📖 Descripción", style="dim", width=65, no_wrap=False)
+
+    for idx, metric_name in enumerate(metric_names, 1):
+        _add_threshold_row(table, idx, metric_name)
+
+    get_presentation_service().print_table(table)
+    _print_thresholds_footer()
+
+
+def _wrap_words(text: str, width: int) -> list[str]:
+    """Divide un texto en líneas de menos de ``width`` caracteres."""
+    lines = []
+    current_line = ""
+    for word in text.split():
+        if len(current_line + word) < width:
+            current_line += word + " "
+        else:
+            lines.append(current_line.strip())
+            current_line = word + " "
+    if current_line:
+        lines.append(current_line.strip())
+    return lines
+
+
+def _echo_description(description: str) -> None:
+    """Imprime la descripción de una métrica en tres líneas como máximo."""
+    if len(description) <= 70:
+        click.echo(f"     📖 {description}")
+        return
+
+    lines = _wrap_words(description, 70)
+    for i, line in enumerate(lines[:3]):
+        prefix = "     📖 " if i == 0 else "        "
+        click.echo(f"{prefix}{line}")
+    if len(lines) > 3:
+        click.echo("        ...")
+
+
+def _echo_threshold_entry(idx: int, metric_name: str) -> None:
+    """Imprime los umbrales de una métrica en texto plano."""
+    try:
+        metric = get_registry().get_metric(metric_name)
+        values = get_threshold_config().get_thresholds(metric_name)
+
+        click.echo(f"\n{idx:2d}. 📊 {_metric_title(metric_name)}")
+        click.echo(
+            f"     🟢 Bajo: {values.get('low', 'N/A'):<8} "
+            f"🟡 Medio: {values.get('medium', 'N/A'):<8} "
+            f"🔴 Alto: {values.get('high', 'N/A')}"
+        )
+        _echo_description(metric.description)
+
+    except Exception as e:
+        logger.warning(f"Error obteniendo thresholds para {metric_name}: {e}")
+        click.echo(f"\n{idx:2d}. ❌ {metric_name} - Error: {e}")
+
+
+def _echo_thresholds(metric_names: list[str]) -> None:
+    """Muestra los umbrales en texto plano cuando Rich no está disponible."""
+    click.echo("🎯 UMBRALES CONFIGURADOS PARA PYPEX")
+    click.echo("=" * 80)
+    click.echo(f"📋 Perfil activo: {get_threshold_config()._active_profile}")
+    click.echo(f"📊 Métricas disponibles: {len(metric_names)}")
+    click.echo("=" * 80)
+
+    for idx, metric_name in enumerate(metric_names, 1):
+        _echo_threshold_entry(idx, metric_name)
+
+    click.echo("\n" + "=" * 80)
+    click.echo("💡 Cambiar perfil: Use --thresholds-profile strict|normal|permissive")
+    click.echo("📚 Más información: https://github.com/APenalba/TFG")
 
 
 @main.command()
@@ -666,14 +852,10 @@ def thresholds():
       pypex analyze --thresholds-profile strict ./src
     """
     try:
-        threshold_config = get_threshold_config()
-        registry = get_registry()
-        available_metrics = sorted(registry.get_available_metrics())
-
-        presentation_service = get_presentation_service()
+        metric_names = sorted(get_registry().get_available_metrics())
 
         # Crear tabla de thresholds más amplia
-        thresholds_table = presentation_service.create_table(
+        thresholds_table = get_presentation_service().create_table(
             title="🎯 Umbrales Detallados por Métrica",
             show_header=True,
             header_style="bold magenta",
@@ -682,129 +864,11 @@ def thresholds():
             width=120,
         )
 
-        # Agregar columnas a la tabla (solo si Rich está activo)
+        # Solo la tabla de Rich admite columnas
         if hasattr(thresholds_table, "add_column"):
-            # Header con información del perfil
-            header_panel = presentation_service.create_panel(
-                f"🎯 [bold cyan]Configuración de Umbrales PyPex[/bold cyan]\n\n"
-                f"📋 [yellow]Perfil activo:[/yellow] [bold magenta]{threshold_config._active_profile}[/bold magenta]\n"
-                f"📊 [yellow]Métricas disponibles:[/yellow] [bold]{len(available_metrics)}[/bold]\n"
-                f"💡 [dim]Los umbrales determinan cuándo una métrica indica código problemático[/dim]",
-                title="📈 Sistema de Umbrales",
-                border_style="blue",
-            )
-            presentation_service.print_panel(header_panel)
-
-            thresholds_table.add_column("#", style="bold dim", width=3, justify="right")
-            thresholds_table.add_column("Métrica", style="bold cyan", width=25, no_wrap=False)
-            thresholds_table.add_column("🟢 Bajo", style="bold green", justify="center", width=8)
-            thresholds_table.add_column("🟡 Medio", style="bold yellow", justify="center", width=8)
-            thresholds_table.add_column("🔴 Alto", style="bold red", justify="center", width=8)
-            thresholds_table.add_column("📖 Descripción", style="dim", width=65, no_wrap=False)
-
-            # Mostrar thresholds para métricas disponibles con numeración
-            for idx, metric_name in enumerate(available_metrics, 1):
-                try:
-                    metric = registry.get_metric(metric_name)
-                    thresholds = threshold_config.get_thresholds(metric_name)
-
-                    # Formatear descripción para mejor visualización
-                    description = metric.description
-                    if len(description) > 180:
-                        # Encontrar un punto de corte natural
-                        cut_point = description.find(". ", 150)
-                        if cut_point > 0 and cut_point < 200:
-                            description = description[: cut_point + 1] + "..."
-                        else:
-                            description = description[:180] + "..."
-
-                    # Formatear nombre de métrica
-                    display_name = metric_name.replace("_", " ").title()
-
-                    thresholds_table.add_row(
-                        str(idx),
-                        display_name,
-                        str(thresholds.get("low", "N/A")),
-                        str(thresholds.get("medium", "N/A")),
-                        str(thresholds.get("high", "N/A")),
-                        description,
-                    )
-                except Exception as e:
-                    logger.warning(f"Error obteniendo thresholds para {metric_name}: {e}")
-                    thresholds_table.add_row(
-                        str(idx),
-                        metric_name.replace("_", " ").title(),
-                        "❌",
-                        "❌",
-                        "❌",
-                        f"[red]Error: {str(e)}[/red]",
-                    )
-
-            presentation_service.print_table(thresholds_table)
-
-            # Footer con información adicional
-            footer_panel = presentation_service.create_panel(
-                "💡 [bold]Consejos de Uso:[/bold]\n\n"
-                "• [cyan]Valores por debajo del umbral bajo:[/cyan] Código excelente ✨\n"
-                "• [yellow]Valores entre bajo y medio:[/yellow] Código aceptable, revisar ocasionalmente 👀\n"
-                "• [red]Valores por encima del umbral alto:[/red] Código problemático, refactoring urgente 🚨\n\n"
-                "🔧 [bold]Cambiar perfil:[/bold] Use [code]--thresholds-profile strict|normal|permissive[/code]\n"
-                "📚 [bold]Más info:[/bold] [link]https://github.com/APenalba/TFG#perfiles-de-umbrales[/link]",
-                title="ℹ️  Información Adicional",
-                border_style="green",
-            )
-            presentation_service.print_panel(footer_panel)
-
+            _print_thresholds_table(thresholds_table, metric_names)
         else:
-            # Fallback mejorado para cuando Rich no está disponible
-            click.echo("🎯 UMBRALES CONFIGURADOS PARA PYPEX")
-            click.echo("=" * 80)
-            click.echo(f"📋 Perfil activo: {threshold_config._active_profile}")
-            click.echo(f"📊 Métricas disponibles: {len(available_metrics)}")
-            click.echo("=" * 80)
-
-            for idx, metric_name in enumerate(available_metrics, 1):
-                try:
-                    metric = registry.get_metric(metric_name)
-                    thresholds = threshold_config.get_thresholds(metric_name)
-
-                    click.echo(f"\n{idx:2d}. 📊 {metric_name.replace('_', ' ').title()}")
-                    click.echo(
-                        f"     🟢 Bajo: {thresholds.get('low', 'N/A'):<8} "
-                        f"🟡 Medio: {thresholds.get('medium', 'N/A'):<8} "
-                        f"🔴 Alto: {thresholds.get('high', 'N/A')}"
-                    )
-
-                    # Descripción con wrapping manual
-                    desc = metric.description
-                    if len(desc) > 70:
-                        words = desc.split()
-                        lines = []
-                        current_line = ""
-                        for word in words:
-                            if len(current_line + word) < 70:
-                                current_line += word + " "
-                            else:
-                                lines.append(current_line.strip())
-                                current_line = word + " "
-                        if current_line:
-                            lines.append(current_line.strip())
-
-                        for i, line in enumerate(lines[:3]):  # Máximo 3 líneas
-                            prefix = "     📖 " if i == 0 else "        "
-                            click.echo(f"{prefix}{line}")
-                        if len(lines) > 3:
-                            click.echo("        ...")
-                    else:
-                        click.echo(f"     📖 {desc}")
-
-                except Exception as e:
-                    logger.warning(f"Error obteniendo thresholds para {metric_name}: {e}")
-                    click.echo(f"\n{idx:2d}. ❌ {metric_name} - Error: {e}")
-
-            click.echo("\n" + "=" * 80)
-            click.echo("💡 Cambiar perfil: Use --thresholds-profile strict|normal|permissive")
-            click.echo("📚 Más información: https://github.com/APenalba/TFG")
+            _echo_thresholds(metric_names)
 
     except click.ClickException:
         raise
