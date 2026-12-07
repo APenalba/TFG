@@ -292,20 +292,3 @@ class NestingDepth(BaseMetric):
         result: float | dict[str, float] | None, entity_type: str | None = None
     ) -> float | None:
         return aggregate_with_keys(result, ("max_depth", "total"))
-
-    @staticmethod
-    def interpret_nesting_level(depth: float) -> str:
-        """Interpreta el nivel de profundidad de anidamiento.
-
-        Args:
-            depth: Profundidad de anidamiento.
-
-        Returns:
-            str: Interpretación del nivel.
-        """
-        if depth <= 3:
-            return "Óptimo"
-        elif depth <= 6:
-            return "Moderado"
-        else:
-            return "Excesivo"

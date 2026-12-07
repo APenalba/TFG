@@ -310,8 +310,8 @@ class ParameterCountMetric(BaseMetric):
         # Solo estadísticas útiles, NO suma total
         result = {
             "avg_parameters": sum(method_param_counts) / len(method_param_counts),
-            "max_parameters": max(method_param_counts),
-            "min_parameters": min(method_param_counts),
+            "max_parameters": float(max(method_param_counts)),
+            "min_parameters": float(min(method_param_counts)),
             "constructor_parameters": float(constructor_params),
             "method_count": float(len(cls.methods)),
             "methods_with_many_params": self.count_high_values(method_param_counts),

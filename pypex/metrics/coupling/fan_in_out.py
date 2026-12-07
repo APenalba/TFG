@@ -415,7 +415,7 @@ class FanInOutMetric(BaseMetric):
             return {
                 "avg_calls": 0.0,
                 "max_calls": 0.0,
-                "inheritance_coupling": len(cls.base_classes),
+                "inheritance_coupling": float(len(cls.base_classes)),
                 "method_count": 0.0,
                 "highly_coupled_methods": 0.0,
             }
@@ -432,8 +432,8 @@ class FanInOutMetric(BaseMetric):
 
         result = {
             "avg_calls": sum(method_couplings) / len(method_couplings),
-            "max_calls": max(method_couplings),
-            "inheritance_coupling": inheritance_coupling,
+            "max_calls": float(max(method_couplings)),
+            "inheritance_coupling": float(inheritance_coupling),
             "method_count": float(len(cls.methods)),
             "highly_coupled_methods": self.count_high_values(method_couplings),
         }
@@ -455,8 +455,8 @@ class FanInOutMetric(BaseMetric):
         logger.debug(f"Calculando acoplamiento para módulo: {module.name}")
 
         structural = {
-            "import_coupling": len(module.imports),
-            "inheritance_coupling": _inheritance_coupling(module),
+            "import_coupling": float(len(module.imports)),
+            "inheritance_coupling": float(_inheritance_coupling(module)),
         }
         # Fan-In real: llamadas entre entidades del propio módulo
         call_graph = self._build_call_graph_for_modules([module])
@@ -478,9 +478,11 @@ class FanInOutMetric(BaseMetric):
 
         modules = project.modules
         structural = {
-            "total_import_coupling": sum(len(module.imports) for module in modules),
-            "total_inheritance_coupling": sum(_inheritance_coupling(module) for module in modules),
-            "module_count": len(modules),
+            "total_import_coupling": float(sum(len(module.imports) for module in modules)),
+            "total_inheritance_coupling": float(
+                sum(_inheritance_coupling(module) for module in modules)
+            ),
+            "module_count": float(len(modules)),
         }
         fan_outs = [fan_out for module in modules for fan_out in self._module_fan_outs(module)]
         # Fan-In real: llamadas resueltas entre todas las entidades del proyecto
@@ -493,7 +495,7 @@ class FanInOutMetric(BaseMetric):
     def _coupling_summary(
         self,
         fan_outs: list[float],
-        structural: dict[str, int],
+        structural: dict[str, float],
         call_graph: dict[str, set[str]],
     ) -> dict[str, float]:
         """Resultado de módulo o proyecto a partir del Fan-Out de sus entidades.
@@ -505,9 +507,9 @@ class FanInOutMetric(BaseMetric):
         """
         return {
             "avg_coupling": sum(fan_outs) / len(fan_outs) if fan_outs else 0.0,
-            "max_coupling": max(fan_outs, default=0.0),
+            "max_coupling": float(max(fan_outs, default=0.0)),
             **structural,
-            "entity_count": len(fan_outs),
+            "entity_count": float(len(fan_outs)),
             "highly_coupled_entities": self.count_high_values(fan_outs),
             **self._fan_in_stats(call_graph),
             **self._fan_out_stats(fan_outs),

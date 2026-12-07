@@ -13,7 +13,11 @@ from pypex.metrics._ast_utils import is_abstractmethod, is_staticmethod, is_stub
 from pypex.metrics.cohesion.lcom4 import LCOM4
 from pypex.parser.astroid_visitor import AstroidNodeVisitor
 from pypex.parser.code_entities import Class, DecoratorEntity, Function, Module
-from tests.unit.metrics.test_utils import AssertionHelpers, TestEntityFactory
+from tests.unit.metrics.test_utils import (
+    AssertionHelpers,
+    TestEntityFactory,
+    use_instance_attributes,
+)
 
 
 class TestLCOM4Basic:
@@ -111,7 +115,7 @@ class TestLCOM4Functions:
     def test_function_with_complex_attributes(self):
         """Test función con atributos complejos devuelve None."""
         func = self.factory.create_simple_function("complex_func")
-        func.accessed_instance_attributes = {"attr1", "attr2", "attr3"}
+        use_instance_attributes(func, {"attr1", "attr2", "attr3"})
         func.calls = {"method1", "method2"}
 
         result = self.metric.calculate_function(func)
@@ -156,7 +160,7 @@ class TestLCOM4Classes:
         """Test clase con un solo método."""
         cls = Class(name="SingleMethodClass")
         method = self.factory.create_simple_function("single_method")
-        method.accessed_instance_attributes = {"attr1"}
+        use_instance_attributes(method, {"attr1"})
         cls.methods = [method]
 
         result = self.metric.calculate_class(cls)
@@ -175,7 +179,7 @@ class TestLCOM4Classes:
 
         # Todos los métodos acceden al mismo atributo
         for method in cls.methods:
-            method.accessed_instance_attributes = {"shared_attr"}
+            use_instance_attributes(method, {"shared_attr"})
 
         result = self.metric.calculate_class(cls)
 
@@ -191,9 +195,9 @@ class TestLCOM4Classes:
         )
 
         # Cada método accede a un atributo diferente
-        cls.methods[0].accessed_instance_attributes = {"attr1"}
-        cls.methods[1].accessed_instance_attributes = {"attr2"}
-        cls.methods[2].accessed_instance_attributes = {"attr3"}
+        use_instance_attributes(cls.methods[0], {"attr1"})
+        use_instance_attributes(cls.methods[1], {"attr2"})
+        use_instance_attributes(cls.methods[2], {"attr3"})
 
         # Sin llamadas entre métodos
         for method in cls.methods:
@@ -219,9 +223,9 @@ class TestLCOM4Classes:
         cls.methods[2].calls = set()
 
         # Sin atributos compartidos
-        cls.methods[0].accessed_instance_attributes = {"attr1"}
-        cls.methods[1].accessed_instance_attributes = {"attr2"}
-        cls.methods[2].accessed_instance_attributes = {"attr3"}
+        use_instance_attributes(cls.methods[0], {"attr1"})
+        use_instance_attributes(cls.methods[1], {"attr2"})
+        use_instance_attributes(cls.methods[2], {"attr3"})
 
         result = self.metric.calculate_class(cls)
 
@@ -237,12 +241,12 @@ class TestLCOM4Classes:
         )
 
         # method1 y method2 comparten attr1
-        cls.methods[0].accessed_instance_attributes = {"attr1"}
-        cls.methods[1].accessed_instance_attributes = {"attr1"}
+        use_instance_attributes(cls.methods[0], {"attr1"})
+        use_instance_attributes(cls.methods[1], {"attr1"})
 
         # method3 y method4 comparten attr2
-        cls.methods[2].accessed_instance_attributes = {"attr2"}
-        cls.methods[3].accessed_instance_attributes = {"attr2"}
+        use_instance_attributes(cls.methods[2], {"attr2"})
+        use_instance_attributes(cls.methods[3], {"attr2"})
 
         # Sin llamadas entre métodos
         for method in cls.methods:
@@ -263,15 +267,15 @@ class TestLCOM4Classes:
         )
 
         # method1 y method2 comparten atributo
-        cls.methods[0].accessed_instance_attributes = {"shared_attr"}
-        cls.methods[1].accessed_instance_attributes = {"shared_attr"}
+        use_instance_attributes(cls.methods[0], {"shared_attr"})
+        use_instance_attributes(cls.methods[1], {"shared_attr"})
 
         # method3 llama a method1 (conecta con el primer grupo)
         cls.methods[2].calls = {"self.method1"}
-        cls.methods[2].accessed_instance_attributes = {"unique_attr"}
+        use_instance_attributes(cls.methods[2], {"unique_attr"})
 
         # method4 está aislado
-        cls.methods[3].accessed_instance_attributes = {"isolated_attr"}
+        use_instance_attributes(cls.methods[3], {"isolated_attr"})
         cls.methods[3].calls = set()
 
         result = self.metric.calculate_class(cls)
@@ -288,17 +292,17 @@ class TestLCOM4Classes:
         )
 
         # Configurar conexiones realistas
-        cls.methods[0].accessed_instance_attributes = {"data", "config"}  # init
-        cls.methods[1].accessed_instance_attributes = {"data"}  # process
+        use_instance_attributes(cls.methods[0], {"data", "config"})  # init
+        use_instance_attributes(cls.methods[1], {"data"})  # process
         cls.methods[1].calls = {"self.validate"}
 
-        cls.methods[2].accessed_instance_attributes = {"config"}  # validate
+        use_instance_attributes(cls.methods[2], {"config"})  # validate
         cls.methods[2].calls = set()
 
-        cls.methods[3].accessed_instance_attributes = {"data"}  # save
+        use_instance_attributes(cls.methods[3], {"data"})  # save
         cls.methods[3].calls = {"self.log"}
 
-        cls.methods[4].accessed_instance_attributes = set()  # log (aislado)
+        use_instance_attributes(cls.methods[4], set())  # log (aislado)
         cls.methods[4].calls = set()
 
         result = self.metric.calculate_class(cls)
@@ -318,7 +322,7 @@ class TestLCOM4Classes:
 
         # Métodos completamente aislados
         for method in cls.methods:
-            method.accessed_instance_attributes = set()
+            use_instance_attributes(method, set())
             method.calls = set()
 
         result = self.metric.calculate_class(cls)
@@ -337,7 +341,7 @@ class TestLCOM4Classes:
 
         # Todos comparten el mismo atributo (perfectamente cohesiva)
         for method in cls.methods:
-            method.accessed_instance_attributes = {"shared_attr"}
+            use_instance_attributes(method, {"shared_attr"})
             method.calls = set()
 
         result = self.metric.calculate_class(cls)
@@ -408,7 +412,7 @@ class TestLCOM4EdgeCases:
 
         # Métodos sin atributos ni llamadas
         for method in cls.methods:
-            method.accessed_instance_attributes = set()
+            use_instance_attributes(method, set())
             method.calls = set()
 
         result = self.metric.calculate_class(cls)
@@ -426,9 +430,9 @@ class TestLCOM4EdgeCases:
 
         # Método que se llama a sí mismo (no debe crear conexión)
         cls.methods[0].calls = {"self.recursive_method"}
-        cls.methods[0].accessed_instance_attributes = {"attr1"}
+        use_instance_attributes(cls.methods[0], {"attr1"})
 
-        cls.methods[1].accessed_instance_attributes = {"attr2"}
+        use_instance_attributes(cls.methods[1], {"attr2"})
         cls.methods[1].calls = set()
 
         result = self.metric.calculate_class(cls)
@@ -447,8 +451,8 @@ class TestLCOM4EdgeCases:
         cls.methods[1].calls = {"another.function"}
 
         # Sin atributos compartidos
-        cls.methods[0].accessed_instance_attributes = {"attr1"}
-        cls.methods[1].accessed_instance_attributes = {"attr2"}
+        use_instance_attributes(cls.methods[0], {"attr1"})
+        use_instance_attributes(cls.methods[1], {"attr2"})
 
         result = self.metric.calculate_class(cls)
 
@@ -468,7 +472,7 @@ class TestLCOM4EdgeCases:
 
         # Sin atributos para aislar el efecto de las llamadas
         for method in cls.methods:
-            method.accessed_instance_attributes = set()
+            use_instance_attributes(method, set())
 
         result = self.metric.calculate_class(cls)
 
@@ -485,7 +489,7 @@ class TestLCOM4EdgeCases:
         # Clase cohesiva
         cls = self.factory.create_class_with_methods()
         for method in cls.methods:
-            method.accessed_instance_attributes = {"shared_attr"}
+            use_instance_attributes(method, {"shared_attr"})
         aggregated_class = self.metric.get_aggregated_value(cls)
         assert aggregated_class == 1.0  # Perfectamente cohesiva
 
@@ -512,14 +516,13 @@ class TestLCOM4EdgeCases:
         assert extract_method("simple") is None
 
     def test_class_with_none_attributes(self):
-        """Test clase donde accessed_instance_attributes es None."""
+        """Test clase cuyos métodos no tienen nodo AST (no se pueden extraer atributos)."""
         cls = self.factory.create_class_with_methods(
             class_name="NoneAttributesClass", method_names=["method1", "method2"]
         )
 
-        # Establecer accessed_instance_attributes como None
         for method in cls.methods:
-            method.accessed_instance_attributes = None
+            use_instance_attributes(method, None)
             method.calls = set()
 
         result = self.metric.calculate_class(cls)
@@ -540,7 +543,7 @@ class TestLCOM4EdgeCases:
 
         # Sin atributos compartidos
         for method in cls.methods:
-            method.accessed_instance_attributes = set()
+            use_instance_attributes(method, set())
 
         result = self.metric.calculate_class(cls)
 
@@ -555,8 +558,8 @@ class TestLCOM4EdgeCases:
         )
 
         # Ambos métodos comparten múltiples atributos
-        cls.methods[0].accessed_instance_attributes = {"attr1", "attr2", "attr3"}
-        cls.methods[1].accessed_instance_attributes = {"attr1", "attr2", "attr4"}
+        use_instance_attributes(cls.methods[0], {"attr1", "attr2", "attr3"})
+        use_instance_attributes(cls.methods[1], {"attr1", "attr2", "attr4"})
 
         for method in cls.methods:
             method.calls = set()
@@ -565,89 +568,6 @@ class TestLCOM4EdgeCases:
 
         assert result["lcom4"] == 1.0  # Conectados por múltiples atributos
         assert result["connected_components"] == 1
-
-
-class TestLCOM4HelperMethods:
-    """Tests para métodos auxiliares de LCOM4."""
-
-    def setup_method(self):
-        """Setup para cada test."""
-        self.factory = TestEntityFactory()
-        self.metric = LCOM4()
-
-    def test_interpret_cohesion_level(self):
-        """Test interpretación de niveles de cohesión."""
-        assert self.metric.interpret_cohesion_level(1.0) == "Excelente"
-        assert self.metric.interpret_cohesion_level(2.0) == "Buena"
-        assert self.metric.interpret_cohesion_level(3.0) == "Moderada"
-        assert self.metric.interpret_cohesion_level(4.0) == "Pobre"
-        assert self.metric.interpret_cohesion_level(5.0) == "Pobre"
-
-    def test_interpret_cohesion_level_edge_values(self):
-        """Test interpretación con valores límite."""
-        assert self.metric.interpret_cohesion_level(0.0) == "Excelente"
-        assert self.metric.interpret_cohesion_level(0.5) == "Excelente"
-        assert self.metric.interpret_cohesion_level(1.0) == "Excelente"
-        assert self.metric.interpret_cohesion_level(1.5) == "Buena"
-        assert self.metric.interpret_cohesion_level(2.5) == "Moderada"
-        assert self.metric.interpret_cohesion_level(10.0) == "Pobre"
-
-    def test_get_cohesion_analysis(self):
-        """Test análisis detallado de cohesión."""
-        cls = self.factory.create_class_with_methods(
-            class_name="AnalysisClass", method_names=["method1", "method2", "method3"]
-        )
-
-        # Configurar clase moderadamente cohesiva
-        cls.methods[0].accessed_instance_attributes = {"attr1"}
-        cls.methods[1].accessed_instance_attributes = {"attr1"}
-        cls.methods[2].accessed_instance_attributes = {"attr2"}
-
-        analysis = self.metric.get_cohesion_analysis(cls)
-
-        expected_keys = [
-            "lcom4_value",
-            "interpretation",
-            "total_methods",
-            "connected_groups",
-            "method_calls",
-            "shared_attributes",
-            "needs_refactoring",
-            "refactoring_priority",
-        ]
-
-        for key in expected_keys:
-            assert key in analysis, f"Falta clave {key} en análisis"
-
-        assert analysis["lcom4_value"] == 2.0
-        assert analysis["interpretation"] == "Buena"
-        assert analysis["total_methods"] == 3
-        assert analysis["connected_groups"] == 2
-        assert isinstance(analysis["needs_refactoring"], bool)
-        assert analysis["refactoring_priority"] in ["Low", "Medium", "High"]
-
-    def test_get_cohesion_analysis_edge_cases(self):
-        """Test análisis de cohesión con casos extremos."""
-        # Clase perfectamente cohesiva
-        cls_perfect = self.factory.create_class_with_methods(method_names=["m1", "m2"])
-        for method in cls_perfect.methods:
-            method.accessed_instance_attributes = {"shared"}
-
-        analysis_perfect = self.metric.get_cohesion_analysis(cls_perfect)
-        assert analysis_perfect["needs_refactoring"] is False
-        assert analysis_perfect["refactoring_priority"] == "Low"
-
-        # Clase con pobre cohesión
-        cls_poor = self.factory.create_class_with_methods(
-            method_names=["m1", "m2", "m3", "m4", "m5"]
-        )
-        for i, method in enumerate(cls_poor.methods):
-            method.accessed_instance_attributes = {f"attr_{i}"}
-            method.calls = set()
-
-        analysis_poor = self.metric.get_cohesion_analysis(cls_poor)
-        assert analysis_poor["needs_refactoring"] is True
-        assert analysis_poor["refactoring_priority"] == "High"
 
 
 class TestLCOM4Integration:
@@ -682,12 +602,12 @@ class TestLCOM4Integration:
         )
 
         # Configurar conexiones realistas
-        cls.methods[0].accessed_instance_attributes = {"db", "logger"}  # __init__
-        cls.methods[1].accessed_instance_attributes = {"db"}  # get_user
-        cls.methods[2].accessed_instance_attributes = {"db"}  # update_user
+        use_instance_attributes(cls.methods[0], {"db", "logger"})  # __init__
+        use_instance_attributes(cls.methods[1], {"db"})  # get_user
+        use_instance_attributes(cls.methods[2], {"db"})  # update_user
         cls.methods[2].calls = {"self.validate_user", "self.log_action"}
-        cls.methods[3].accessed_instance_attributes = set()  # validate_user
-        cls.methods[4].accessed_instance_attributes = {"logger"}  # log_action
+        use_instance_attributes(cls.methods[3], set())  # validate_user
+        use_instance_attributes(cls.methods[4], {"logger"})  # log_action
 
         result = self.metric.calculate_class(cls)
 
@@ -711,7 +631,7 @@ class TestLCOM4Integration:
         # Para clase
         cls = self.factory.create_class_with_methods()
         for method in cls.methods:
-            method.accessed_instance_attributes = {"shared"}
+            use_instance_attributes(method, {"shared"})
         cls_result = self.metric.calculate(cls)
         assert isinstance(cls_result, dict)
         assert "lcom4" in cls_result
@@ -763,8 +683,8 @@ class TestLCOM4ErrorHandling:
         method1 = Function(name="")
         method2 = Function(name="valid_method")
 
-        method1.accessed_instance_attributes = {"attr1"}
-        method2.accessed_instance_attributes = {"attr1"}
+        use_instance_attributes(method1, {"attr1"})
+        use_instance_attributes(method2, {"attr1"})
         method1.calls = set()
         method2.calls = set()
 
@@ -775,12 +695,11 @@ class TestLCOM4ErrorHandling:
         assert result["total_methods"] == 2
 
     def test_class_with_missing_attributes(self):
-        """Test clase donde algunos métodos no tienen accessed_instance_attributes."""
+        """Test clase donde algún método no tiene nodo AST."""
         cls = self.factory.create_class_with_methods(method_names=["m1", "m2"])
 
-        # Remover el atributo de uno de los métodos
-        delattr(cls.methods[0], "accessed_instance_attributes")
-        cls.methods[1].accessed_instance_attributes = {"attr1"}
+        use_instance_attributes(cls.methods[0], None)
+        use_instance_attributes(cls.methods[1], {"attr1"})
 
         # No debería fallar
         result = self.metric.calculate_class(cls)
@@ -807,7 +726,7 @@ class TestLCOM4Performance:
 
         # Configurar para máxima conectividad (peor caso para el algoritmo)
         for method in cls.methods:
-            method.accessed_instance_attributes = {"shared_attr"}
+            use_instance_attributes(method, {"shared_attr"})
 
         start_time = time.time()
         result = self.metric.calculate_class(cls)
@@ -847,9 +766,9 @@ def test_lcom4_calculation_parametrized(method_count, shared_attrs, expected_lco
         # Configurar atributos
         for i, method in enumerate(cls.methods):
             if i < len(shared_attrs):
-                method.accessed_instance_attributes = {shared_attrs[i]}
+                use_instance_attributes(method, {shared_attrs[i]})
             else:
-                method.accessed_instance_attributes = set()
+                use_instance_attributes(method, set())
             method.calls = set()  # Sin llamadas para aislar efecto de atributos
 
     result = metric.calculate_class(cls)
@@ -878,7 +797,7 @@ def test_lcom4_method_calls_parametrized(call_pattern, expected_components):
 
     # Sin atributos compartidos
     for method in cls.methods:
-        method.accessed_instance_attributes = set()
+        use_instance_attributes(method, set())
         method.calls = set()
 
     # Configurar llamadas según el patrón
@@ -892,32 +811,30 @@ def test_lcom4_method_calls_parametrized(call_pattern, expected_components):
 
 
 @pytest.mark.parametrize(
-    "complexity_level,expected_needs_refactoring",
+    "isolated_methods,expected_level",
     [
-        (1.0, False),  # Excelente
-        (2.0, False),  # Buena
-        (3.0, False),  # Moderada
-        (4.0, True),  # Pobre
-        (5.0, True),  # Muy pobre
+        (1, "Baja"),  # Cohesión perfecta
+        (2, "Media"),
+        (3, "Alta"),  # Umbral medium: la clase se marca como problemática
+        (4, "Muy Alta"),
+        (5, "Muy Alta"),
     ],
 )
-def test_lcom4_refactoring_analysis_parametrized(complexity_level, expected_needs_refactoring):
-    """Test parametrizado para análisis de refactoring."""
+def test_lcom4_isolated_methods_interpretation(isolated_methods, expected_level):
+    """Cada método aislado es un componente, y el nivel sale de los umbrales de LCOM4."""
     factory = TestEntityFactory()
     metric = LCOM4()
 
-    # Crear clase que produzca el nivel de complejidad deseado
-    num_methods = int(complexity_level)
-    method_names = [f"method{i}" for i in range(num_methods)]
+    method_names = [f"method{i}" for i in range(isolated_methods)]
     cls = factory.create_class_with_methods(method_names=method_names)
-
-    # Configurar para producir el LCOM4 deseado (métodos aislados)
     for i, method in enumerate(cls.methods):
-        method.accessed_instance_attributes = {f"attr{i}"}
+        use_instance_attributes(method, {f"attr{i}"})
         method.calls = set()
 
-    analysis = metric.get_cohesion_analysis(cls)
-    assert analysis["needs_refactoring"] == expected_needs_refactoring
+    lcom4 = metric.calculate_class(cls)["lcom4"]
+
+    assert lcom4 == float(isolated_methods)
+    assert metric.interpret(lcom4) == expected_level
 
 
 class TestLCOM4ASTAnalysis:
@@ -932,7 +849,6 @@ class TestLCOM4ASTAnalysis:
         """Test extracción de atributos cuando no hay nodo AST."""
         method = Function(name="test_method")
         method.astroid_node = None
-        method.accessed_instance_attributes = None
 
         result = self.metric._extract_accessed_attributes_from_ast(method)
 
@@ -943,24 +859,19 @@ class TestLCOM4ASTAnalysis:
         method = Function(name="test_method")
         # Crear mock de nodo sin args correctamente
         method.astroid_node = type("MockNode", (), {"args": None, "body": []})()
-        method.accessed_instance_attributes = None
 
         result = self.metric._extract_accessed_attributes_from_ast(method)
 
         assert result == set()
 
     def test_method_with_astroid_node_but_no_accessed_attributes(self):
-        """Test método con nodo AST pero sin accessed_instance_attributes definido."""
+        """Test método con nodo AST sin accesos a atributos en el cuerpo."""
         method = Function(name="test_method")
 
         # Crear mock mínimo de nodo AST
         mock_arg = type("MockArg", (), {"name": "self"})()
         args_mock = type("MockArgs", (), {"args": [mock_arg]})()
         method.astroid_node = type("MockNode", (), {"args": args_mock, "body": []})()
-
-        # No establecer accessed_instance_attributes
-        if hasattr(method, "accessed_instance_attributes"):
-            delattr(method, "accessed_instance_attributes")
 
         result = self.metric._extract_accessed_attributes_from_ast(method)
 
@@ -1050,9 +961,9 @@ class TestLCOM4AdvancedEdgeCases:
         )
 
         # Mezcla de tipos de atributos
-        cls.methods[0].accessed_instance_attributes = {"attr1"}  # set normal
-        cls.methods[1].accessed_instance_attributes = None  # None
-        cls.methods[2].accessed_instance_attributes = set()  # set vacío
+        use_instance_attributes(cls.methods[0], {"attr1"})  # set normal
+        use_instance_attributes(cls.methods[1], None)  # None
+        use_instance_attributes(cls.methods[2], set())  # set vacío
 
         # Sin llamadas
         for method in cls.methods:
@@ -1071,10 +982,10 @@ class TestLCOM4AdvancedEdgeCases:
         )
 
         # Un atributo compartido por 3 métodos
-        cls.methods[0].accessed_instance_attributes = {"shared_attr"}
-        cls.methods[1].accessed_instance_attributes = {"shared_attr"}
-        cls.methods[2].accessed_instance_attributes = {"shared_attr"}
-        cls.methods[3].accessed_instance_attributes = {"isolated_attr"}
+        use_instance_attributes(cls.methods[0], {"shared_attr"})
+        use_instance_attributes(cls.methods[1], {"shared_attr"})
+        use_instance_attributes(cls.methods[2], {"shared_attr"})
+        use_instance_attributes(cls.methods[3], {"isolated_attr"})
 
         for method in cls.methods:
             method.calls = set()
@@ -1104,7 +1015,7 @@ class TestLCOM4AdvancedEdgeCases:
 
         # Sin atributos para aislar efecto de llamadas
         for method in cls.methods:
-            method.accessed_instance_attributes = set()
+            use_instance_attributes(method, set())
             if method.name != "caller":
                 method.calls = set()
 
@@ -1240,9 +1151,9 @@ class TestLCOM4StaticMethods:
         b = Function(name="b", parent_class="K")
         s_ = Function(name="s", parent_class="K")
         s_.decorators = [DecoratorEntity(name="staticmethod")]
-        a.accessed_instance_attributes = {"x"}
-        b.accessed_instance_attributes = {"y"}
-        s_.accessed_instance_attributes = {"x", "y"}
+        use_instance_attributes(a, {"x"})
+        use_instance_attributes(b, {"y"})
+        use_instance_attributes(s_, {"x", "y"})
         a.calls = {"self.s"}
         cls.methods = [a, b, s_]
         result = self.metric.calculate_class(cls)

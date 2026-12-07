@@ -7,12 +7,24 @@ de la métrica de complejidad esencial, incluyendo edge cases.
 import pytest
 
 from pypex.metrics.complexity.essential_complexity import EssentialComplexityMetric
-from pypex.parser.code_entities import Class
-from tests.unit.metrics.test_utils import (
-    AssertionHelpers,
-    MockControlFlowElement,
-    TestEntityFactory,
-)
+from pypex.parser.code_entities import Class, Function
+from tests.unit.metrics.test_utils import AssertionHelpers, TestEntityFactory
+
+
+def _function_with_jumps(jumps: int, name: str = "test_func") -> Function:
+    """Función real con ``jumps`` ``raise`` (saltos no estructurados) y un return final."""
+    branches = "".join(f"    if x == {i}:\n        raise ValueError({i})\n" for i in range(jumps))
+    code = f"def {name}(x):\n{branches}    return x\n"
+    return TestEntityFactory.create_function_from_code(code, name)
+
+
+def _class_with_jumps(method_jumps: list[int]) -> Class:
+    """Clase cuyo método ``i`` tiene ``method_jumps[i]`` saltos no estructurados."""
+    cls = Class(name="JumpsClass")
+    cls.methods = [
+        _function_with_jumps(jumps, f"method_{index}") for index, jumps in enumerate(method_jumps)
+    ]
+    return cls
 
 
 class TestEssentialComplexityBasic:
@@ -71,14 +83,17 @@ class TestEssentialComplexityFunctions:
 
     def test_function_no_exceptional_flow(self):
         """Test función sin flujo excepcional (completamente estructurada)."""
-        func = self.factory.create_simple_function("structured_func")
-
-        # Elementos de control normales (no excepcionales)
-        func.control_flow_elements = [
-            MockControlFlowElement("If", "normal_if", is_exceptional_flow=False),
-            MockControlFlowElement("For", "normal_for", is_exceptional_flow=False),
-            MockControlFlowElement("While", "normal_while", is_exceptional_flow=False),
-        ]
+        code = """
+def structured_func(items, limit):
+    total = 0
+    if limit > 0:
+        for item in items:
+            total += item
+    while total > limit:
+        total -= 1
+    return total
+"""
+        func = self.factory.create_function_from_code(code, "structured_func")
 
         result = self.metric.calculate_function(func)
 
@@ -399,79 +414,46 @@ class TestEssentialComplexityEdgeCases:
         self.factory = TestEntityFactory()
         self.metric = EssentialComplexityMetric()
 
-    def test_function_without_control_flow_elements_attribute(self):
-        """Test función sin atributo control_flow_elements."""
+    def test_function_without_astroid_node(self):
+        """Sin nodo AST (no hay código que analizar) devuelve la complejidad base."""
         func = self.factory.create_simple_function("minimal_func")
-        # No establecer control_flow_elements
-        if hasattr(func, "control_flow_elements"):
-            delattr(func, "control_flow_elements")
 
-        # Debería manejar gracefully la ausencia del atributo
-        try:
-            result = self.metric.calculate_function(func)
-            # Si no falla, debería retornar complejidad base
-            assert result == 1.0
-        except AttributeError:
-            # Es aceptable que falle si no hay control_flow_elements
-            pass
-
-    def test_function_with_none_control_flow_elements(self):
-        """Test función con control_flow_elements = None."""
-        func = self.factory.create_simple_function("none_elements")
-        func.control_flow_elements = None
-
-        # Debería manejar None gracefully
-        try:
-            result = self.metric.calculate_function(func)
-            assert result == 1.0
-        except (TypeError, AttributeError):
-            # Es aceptable que falle con None
-            pass
+        assert func.astroid_node is None
+        assert self.metric.calculate_function(func) == 1.0
 
     def test_function_mixed_exceptional_flow_values(self):
-        """Test función con valores mixtos de is_exceptional_flow."""
-        func = self.factory.create_simple_function("mixed_func")
-
-        func.control_flow_elements = [
-            MockControlFlowElement("If", "normal", is_exceptional_flow=False),
-            MockControlFlowElement("Break", "exceptional", is_exceptional_flow=True),
-            MockControlFlowElement("For", "normal2", is_exceptional_flow=False),
-            MockControlFlowElement("Return", "exceptional2", is_exceptional_flow=True),
-        ]
+        """Solo los saltos no estructurados suman, no el resto de estructuras de control."""
+        code = """
+def mixed_func(items):
+    for item in items:          # Bucle normal: no suma
+        if item is None:        # Condicional normal: no suma
+            break               # +1
+        while item > 0:         # Bucle normal: no suma
+            item -= 1
+    if not items:
+        return None             # +1 (no es la última sentencia)
+    return items
+"""
+        func = self.factory.create_function_from_code(code, "mixed_func")
 
         result = self.metric.calculate_function(func)
 
         assert result == 3.0  # 1 (base) + 2 (excepcionales)
 
     def test_get_aggregated_value_function(self):
-        """Test get_aggregated_value para función."""
-        func = self.factory.create_simple_function("test_func")
-        func.control_flow_elements = [
-            MockControlFlowElement("Break", "break1", is_exceptional_flow=True),
-            MockControlFlowElement("Return", "return1", is_exceptional_flow=True),
-        ]
+        """Para funciones, el valor agregado es la propia complejidad esencial."""
+        func = _function_with_jumps(2)
 
         aggregated = self.metric.get_aggregated_value(func)
 
         assert aggregated == 3.0  # 1 + 2 excepcionales
 
     def test_get_aggregated_value_class(self):
-        """Test get_aggregated_value para clase."""
-        cls = self.factory.create_class_with_methods()
-
-        # Configurar métodos con diferentes complejidades esenciales
-        cls.methods[0].control_flow_elements = [
-            MockControlFlowElement("Break", "break1", is_exceptional_flow=True)
-        ]  # Complejidad 2
-        cls.methods[1].control_flow_elements = [
-            MockControlFlowElement("Return", "return1", is_exceptional_flow=True),
-            MockControlFlowElement("Continue", "continue1", is_exceptional_flow=True),
-        ]  # Complejidad 3
-        cls.methods[2].control_flow_elements = []  # Complejidad 1
+        """Para clases, se usa la complejidad máxima de sus métodos."""
+        cls = _class_with_jumps([1, 2, 0])  # Complejidades 2, 3 y 1
 
         aggregated = self.metric.get_aggregated_value(cls)
 
-        # Para clases, se usa la complejidad máxima de sus métodos.
         assert aggregated == 3.0
 
     def test_get_aggregated_value_module(self):
@@ -507,55 +489,66 @@ class TestEssentialComplexityIntegration:
         assert self.metric.interpret(10.0) == "Muy Alta"
 
     def test_realistic_function_analysis(self):
-        """Test con análisis de función realista."""
-        # Simular función de procesamiento con algunos elementos excepcionales
-        func = self.factory.create_simple_function("file_processor")
-
-        func.control_flow_elements = [
-            MockControlFlowElement("If", "file_exists_check", is_exceptional_flow=False),
-            MockControlFlowElement("Try", "file_open", is_exceptional_flow=False),
-            MockControlFlowElement("For", "line_processing", is_exceptional_flow=False),
-            MockControlFlowElement("If", "error_condition", is_exceptional_flow=False),
-            MockControlFlowElement("Return", "early_exit_on_error", is_exceptional_flow=True),
-            MockControlFlowElement("Break", "stop_processing", is_exceptional_flow=True),
-        ]
+        """Función de procesamiento con un return temprano y un break."""
+        code = """
+def file_processor(path, lines):
+    if not path:
+        raise ValueError("ruta vacía")   # +1 (raise)
+    try:
+        handle = open(path)
+    except OSError:
+        return None                      # +1 (return no final: hay código después)
+    for line in lines:
+        if line == "EOF":
+            break                        # +1 (break)
+        handle.write(line)
+    return handle
+"""
+        func = self.factory.create_function_from_code(code, "file_processor")
 
         result = self.metric.calculate_function(func)
 
-        assert result == 3.0  # 1 (base) + 2 (excepcionales)
-
-        # Verificar interpretación
-        interpretation = self.metric.interpret(result)
-        assert isinstance(interpretation, str)
-        assert len(interpretation) > 0
+        assert result == 4.0  # 1 (base) + raise + return temprano + break
+        assert self.metric.interpret(result) == "Alta"
 
     def test_comparison_with_cyclomatic_complexity(self):
-        """Test comparando con complejidad ciclomática conceptualmente."""
-        # Función estructurada: baja complejidad esencial, puede tener alta ciclomática
-        structured_func = self.factory.create_simple_function("structured_complex")
-        structured_func.control_flow_elements = [
-            MockControlFlowElement("If", "check1", is_exceptional_flow=False),
-            MockControlFlowElement("If", "check2", is_exceptional_flow=False),
-            MockControlFlowElement("If", "check3", is_exceptional_flow=False),
-            MockControlFlowElement("For", "loop1", is_exceptional_flow=False),
-            MockControlFlowElement("While", "loop2", is_exceptional_flow=False),
-        ]  # Alta complejidad ciclomática, baja esencial
+        """Muchas ramas estructuradas no suben la complejidad esencial; los saltos sí."""
+        structured_code = """
+def structured_complex(a, b, c, items):
+    total = 0
+    if a:
+        total += 1
+    if b:
+        total += 2
+    if c:
+        total += 3
+    for item in items:
+        total += item
+    while total > 100:
+        total -= 10
+    return total
+"""
+        unstructured_code = """
+def unstructured_simple(items):
+    for item in items:
+        if item is None:
+            continue
+        if item < 0:
+            break
+        if item > 100:
+            return item
+    return None
+"""
+        structured = self.factory.create_function_from_code(structured_code, "structured_complex")
+        unstructured = self.factory.create_function_from_code(
+            unstructured_code, "unstructured_simple"
+        )
 
-        # Función no estructurada: alta complejidad esencial
-        unstructured_func = self.factory.create_simple_function("unstructured_simple")
-        unstructured_func.control_flow_elements = [
-            MockControlFlowElement("Return", "early1", is_exceptional_flow=True),
-            MockControlFlowElement("Break", "break1", is_exceptional_flow=True),
-            MockControlFlowElement("Continue", "continue1", is_exceptional_flow=True),
-        ]  # Baja complejidad ciclomática, alta esencial
-
-        structured_result = self.metric.calculate_function(structured_func)
-        unstructured_result = self.metric.calculate_function(unstructured_func)
+        structured_result = self.metric.calculate_function(structured)
+        unstructured_result = self.metric.calculate_function(unstructured)
 
         assert structured_result == 1.0  # Solo complejidad base
-        assert unstructured_result == 4.0  # 1 + 3 excepcionales
-
-        # La función no estructurada tiene mayor complejidad esencial
+        assert unstructured_result == 4.0  # 1 + continue + break + return temprano
         assert unstructured_result > structured_result
 
 
@@ -571,43 +564,34 @@ class TestEssentialComplexityIntegration:
     ],
 )
 def test_essential_complexity_calculation(exceptional_count, expected_complexity):
-    """Test parametrizado para verificar cálculo de complejidad esencial."""
-    factory = TestEntityFactory()
+    """Cada salto no estructurado suma 1 a la complejidad base."""
     metric = EssentialComplexityMetric()
 
-    func = factory.create_simple_function("test_func")
-    func.control_flow_elements = [
-        MockControlFlowElement("Break", f"exceptional_{i}", is_exceptional_flow=True)
-        for i in range(exceptional_count)
-    ]
+    result = metric.calculate_function(_function_with_jumps(exceptional_count))
 
-    result = metric.calculate_function(func)
     assert result == expected_complexity
 
 
 @pytest.mark.parametrize(
-    "is_exceptional,contributes_to_complexity",
+    "statement,contributes_to_complexity",
     [
-        (True, True),
-        (False, False),
+        ("raise ValueError(x)", True),
+        ("x = -x", False),
     ],
 )
-def test_exceptional_flow_contribution(is_exceptional, contributes_to_complexity):
-    """Test parametrizado para verificar contribución de elementos excepcionales."""
-    factory = TestEntityFactory()
-    metric = EssentialComplexityMetric()
+def test_exceptional_flow_contribution(statement, contributes_to_complexity):
+    """Solo los saltos no estructurados suman; las sentencias normales no."""
+    code = f"""
+def test_func(x):
+    if x < 0:
+        {statement}
+    return x
+"""
+    func = TestEntityFactory.create_function_from_code(code, "test_func")
 
-    func = factory.create_simple_function("test_func")
-    func.control_flow_elements = [
-        MockControlFlowElement("Element", "test_element", is_exceptional_flow=is_exceptional)
-    ]
+    result = EssentialComplexityMetric().calculate_function(func)
 
-    result = metric.calculate_function(func)
-
-    if contributes_to_complexity:
-        assert result == 2.0  # 1 (base) + 1 (excepcional)
-    else:
-        assert result == 1.0  # Solo base
+    assert result == (2.0 if contributes_to_complexity else 1.0)
 
 
 class TestEssentialComplexityAST:
@@ -832,132 +816,40 @@ class TestEssentialComplexityAdvancedEdgeCases:
         self.metric = EssentialComplexityMetric()
         self.factory = TestEntityFactory()
 
-    def test_function_with_empty_control_flow_list(self):
-        """Test función con lista de control flow vacía."""
-        func = self.factory.create_simple_function("empty_flow_func")
-        func.control_flow_elements = []
-
-        result = self.metric.calculate_function(func)
-
-        assert result == 1.0  # Solo complejidad base
-
-    def test_function_with_malformed_control_flow_elements(self):
-        """Test función con elementos de control flow mal formados."""
-        func = self.factory.create_simple_function("malformed_flow_func")
-
-        # Elementos sin atributo is_exceptional_flow
-        malformed_element = type("MalformedElement", (), {})()
-        func.control_flow_elements = [malformed_element]
-
-        try:
-            result = self.metric.calculate_function(func)
-            # Si no falla, debe devolver al menos complejidad base
-            assert result >= 1.0
-        except AttributeError:
-            # Es aceptable que falle con elementos mal formados
-            pass
-
-    def test_function_with_mixed_valid_invalid_elements(self):
-        """Test función con mezcla de elementos válidos e inválidos."""
-        func = self.factory.create_simple_function("mixed_elements_func")
-
-        valid_element = MockControlFlowElement("Break", "valid", is_exceptional_flow=True)
-        invalid_element = "not_an_element"
-        none_element = None
-
-        func.control_flow_elements = [valid_element, invalid_element, none_element]
-
-        try:
-            result = self.metric.calculate_function(func)
-            # Debe procesar solo elementos válidos
-            assert result >= 2.0  # 1 (base) + 1 (válido)
-        except (TypeError, AttributeError):
-            # Es aceptable que falle con elementos inválidos
-            pass
-
     def test_get_aggregated_value_with_complex_class_result(self):
-        """Test get_aggregated_value con resultado complejo de clase."""
-        cls = self.factory.create_class_with_methods(
-            class_name="ComplexResultClass", method_names=["low", "medium", "high"]
-        )
-
-        # Configurar métodos con diferentes complejidades
-        cls.methods[0].control_flow_elements = []  # Complejidad 1
-        cls.methods[1].control_flow_elements = [
-            MockControlFlowElement("Break", "break1", is_exceptional_flow=True),
-            MockControlFlowElement("Continue", "continue1", is_exceptional_flow=True),
-        ]  # Complejidad 3
-        cls.methods[2].control_flow_elements = [
-            MockControlFlowElement("Return", "return1", is_exceptional_flow=True),
-            MockControlFlowElement("Break", "break2", is_exceptional_flow=True),
-            MockControlFlowElement("Continue", "continue2", is_exceptional_flow=True),
-            MockControlFlowElement("Raise", "raise1", is_exceptional_flow=True),
-        ]  # Complejidad 5
+        """Para clases, el valor agregado es el máximo de sus métodos."""
+        cls = _class_with_jumps([0, 2, 4])  # Complejidades 1, 3 y 5
 
         aggregated = self.metric.get_aggregated_value(cls)
 
-        # Para clases, se usa el máximo en lugar de sumar estadísticas.
         assert aggregated == 5.0
 
     def test_class_with_methods_without_astroid_nodes(self):
-        """Test clase con métodos sin nodos AST."""
+        """Los métodos sin nodo AST aportan la complejidad base."""
         cls = self.factory.create_class_with_methods(
             class_name="NoASTClass", method_names=["method1", "method2"]
         )
-
-        # Remover nodos AST y configurar control_flow_elements
         for method in cls.methods:
             method.astroid_node = None
-            method.control_flow_elements = [
-                MockControlFlowElement("Break", "break", is_exceptional_flow=True)
-            ]
 
         result = self.metric.calculate_class(cls)
 
-        assert result is not None
         assert result["method_count"] == 2.0
-        assert result["average"] == 2.0  # 1 (base) + 1 (excepcional) por método
+        assert result["average"] == 1.0
+        assert result["max"] == 1.0
 
-    def test_function_calculate_with_both_ast_and_control_flow(self):
-        """Test función que tiene tanto AST como control_flow_elements."""
-        complex_code = """
-def both_sources_func(data):
-    for item in data:
-        if item < 0:
-            break           # Debería ser detectado por AST
-    return data
-"""
-        func = self.factory.create_function_from_code(complex_code, "both_sources_func")
-
-        # También agregar control_flow_elements manualmente
-        func.control_flow_elements = [
-            MockControlFlowElement("Continue", "manual", is_exceptional_flow=True)
-        ]
-
-        result = self.metric.calculate_function(func)
-
-        # Debe priorizar análisis AST sobre control_flow_elements
-        assert result >= 1.0
-
-    def test_performance_with_large_control_flow_list(self):
-        """Test rendimiento con lista grande de elementos de control flow."""
+    def test_performance_with_many_unstructured_jumps(self):
+        """Una función con muchos saltos se analiza en tiempo razonable."""
         import time
 
-        func = self.factory.create_simple_function("large_flow_func")
-
-        # Crear lista muy grande de elementos
-        func.control_flow_elements = [
-            MockControlFlowElement("Break", f"break_{i}", is_exceptional_flow=True)
-            for i in range(10000)
-        ]
+        func = _function_with_jumps(500)
 
         start_time = time.time()
         result = self.metric.calculate_function(func)
-        end_time = time.time()
+        elapsed = time.time() - start_time
 
-        # Debe completarse en tiempo razonable
-        assert (end_time - start_time) < 1.0
-        assert result == 10001.0  # 1 (base) + 10000 (excepcionales)
+        assert elapsed < 1.0
+        assert result == 501.0  # 1 (base) + 500 raise
 
     def test_polymorphic_dispatch_edge_cases(self):
         """Test dispatch polimórfico con casos edge."""
@@ -1009,32 +901,12 @@ class TestEssentialComplexityErrorHandling:
         self.metric = EssentialComplexityMetric()
         self.factory = TestEntityFactory()
 
-    def test_function_with_none_astroid_node(self):
-        """Test función con astroid_node = None."""
-        func = self.factory.create_simple_function("none_ast_func")
-        func.astroid_node = None
-        func.control_flow_elements = [
-            MockControlFlowElement("Break", "fallback", is_exceptional_flow=True)
-        ]
-
-        result = self.metric.calculate_function(func)
-
-        # Debe usar control_flow_elements como fallback
-        assert result == 2.0  # 1 (base) + 1 (excepcional)
-
-    def test_function_missing_both_sources(self):
-        """Test función sin nodo AST ni control_flow_elements."""
-        func = self.factory.create_simple_function("missing_sources_func")
+    def test_function_without_astroid_node(self):
+        """Sin nodo AST, la función solo tiene la complejidad base."""
+        func = self.factory.create_simple_function("no_ast_func")
         func.astroid_node = None
 
-        # Remover control_flow_elements
-        if hasattr(func, "control_flow_elements"):
-            delattr(func, "control_flow_elements")
-
-        result = self.metric.calculate_function(func)
-
-        # Debe devolver complejidad base
-        assert result == 1.0
+        assert self.metric.calculate_function(func) == 1.0
 
     def test_class_with_none_methods(self):
         """Test clase con methods = None."""
@@ -1065,27 +937,6 @@ class TestEssentialComplexityErrorHandling:
 
         assert result is None
 
-    def test_control_flow_elements_with_wrong_types(self):
-        """Test control_flow_elements con tipos incorrectos."""
-        func = self.factory.create_simple_function("wrong_types_func")
-
-        # Lista con tipos incorrectos
-        func.control_flow_elements = [
-            "string_element",
-            123,
-            {"type": "dict"},
-            None,
-            MockControlFlowElement("Valid", "valid", is_exceptional_flow=True),
-        ]
-
-        try:
-            result = self.metric.calculate_function(func)
-            # Debe procesar solo elementos válidos
-            assert result >= 2.0  # 1 (base) + 1 (válido mínimo)
-        except (TypeError, AttributeError):
-            # Es aceptable que falle con tipos incorrectos
-            pass
-
     def test_ast_analysis_exception_handling(self):
         """Test manejo de excepciones durante análisis AST."""
         from unittest.mock import Mock
@@ -1108,72 +959,20 @@ class TestEssentialComplexityErrorHandling:
 
 
 @pytest.mark.parametrize(
-    "ast_has_exception,control_flow_count,expected_complexity",
+    "method_jumps,expected_high_count",
     [
-        (True, 0, 2.0),  # Solo AST con 1 elemento excepcional
-        (False, 2, 3.0),  # Solo control_flow con 2 elementos excepcionales
-        (True, 3, 2.0),  # AST tiene prioridad sobre control_flow
+        ([0, 1, 2], 0),  # Complejidades 1, 2, 3: ninguna >= 4
+        ([0, 3, 4], 2),  # Complejidades 1, 4, 5: dos >= 4
+        ([3, 3, 3], 3),  # Todas 4
+        ([5, 7, 9], 3),  # Todas altas
     ],
 )
-def test_priority_between_ast_and_control_flow(
-    ast_has_exception, control_flow_count, expected_complexity
-):
-    """Test parametrizado para verificar prioridad entre AST y control_flow."""
-    factory = TestEntityFactory()
+def test_high_essential_methods_count(method_jumps, expected_high_count):
+    """Cuenta los métodos con complejidad esencial alta (>= umbral medium, 4)."""
     metric = EssentialComplexityMetric()
 
-    if ast_has_exception:
-        # Código con elemento excepcional
-        code = """
-def priority_test_func(x):
-    if x < 0:
-        return None     # +1 (excepcional)
-    return x
-"""
-        func = factory.create_function_from_code(code, "priority_test_func")
-    else:
-        # Función simple sin AST excepcional
-        func = factory.create_simple_function("priority_test_func")
-        func.astroid_node = None  # Forzar uso de control_flow
+    result = metric.calculate_class(_class_with_jumps(method_jumps))
 
-    # Configurar control_flow_elements
-    func.control_flow_elements = [
-        MockControlFlowElement("Break", f"break_{i}", is_exceptional_flow=True)
-        for i in range(control_flow_count)
-    ]
-
-    result = metric.calculate_function(func)
-    assert result == expected_complexity
-
-
-@pytest.mark.parametrize(
-    "method_complexities,expected_high_count",
-    [
-        ([1.0, 2.0, 3.0], 0),  # Ninguno >= 4
-        ([1.0, 4.0, 5.0], 2),  # Dos >= 4
-        ([4.0, 4.0, 4.0], 3),  # Todos >= 4
-        ([6.0, 8.0, 10.0], 3),  # Todos altos
-    ],
-)
-def test_high_essential_methods_count(method_complexities, expected_high_count):
-    """Test parametrizado para contar métodos con alta complejidad esencial."""
-    factory = TestEntityFactory()
-    metric = EssentialComplexityMetric()
-
-    cls = factory.create_class_with_methods(
-        class_name="HighEssentialTestClass",
-        method_names=[f"method_{i}" for i in range(len(method_complexities))],
-    )
-
-    # Configurar cada método para tener la complejidad deseada
-    for i, complexity in enumerate(method_complexities):
-        exceptional_count = int(complexity - 1)  # complexity = 1 + exceptional_count
-        cls.methods[i].control_flow_elements = [
-            MockControlFlowElement("Break", f"break_{j}", is_exceptional_flow=True)
-            for j in range(exceptional_count)
-        ]
-
-    result = metric.calculate_class(cls)
     assert result["high_essential_methods"] == expected_high_count
 
 

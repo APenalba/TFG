@@ -169,7 +169,7 @@ class NestedComprehensionDepthMetric(BaseMetric):
             "max_depth": max(method_depths),
             "average_depth": sum(method_depths) / len(method_depths),
             "method_count": float(len(cls.methods)),
-            "methods_with_nested": len([d for d in method_depths if d > 1]),
+            "methods_with_nested": float(sum(1 for d in method_depths if d > 1)),
         }
 
         return result

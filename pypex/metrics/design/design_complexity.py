@@ -251,13 +251,11 @@ class DesignComplexityMetric(BaseMetric):
             contains_call = _call_containment([node])
         if isinstance(node, _TRY_NODES):
             return self._try_decision_points(node, contains_call)
-        branches = _branch_count(node)
-        if not branches:
-            return 0
-        if contains_call.get(id(node), False):
-            return branches
-        # Un and/or sin llamadas cuenta si es la condición que decide una llamada
-        return branches if governed and isinstance(node, nodes.BoolOp) else 0
+        # Cuenta si contiene llamadas o si es un and/or sin llamadas que es la condición
+        # que decide una llamada
+        governs_call = governed and isinstance(node, nodes.BoolOp)
+        counts = contains_call.get(id(node), False) or governs_call
+        return _branch_count(node) if counts else 0
 
     @staticmethod
     def _try_decision_points(
@@ -273,10 +271,6 @@ class DesignComplexityMetric(BaseMetric):
             if protected_calls or contains_call.get(id(handler), False)
         )
 
-    def _contains_call(self, node: nodes.NodeNG) -> bool:
-        """Indica si el subárbol contiene una llamada, sin entrar en funciones o clases anidadas."""
-        return _call_containment([node]).get(id(node), False)
-
     def calculate_class(self, cls: Class) -> dict[str, float]:
         """Calcula estadísticas de complejidad de diseño para una clase."""
         logger.debug(f"Calculando complejidad de diseño para clase: {cls.name}")
@@ -289,17 +283,10 @@ class DesignComplexityMetric(BaseMetric):
                 "methods_with_calls": 0.0,
             }
 
-        method_designs = []
-
-        for method in cls.methods:
-            method_design = self.calculate_function(method)
-            method_designs.append(method_design)
-
-        result = {
+        method_designs = [self.calculate_function(method) for method in cls.methods]
+        return {
             "average": sum(method_designs) / len(method_designs),
             "max": max(method_designs),
             "method_count": float(len(cls.methods)),
-            "methods_with_calls": len([d for d in method_designs if d > 1.0]),
+            "methods_with_calls": float(sum(1 for d in method_designs if d > 1.0)),
         }
-
-        return result

@@ -4,6 +4,7 @@ Este módulo proporciona clases y funciones de utilidad para crear tests
 consistentes y mantenibles para todas las métricas de PyPex.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,6 +24,25 @@ class CodeSample:
     expected_complexity: float
     edge_case: bool = False
     error_expected: bool = False
+
+
+def use_instance_attributes(method: Function, attributes: Iterable[str] | None) -> Function:
+    """Da a ``method`` un nodo AST real cuyo cuerpo lee ``attributes`` de ``self``.
+
+    Las métricas extraen los atributos de instancia accedidos del AST, así que los tests
+    describen el método con código real. ``None`` deja el método sin nodo AST (no se
+    puede saber qué atributos usa).
+
+    Returns:
+        Function: El mismo ``method``, para encadenar.
+    """
+    if attributes is None:
+        method.astroid_node = None
+        return method
+    body = "".join(f"    self.{attr}\n" for attr in sorted(attributes)) or "    return None\n"
+    name = method.name if method.name.isidentifier() else "method"
+    method.astroid_node = astroid.parse(f"def {name}(self):\n{body}").body[0]
+    return method
 
 
 class TestEntityFactory:
@@ -46,9 +66,6 @@ class TestEntityFactory:
         function.parameters = parameters or []
         function.calls = calls or set()
         function.node = None  # No necesitamos AST real para tests unitarios
-        # Agregar atributos para métricas de Halstead
-        function.operators_count = {}
-        function.operands_count = {}
         # Agregar atributos para métricas de comprensión
         function.comprehensions = []
         # Agregar atributos para métricas de manejo de excepciones
@@ -146,7 +163,6 @@ class TestEntityFactory:
                 name=method_name, if_count=if_count, loop_count=0
             )
             method.is_method = True
-            method.accessed_instance_attributes = attributes or {"attr1"}
             methods.append(method)
 
         cls.methods = methods

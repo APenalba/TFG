@@ -285,7 +285,7 @@ class LinesOfCodeMetric(BaseMetric):
             "class_sloc": float(class_sloc),
             "methods_sloc": float(total_methods_sloc),
             "avg_method_sloc": avg_method_sloc,
-            "max_method_sloc": max_method_sloc,
+            "max_method_sloc": float(max_method_sloc),
             "documentation_lines": float(class_dloc),
             "comment_lines": float(class_cloc),
             "blank_lines": float(class_blank),
