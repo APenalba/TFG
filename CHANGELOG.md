@@ -7,6 +7,14 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Cambiado
+
+- **Reporte HTML**: nuevo diseño con vistas de *Análisis* y *Metodología*, tema claro por defecto y
+  oscuro opcional, tabla de archivos filtrable y ordenable, puntos críticos enlazados y cajón
+  lateral en móvil. Las alertas por entidad usan la misma clasificación que la puntuación. Se
+  eliminan los iconos SVG de `pypex/assets` y los atajos de teclado anteriores; queda `/` para
+  buscar archivos.
+
 ## [1.1.0] - 2026-12-07
 
 ### Corregido

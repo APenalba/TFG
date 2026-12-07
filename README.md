@@ -494,16 +494,16 @@ pypex analyze --format html --output reporte.html ./proyecto
 
 Genera un único archivo `.html` autocontenido (requiere `--output` o `output_path`; estilos, scripts e iconos incrustados; no carga recursos externos). Contenido:
 
-- **Barra lateral** con tres paneles: explorador con el árbol jerárquico de paquetes y módulos y búsqueda en tiempo real; navegación entre las secciones del análisis; y documentación de métricas.
-- **Resumen del proyecto** con indicadores clave: archivos totales, exitosos y fallidos, líneas de código, tasa de éxito, entidades y errores críticos.
-- **Calidad básica y avanzada**: puntuación y recomendaciones según el perfil de umbrales (ver [Perfiles](#perfiles-de-umbrales)), con una ayuda contextual en cada bloque.
+- **Barra superior** con el proyecto, el selector entre *Análisis* y *Metodología*, el perfil de umbrales activo, la puntuación y el cambio de tema (claro por defecto; el oscuro se recuerda en el navegador).
+- **Barra lateral** con la navegación de la vista activa y el árbol de paquetes y módulos con búsqueda (`/` la enfoca). Por debajo de 960 px se convierte en un cajón que se abre con el botón de menú y se cierra con `Esc`.
+- **Resumen**: archivos analizados y fallidos, líneas de código, entidades, entidades con problemas, errores críticos y métricas del proyecto, con una explicación desplegable de cómo se calcula la puntuación según el perfil (ver [Perfiles](#perfiles-de-umbrales)).
   La puntuación básica es el porcentaje de funciones, métodos y clases sin ninguna métrica en nivel alto (valor ≥ umbral `medium` del perfil, con la escala propia de clases y módulos en `lines_of_code`); una entidad con varias métricas altas cuenta una vez. Cada error crítico resta 10 puntos (máximo 50).
   La puntuación avanzada (score crítico) tiene la misma base, pero pondera cada entidad por su peor nivel: 1 si alguna métrica llega al umbral `high` y 0.5 si solo llega al `medium`. Con los mismos umbrales nunca es menor que la básica y coincide con ella cuando todos los problemas son muy altos.
   Las funciones y métodos se evalúan con todas las métricas; las clases, solo con las de clase (`lcom4`, `advanced_coupling` y `lines_of_code`), porque el resto solo resumen sus métodos y señalarían dos veces el mismo problema.
-- **Rendimiento del análisis** y **métricas de proyecto**.
-- **Detalle por módulo, clase y función** con el valor de cada métrica.
-- **Documentación integrada de las 16 métricas**, con umbrales y ejemplos.
-- **Atajos de teclado**: `Ctrl/Cmd+F` busca módulos, `Ctrl/Cmd+B` muestra u oculta la barra lateral, `Ctrl/Cmd+1/2/3` cambia de panel, `Alt+A` abre el análisis, `Ctrl/Cmd+M` abre la documentación de métricas, `?` muestra la ayuda y `Esc` cierra los diálogos.
+- **Puntos críticos**: las entidades con peores valores, que enlazan con su archivo, y las alertas por métrica.
+- **Archivos**: tabla filtrable por estado (todos, con problemas, sin problemas, fallidos) y por ruta, y ordenable por nombre, SLOC, entidades, complejidad máxima y alertas. Cada archivo se despliega con el detalle de sus clases, métodos y funciones; los valores en nivel alto o muy alto se marcan en la propia celda.
+- **Recomendaciones** agrupadas por prioridad.
+- **Metodología**: las 16 métricas por categoría, con su cálculo, los umbrales del perfil activo y ejemplos verificados.
 
 El [reporte del propio PyPex](https://apenalba.github.io/TFG) se genera con este formato mediante el workflow `.github/workflows/pages.yml`.
 
@@ -670,13 +670,15 @@ pypex/
 │   ├── console_reporter.py  # Salida en consola
 │   ├── json_reporter.py     # Exportación JSON
 │   └── html/                # Informe HTML
-│       ├── html_reporter.py, html_renderer.py, html_formatter.py
+│       ├── html_reporter.py           # Punto de entrada: modelo → página
+│       ├── view_model.py              # Datos ya clasificados para la vista
+│       ├── page_layout.py             # Barra superior, barra lateral y vistas
+│       ├── html_renderer.py, html_formatter.py, icons.py
 │       ├── package_organizer.py       # Árbol jerárquico de paquetes
-│       ├── metrics_documentation.py   # Documentación de métricas
-│       ├── static_assets.py, svg_icons.py
+│       ├── metrics_documentation.py   # Vista de metodología
+│       ├── static_assets.py
 │       └── static/                    # styles.css y scripts.js incrustados en el informe
 │
-├── assets/                  # Iconos SVG del explorador
 ├── services/
 │   ├── config_service.py    # Configuración (singleton)
 │   └── logging_service.py   # Logging
