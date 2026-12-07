@@ -562,5 +562,130 @@ def test_function(x, y):
     )
 
 
+def _cognitive_of(code: str, name: str) -> float:
+    return CognitiveComplexity().calculate_function(
+        TestEntityFactory.create_function_from_code(code, name)
+    )
+
+
+class TestCognitiveDirectRecursion:
+    """La recursión directa suma +1 (incremento fundamental, SonarSource)."""
+
+    def test_recursive_function_by_name(self):
+        code = """
+def fact(n):
+    if n <= 1:
+        return 1
+    return n * fact(n - 1)
+"""
+        assert _cognitive_of(code, "fact") == 2.0  # if +1, recursión +1
+
+    def test_recursion_counts_once_per_function(self):
+        code = """
+def fib(n):
+    return fib(n - 1) + fib(n - 2)
+"""
+        assert _cognitive_of(code, "fib") == 1.0
+
+    def test_recursion_inside_lambda_counts(self):
+        code = """
+def walk(tree):
+    return list(map(lambda child: walk(child), tree))
+"""
+        assert _cognitive_of(code, "walk") == 1.0
+
+    def test_decorated_function_is_still_recursive(self):
+        code = """
+import functools
+
+@functools.lru_cache
+def fib(n):
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+"""
+        assert _cognitive_of(code, "fib") == 2.0  # expresión condicional +1, recursión +1
+
+    @pytest.mark.parametrize("receiver", ["self", "this"])
+    def test_method_calling_itself_through_its_receiver(self, receiver):
+        code = f"""
+class Tree:
+    def walk({receiver}, node):
+        for child in node.children:
+            {receiver}.walk(child)
+"""
+        assert _cognitive_of(code, "walk") == 2.0  # for +1, recursión +1
+
+    def test_classmethod_and_class_name_receivers(self):
+        code = """
+class Tree:
+    @classmethod
+    def build(cls, depth):
+        return cls.build(depth - 1)
+
+    @staticmethod
+    def count(node):
+        return Tree.count(node)
+"""
+        assert _cognitive_of(code, "build") == 1.0
+        assert _cognitive_of(code, "count") == 1.0
+
+    def test_staticmethod_first_parameter_is_not_a_receiver(self):
+        code = """
+class Tree:
+    @staticmethod
+    def count(node):
+        return node.count(node)
+"""
+        assert _cognitive_of(code, "count") == 0.0
+
+    def test_method_calling_bare_name_is_not_recursive(self):
+        # Dentro de un método, ``walk()`` no ve el ámbito de clase: llama a otra función
+        code = """
+def walk():
+    return 1
+
+class Tree:
+    def walk(self):
+        return walk()
+"""
+        assert _cognitive_of(code, "walk") == 0.0
+
+    def test_other_objects_methods_are_not_recursive(self):
+        code = """
+class Tree:
+    def walk(self, other):
+        return other.walk() + self.left.walk()
+"""
+        assert _cognitive_of(code, "walk") == 0.0
+
+    def test_shadowed_name_is_not_recursive(self):
+        code = """
+def handler(event):
+    handler = event.callback
+    return handler()
+"""
+        assert _cognitive_of(code, "handler") == 0.0
+
+    def test_nested_function_with_same_name_is_not_recursion_of_outer(self):
+        code = """
+def outer(x):
+    def inner(y):
+        return inner(y - 1)
+    return inner(x)
+"""
+        assert _cognitive_of(code, "outer") == 0.0
+        assert _cognitive_of(code, "inner") == 1.0
+
+    def test_calling_another_function_is_not_recursive(self):
+        code = """
+def a():
+    return b()
+
+def b():
+    return a()
+"""
+        # La recursión indirecta no se detecta
+        assert _cognitive_of(code, "a") == 0.0
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

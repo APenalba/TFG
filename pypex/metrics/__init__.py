@@ -38,6 +38,7 @@ from pypex.metrics.base import (
     MetricNotFoundError,
 )
 from pypex.metrics.cohesion.lcom4 import LCOM4
+from pypex.metrics.complexity.abc_metric import ABCMetric
 from pypex.metrics.complexity.cognitive import CognitiveComplexity
 from pypex.metrics.complexity.comprehension_complexity import (
     ComprehensionComplexityMetric,
@@ -89,6 +90,7 @@ __all__ = [
     "ExceptionHandlingComplexityMetric",
     "GeneratorComplexityMetric",
     "HalsteadMetric",
+    "ABCMetric",
     "DesignComplexityMetric",
     "InheritanceDepthMetric",
     "LCOM4",

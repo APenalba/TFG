@@ -14,13 +14,21 @@ from pypex.services.logging_service import get_logger
 logger = get_logger(__name__)
 
 
+# Clases de parámetro que nunca reciben la instancia ni la clase: ``*self``, ``**cls`` y
+# los de solo palabra clave (``def m(*, self=None)``).
+_NON_RECEIVER_FLAGS = ("is_variadic_positional", "is_variadic_keyword", "is_keyword_only")
+
+
 def _is_receiver_parameter(parameter) -> bool:
-    """Indica si el parámetro es el receptor ``self``/``cls`` (no ``*self`` ni ``**cls``)."""
+    """Indica si el parámetro es el receptor ``self``/``cls``.
+
+    Python solo pasa el receptor como primer argumento posicional, así que un ``self`` o
+    ``cls`` variádico (``*self``, ``**cls``) o de solo palabra clave (``*, cls=None``)
+    es un parámetro más de la interfaz.
+    """
     name = parameter.name if hasattr(parameter, "name") else str(parameter)
-    is_variadic = getattr(parameter, "is_variadic_positional", False) or getattr(
-        parameter, "is_variadic_keyword", False
-    )
-    return not is_variadic and name in ("self", "cls")
+    is_positional = not any(getattr(parameter, flag, False) for flag in _NON_RECEIVER_FLAGS)
+    return is_positional and name in ("self", "cls")
 
 
 class ParameterCountMetric(BaseMetric):

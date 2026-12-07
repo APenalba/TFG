@@ -1,10 +1,9 @@
 """Módulo para calcular métricas de acoplamiento Fan-In y Fan-Out."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from pypex.metrics._ast_utils import iter_module_functions
 from pypex.metrics.base import BaseMetric, aggregate_with_keys
 from pypex.parser.code_entities import (
     Class,
@@ -39,24 +38,41 @@ class _Entry(NamedTuple):
     module: Module
     class_qualname: str | None  # None en las funciones de módulo
     function: Function
+    # Definición repetida de un nombre ya definido en el mismo ámbito (clave ``#n``)
+    is_redefinition: bool = False
 
 
 def _collect_entries(modules: list[Module]) -> list[_Entry]:
-    """Funciones y métodos (incluidos los de clases anidadas) de ``modules``, en orden."""
+    """Funciones y métodos (incluidos los de clases anidadas) de ``modules``, en orden.
+
+    Cada definición es una entidad con clave propia: si un nombre se repite en el mismo
+    ámbito (getter y setter de un ``@property``, ``@overload`` o redefiniciones), la
+    primera conserva la clave canónica y las siguientes la reciben con el sufijo ``#n``
+    (``mod::C.x#2``) y se marcan como redefinición, así ninguna se pierde en el grafo de
+    llamadas.
+    """
     entries: list[_Entry] = []
+    seen: Counter[str] = Counter()
+
+    def add(module_id: str, module: Module, class_qualname: str | None, func: Function) -> None:
+        qualname = f"{class_qualname}.{func.name}" if class_qualname else func.name
+        key = f"{module_id}::{qualname}"
+        seen[key] += 1
+        count = seen[key]
+        unique_key = key if count == 1 else f"{key}#{count}"
+        entries.append(_Entry(unique_key, module_id, module, class_qualname, func, count > 1))
 
     def add_class(module_id: str, module: Module, cls: Class, prefix: str) -> None:
         class_qualname = f"{prefix}{cls.name}"
         for method in cls.methods:
-            key = f"{module_id}::{class_qualname}.{method.name}"
-            entries.append(_Entry(key, module_id, module, class_qualname, method))
+            add(module_id, module, class_qualname, method)
         for inner in cls.inner_classes:
             add_class(module_id, module, inner, f"{class_qualname}.")
 
     for module in modules:
         module_id = str(module.path) if module.path else module.name
         for func in module.functions:
-            entries.append(_Entry(f"{module_id}::{func.name}", module_id, module, None, func))
+            add(module_id, module, None, func)
         for cls in module.classes:
             add_class(module_id, module, cls, "")
 
@@ -111,7 +127,13 @@ class _CallGraphIndex:
     )
 
     def add(self, entry: _Entry) -> None:
-        """Indexa una entidad por su qname de Astroid y por sus nombres calificados."""
+        """Indexa una entidad por su qname de Astroid y por sus nombres calificados.
+
+        Las redefiniciones no se indexan: las llamadas por un nombre repetido se
+        resuelven siempre a su primera definición en vez de volverse ambiguas.
+        """
+        if entry.is_redefinition:
+            return
         qname = _astroid_qname(entry.function)
         if qname:
             self.by_qname[qname].add(entry.key)
@@ -345,7 +367,11 @@ class FanInOutMetric(BaseMetric):
         Returns:
             Dict[str, Set[str]]: Para cada entidad, el conjunto de entidades que la llaman.
         """
-        entries = _collect_entries(modules)
+        return self._call_graph_for_entries(_collect_entries(modules))
+
+    @staticmethod
+    def _call_graph_for_entries(entries: list[_Entry]) -> dict[str, set[str]]:
+        """Grafo de llamadas (Fan-In) entre las entidades de ``entries``."""
         index = _CallGraphIndex()
         for entry in entries:
             index.add(entry)
@@ -459,8 +485,7 @@ class FanInOutMetric(BaseMetric):
             "inheritance_coupling": float(_inheritance_coupling(module)),
         }
         # Fan-In real: llamadas entre entidades del propio módulo
-        call_graph = self._build_call_graph_for_modules([module])
-        return self._coupling_summary(self._module_fan_outs(module), structural, call_graph)
+        return self._entries_summary(_collect_entries([module]), structural)
 
     def calculate_project(self, project: Project) -> dict[str, float]:
         """Calcula estadísticas de acoplamiento Fan-In/Fan-Out a nivel de proyecto.
@@ -484,13 +509,20 @@ class FanInOutMetric(BaseMetric):
             ),
             "module_count": float(len(modules)),
         }
-        fan_outs = [fan_out for module in modules for fan_out in self._module_fan_outs(module)]
         # Fan-In real: llamadas resueltas entre todas las entidades del proyecto
-        return self._coupling_summary(fan_outs, structural, self._build_call_graph(project))
+        return self._entries_summary(_collect_entries(modules), structural)
 
-    def _module_fan_outs(self, module: Module) -> list[float]:
-        """Fan-Out de las funciones del módulo y después de los métodos de sus clases."""
-        return [self.calculate_function(function) for function in iter_module_functions(module)]
+    def _entries_summary(
+        self, entries: list[_Entry], structural: dict[str, float]
+    ) -> dict[str, float]:
+        """Resultado de módulo o proyecto a partir de sus funciones y métodos.
+
+        El Fan-Out y el Fan-In salen de las mismas entidades (incluidos los métodos de
+        clases anidadas y las definiciones con nombre repetido), así que ``entity_count``
+        coincide con los nodos del grafo de llamadas.
+        """
+        fan_outs = [self.calculate_function(entry.function) for entry in entries]
+        return self._coupling_summary(fan_outs, structural, self._call_graph_for_entries(entries))
 
     def _coupling_summary(
         self,

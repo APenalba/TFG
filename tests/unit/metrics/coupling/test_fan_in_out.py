@@ -717,6 +717,68 @@ class TestFanInOutCallGraph:
         graph = self.metric._build_call_graph_for_modules([Module(name="mod", classes=[outer])])
         assert set(graph) == {"mod::Outer.n", "mod::Outer.Inner.m"}
 
+    def test_inner_class_methods_count_in_fan_out_and_entity_count(self):
+        inner = Class(name="Inner", methods=[Function(name="m", calls={"a", "b", "c"})])
+        outer = Class(
+            name="Outer", methods=[Function(name="n", calls={"x"})], inner_classes=[inner]
+        )
+        module = Module(name="mod", classes=[outer])
+
+        result = self.metric.calculate_module(module)
+        assert result["entity_count"] == 2.0
+        assert result["max_fan_out"] == 3.0
+        assert result["avg_coupling"] == 2.0
+        # Fan-In y Fan-Out se calculan sobre las mismas entidades
+        assert result["entity_count"] == len(self.metric._build_call_graph_for_modules([module]))
+
+        project = self.metric.calculate_project(Project(name="p", modules=[module]))
+        assert project["entity_count"] == 2.0
+        assert project["max_fan_out"] == 3.0
+
+    def test_duplicate_names_keep_one_graph_node_per_definition(self):
+        (module,) = _parse_modules(
+            (
+                "m",
+                """
+                class C:
+                    @property
+                    def x(self):
+                        return self._x
+                    @x.setter
+                    def x(self, value):
+                        self._x = value
+                    def use(self):
+                        return self.x()
+
+                def f():
+                    return 1
+                def f():
+                    return 2
+                def main():
+                    return f()
+                """,
+            )
+        )
+        graph = self.metric._build_call_graph_for_modules([module])
+        assert set(graph) == {
+            "m::C.x",
+            "m::C.x#2",
+            "m::C.use",
+            "m::f",
+            "m::f#2",
+            "m::main",
+        }
+        # El nombre repetido se resuelve a la primera definición, no a la última
+        assert graph["m::C.x"] == {"m::C.use"}
+        assert graph["m::C.x#2"] == set()
+        assert graph["m::f"] == {"m::main"}
+        assert graph["m::f#2"] == set()
+
+        result = self.metric.calculate_module(module)
+        assert result["entity_count"] == 6.0
+        assert result["entity_count"] == len(graph)
+        assert result["total_fan_in"] == 2.0
+
     def test_calculate_project_reports_fan_in_and_fan_out(self):
         modules = _parse_modules(
             (

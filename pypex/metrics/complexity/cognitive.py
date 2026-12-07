@@ -9,12 +9,66 @@ from pypex.metrics._ast_utils import (
     _NESTED_DEF_NODES,
     is_elif_branch,
     iter_function_body,
+    walk_function_body,
 )
 from pypex.metrics.base import BaseMetric
 from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+
+def _method_receivers(func_node: astroid_nodes.FunctionDef) -> set[str]:
+    """Nombres con los que un método se llama a sí mismo: su primer parámetro y su clase.
+
+    ``@staticmethod`` no recibe instancia ni clase, así que solo cuenta el nombre de la
+    clase (``Clase.metodo()``).
+    """
+    receivers = {func_node.parent.name}
+    positional = [*func_node.args.posonlyargs, *(func_node.args.args or [])]
+    if positional and func_node.type != "staticmethod":
+        receivers.add(positional[0].name)
+    return receivers
+
+
+def _calls_itself(call: astroid_nodes.Call, func_node: astroid_nodes.FunctionDef) -> bool:
+    """Indica si ``call`` es una llamada directa de la función ``func_node`` a sí misma.
+
+    En una función, ``nombre()`` solo es recursiva si el nombre se resuelve a la propia
+    definición (no a una variable o función local que la oculte). En un método,
+    ``nombre()`` no lo es (el ámbito de clase no es visible): solo ``self.nombre()``,
+    ``cls.nombre()`` o ``Clase.nombre()``.
+    """
+    if isinstance(func_node.parent, astroid_nodes.ClassDef):
+        return _is_receiver_call(call.func, func_node)
+    return _is_name_call(call.func, func_node)
+
+
+def _is_receiver_call(callee: astroid_nodes.NodeNG, func_node: astroid_nodes.FunctionDef) -> bool:
+    """``self.<nombre>``, ``cls.<nombre>`` o ``Clase.<nombre>`` del propio método."""
+    match callee:
+        case astroid_nodes.Attribute(expr=astroid_nodes.Name(name=receiver), attrname=attrname):
+            return attrname == func_node.name and receiver in _method_receivers(func_node)
+        case _:
+            return False
+
+
+def _is_name_call(callee: astroid_nodes.NodeNG, func_node: astroid_nodes.FunctionDef) -> bool:
+    """``<nombre>`` que se resuelve a la propia definición de la función."""
+    if not isinstance(callee, astroid_nodes.Name) or callee.name != func_node.name:
+        return False
+    _, definitions = callee.lookup(callee.name)
+    return func_node in definitions
+
+
+def _is_directly_recursive(func_node: astroid_nodes.NodeNG) -> bool:
+    """Indica si una función o método se llama directamente a sí mismo en su cuerpo."""
+    if not isinstance(func_node, astroid_nodes.FunctionDef):  # incluye AsyncFunctionDef
+        return False
+    return any(
+        isinstance(node, astroid_nodes.Call) and _calls_itself(node, func_node)
+        for node in walk_function_body(func_node)
+    )
 
 
 class CognitiveComplexity(BaseMetric):
@@ -45,6 +99,9 @@ class CognitiveComplexity(BaseMetric):
     ### Incremento fundamental (+1):
     - cada secuencia de operadores booleanos iguales leída de izquierda a derecha:
       `a and b and c` → +1, `a and b or c` → +2, `a and (b or c) and d` → +3
+    - la recursión directa: +1 (una sola vez) si la función se llama a sí misma por su
+      nombre, o un método mediante `self.<nombre>()`, `cls.<nombre>()` o
+      `Clase.<nombre>()`. La recursión indirecta (`a` → `b` → `a`) no se detecta.
 
     ### Estructuras que incrementan el anidamiento de su cuerpo:
     - `if` / `elif` / `else`, expresión condicional y lambdas en línea
@@ -318,9 +375,11 @@ class CognitiveComplexity(BaseMetric):
         logger.debug(f"Calculando complejidad cognitiva para función: {function.name}")
 
         # Calcular directamente desde el nodo AST si está disponible
-        if function.astroid_node is not None:
-            complexity = self._sum_nodes(iter_function_body(function.astroid_node), 0)
-            return float(complexity)
+        node = function.astroid_node
+        if node is not None:
+            complexity = self._sum_nodes(iter_function_body(node), 0)
+            # Recursión directa: incremento fundamental (SonarSource)
+            return float(complexity + _is_directly_recursive(node))
 
         # Fallback: función sin AST detectable
         logger.debug(f"No hay nodo AST disponible para {function.name}")
