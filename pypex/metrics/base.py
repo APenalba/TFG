@@ -24,6 +24,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from typing import ClassVar, TypeGuard
 
+from pypex.metrics._memo import memoize_metric_methods
 from pypex.metrics.thresholds import get_threshold_config
 from pypex.parser.code_entities import (
     Class,
@@ -126,7 +127,19 @@ class IMetric(ABC):
         get_thresholds: Obtiene umbrales configurados
         interpret: Interpreta valores usando umbrales
         get_aggregated_value: Obtiene valor simple para comparación
+
+    Note:
+        ``calculate_function``, ``calculate_class`` y ``calculate_module`` de cada
+        subclase se memoizan automáticamente por entidad, pero solo dentro de
+        ``memoization_scope()`` (ver ``pypex.metrics._memo``); fuera de él calculan
+        siempre de nuevo.
     """
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        """Envuelve los ``calculate_*`` de la subclase con la memoización acotada."""
+        super().__init_subclass__(**kwargs)
+        for name, method in memoize_metric_methods(vars(cls)).items():
+            setattr(cls, name, method)
 
     @property
     @abstractmethod
