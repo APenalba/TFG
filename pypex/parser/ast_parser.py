@@ -119,13 +119,19 @@ class ASTParser(IASTParser):
         return source
 
     def parse_with_astroid(
-        self, file_path: str | Path, source: str | None = None
+        self,
+        file_path: str | Path,
+        source: str | None = None,
+        project_root: str | Path | None = None,
     ) -> astroid.nodes.Module:
         """Parsea un archivo Python usando astroid para análisis más avanzados.
 
         Args:
             file_path: Ruta al archivo a parsear.
             source: Código fuente ya leído (``read_source``); si se omite se lee de disco.
+            project_root: Raíz del proyecto analizado. Da nombre a los módulos fuera de
+                un paquete clásico (p. ej. paquetes de espacio de nombres PEP 420) con su
+                ruta relativa, para que los imports entre módulos del proyecto se resuelvan.
 
         Returns:
             astroid.nodes.Module: El árbol de sintaxis abstracta del archivo.
@@ -141,7 +147,7 @@ class ASTParser(IASTParser):
         logger.debug(f"Archivo leído para Astroid: {len(content)} caracteres")
 
         try:
-            module_name = resolve_module_name(path)
+            module_name = resolve_module_name(path, Path(project_root) if project_root else None)
             astroid_tree = astroid.parse(content, module_name=module_name, path=str(path))
         except Exception as e:
             logger.error(f"Error parseando {file_path} con Astroid: {str(e)}")
@@ -150,16 +156,20 @@ class ASTParser(IASTParser):
         return astroid_tree
 
     @staticmethod
-    def extract_functions(tree: ast.Module) -> list[ast.FunctionDef]:
-        """Extrae todas las definiciones de funciones del AST.
+    def extract_functions(tree: ast.Module) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+        """Extrae todas las definiciones de funciones (síncronas y ``async``) del AST.
 
         Args:
             tree: El AST a analizar.
 
         Returns:
-            List[ast.FunctionDef]: Lista de definiciones de funciones.
+            Lista de definiciones de funciones (``FunctionDef`` y ``AsyncFunctionDef``).
         """
-        functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
+        functions = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
         logger.debug(f"Extraídas {len(functions)} definiciones de funciones")
         return functions
 
