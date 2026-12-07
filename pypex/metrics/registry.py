@@ -180,34 +180,7 @@ class MetricsRegistry:
                     # Recursivamente explorar subpaquetes
                     self.discover_metrics(name)
                 else:
-                    try:
-                        module = importlib.import_module(name)
-                        # Buscar clases que implementen IMetric
-                        for _, obj in inspect.getmembers(module):
-                            if (
-                                inspect.isclass(obj)
-                                and issubclass(obj, IMetric)
-                                and obj.__module__ == module.__name__
-                                and obj not in (IMetric, BaseMetric)
-                                and not inspect.isabstract(obj)  # Ignorar clases abstractas
-                            ):
-                                # Instanciar la métrica y registrarla
-                                try:
-                                    metric = obj()
-                                    if metric.name not in self._metrics:
-                                        self.register_metric(metric)
-                                except Exception as e:
-                                    logger.warning(
-                                        f"Error al instanciar o registrar métrica descubierta {obj.__name__}: {str(e)}"
-                                    )
-                    except ImportError as e:
-                        logger.warning(
-                            f"Error al importar el módulo de métricas {name} para descubrimiento: {str(e)}"
-                        )
-                    except Exception as e:
-                        logger.error(
-                            f"Error inesperado al procesar el módulo {name} para descubrimiento de métricas: {str(e)}"
-                        )
+                    self._discover_module_metrics(name)
 
         except ImportError as e:
             logger.error(
@@ -215,6 +188,44 @@ class MetricsRegistry:
             )
         except Exception as e:
             logger.error(f"Error general al descubrir métricas en '{package_name}': {str(e)}")
+
+    def _discover_module_metrics(self, module_name: str) -> None:
+        """Registra las métricas definidas en un módulo."""
+        try:
+            module = importlib.import_module(module_name)
+            for _, obj in inspect.getmembers(module):
+                if _is_concrete_metric_class(obj, module.__name__):
+                    self._register_discovered(obj)
+        except ImportError as e:
+            logger.warning(
+                f"Error al importar el módulo de métricas {module_name} para descubrimiento: {str(e)}"
+            )
+        except Exception as e:
+            logger.error(
+                f"Error inesperado al procesar el módulo {module_name} para descubrimiento de métricas: {str(e)}"
+            )
+
+    def _register_discovered(self, metric_class: type[IMetric]) -> None:
+        """Instancia una métrica descubierta y la registra si su nombre está libre."""
+        try:
+            metric = metric_class()
+            if metric.name not in self._metrics:
+                self.register_metric(metric)
+        except Exception as e:
+            logger.warning(
+                f"Error al instanciar o registrar métrica descubierta {metric_class.__name__}: {str(e)}"
+            )
+
+
+def _is_concrete_metric_class(obj: object, module_name: str) -> bool:
+    """Indica si ``obj`` es una métrica instanciable definida en ``module_name``."""
+    return (
+        inspect.isclass(obj)
+        and issubclass(obj, IMetric)
+        and obj.__module__ == module_name
+        and obj not in (IMetric, BaseMetric)
+        and not inspect.isabstract(obj)
+    )
 
 
 # Singleton para acceso global
