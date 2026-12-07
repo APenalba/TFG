@@ -23,6 +23,27 @@ from pypex.services.logging_service import get_logger
 logger = get_logger(__name__)
 
 
+def _clamp_line_range(
+    filepath: Path, start_line: int, end_line: int, total_lines: int
+) -> tuple[int, int]:
+    """Ajusta el rango pedido a las líneas que tiene el archivo."""
+    start = start_line if isinstance(start_line, int) and start_line > 0 else 1
+    end = end_line if isinstance(end_line, int) and end_line >= start else total_lines
+    end = min(end, total_lines)
+    if start > end:
+        logger.warning(
+            f"SLOC: start_line ({start}) > end_line ({end}) en {filepath}, ajustando a rango válido."
+        )
+        start = 1
+    return start, end
+
+
+def _is_source_line(line: str) -> bool:
+    """True si la línea no está vacía ni empieza por un comentario o unas comillas triples."""
+    stripped = line.strip()
+    return bool(stripped) and not stripped.startswith(("#", '"""', "'''"))
+
+
 def _calculate_sloc(filepath: Path, start_line: int, end_line: int) -> int:
     """Calcula las Source Lines of Code (SLOC) para un rango de líneas."""
     if not filepath or not filepath.exists():
@@ -30,29 +51,8 @@ def _calculate_sloc(filepath: Path, start_line: int, end_line: int) -> int:
     try:
         with open(filepath, encoding="utf-8") as f:
             lines = f.readlines()
-        total_lines = len(lines)
-        start = start_line if isinstance(start_line, int) and start_line > 0 else 1
-        end = end_line if isinstance(end_line, int) and end_line >= start else total_lines
-
-        if end > total_lines:
-            end = total_lines
-        if start > end:
-            logger.warning(
-                f"SLOC: start_line ({start}) > end_line ({end}) en {filepath}, ajustando a rango válido."
-            )
-            start = 1
-
-        sloc = 0
-        for i in range(start - 1, end):
-            line = lines[i].strip()
-            if (
-                line
-                and not line.startswith("#")
-                and not line.startswith('"""')
-                and not line.startswith("'''")
-            ):
-                sloc += 1
-        return sloc
+        start, end = _clamp_line_range(filepath, start_line, end_line, len(lines))
+        return sum(1 for line in lines[start - 1 : end] if _is_source_line(line))
     except Exception as e:
         logger.error(f"Error calculating SLOC for {filepath}: {e}")
         return 0

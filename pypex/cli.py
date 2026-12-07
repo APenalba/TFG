@@ -28,6 +28,7 @@ Ejemplos de uso:
 
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,27 @@ _THRESHOLD_PROFILES = ("strict", "normal", "permissive")
 _VERBOSITY_LEVELS = ("quiet", "normal", "verbose", "debug")
 
 
+def _parse_config_file(config_file: Path, config_path: str) -> Any:
+    """Lee el contenido JSON o YAML del archivo de configuración.
+
+    Raises:
+        click.ClickException: Si el archivo no se puede leer o parsear.
+    """
+    try:
+        with open(config_file, encoding="utf-8") as f:
+            # YAML (.yaml/.yml) es el formato por defecto para cualquier otra extensión
+            is_json = config_file.suffix.lower() == ".json"
+            return json.load(f) if is_json else yaml.safe_load(f) or {}
+    except (yaml.YAMLError, json.JSONDecodeError) as e:
+        raise click.ClickException(
+            f"Error al parsear archivo de configuración {config_path}: {e}"
+        ) from e
+    except Exception as e:
+        raise click.ClickException(
+            f"Error al leer archivo de configuración {config_path}: {e}"
+        ) from e
+
+
 def load_config_file(config_path: str) -> dict:
     """Carga un archivo de configuración YAML o JSON.
 
@@ -76,23 +98,7 @@ def load_config_file(config_path: str) -> dict:
     if not config_file.exists():
         raise click.ClickException(f"Archivo de configuración no encontrado: {config_path}")
 
-    try:
-        config: Any
-        with open(config_file, encoding="utf-8") as f:
-            if config_file.suffix.lower() == ".json":
-                config = json.load(f)
-            else:
-                # YAML (.yaml/.yml) y, por defecto, cualquier otra extensión
-                config = yaml.safe_load(f) or {}
-    except (yaml.YAMLError, json.JSONDecodeError) as e:
-        raise click.ClickException(
-            f"Error al parsear archivo de configuración {config_path}: {e}"
-        ) from e
-    except Exception as e:
-        raise click.ClickException(
-            f"Error al leer archivo de configuración {config_path}: {e}"
-        ) from e
-
+    config = _parse_config_file(config_file, config_path)
     if not isinstance(config, dict):
         raise click.ClickException(
             f"El archivo de configuración {config_path} debe contener un diccionario de opciones"
@@ -111,6 +117,31 @@ _STR_CONFIG_KEYS = (
 _STR_LIST_CONFIG_KEYS = ("ignore_patterns", "metrics", "exclude_metrics")
 
 
+def _is_positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _is_str_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _is_str(value: Any) -> bool:
+    return isinstance(value, str)
+
+
+def _is_dict(value: Any) -> bool:
+    return isinstance(value, dict)
+
+
+# (clave, tipo esperado para el mensaje, comprobación), en el orden en que se validan
+_CONFIG_TYPE_RULES: tuple[tuple[str, str, Callable[[Any], bool]], ...] = (
+    ("max_file_size", "un entero positivo", _is_positive_int),
+    *((key, "una lista de cadenas", _is_str_list) for key in _STR_LIST_CONFIG_KEYS),
+    *((key, "una cadena de texto", _is_str) for key in _STR_CONFIG_KEYS),
+    ("thresholds", "un diccionario", _is_dict),
+)
+
+
 def validate_config_types(config: dict[str, Any], config_path: str) -> None:
     """Valida los tipos de los campos de un archivo de configuración.
 
@@ -123,34 +154,23 @@ def validate_config_types(config: dict[str, Any], config_path: str) -> None:
     Raises:
         click.ClickException: Si algún campo tiene un tipo inválido.
     """
+    for key, expected, is_valid in _CONFIG_TYPE_RULES:
+        value = config.get(key)
+        if value is not None and not is_valid(value):
+            raise click.ClickException(
+                f"Configuración inválida en {config_path}: '{key}' debe ser {expected} "
+                f"(recibido {type(value).__name__}: {value!r})"
+            )
 
-    def _fail(key: str, expected: str, value: Any) -> click.ClickException:
-        return click.ClickException(
-            f"Configuración inválida en {config_path}: '{key}' debe ser {expected} "
-            f"(recibido {type(value).__name__}: {value!r})"
+
+def _require_known_metrics(requested: list[str], available: list[str], error: str) -> None:
+    """Falla si alguna de las métricas pedidas no está registrada."""
+    invalid = set(requested).difference(available)
+    if invalid:
+        raise click.ClickException(
+            f"{error}: {', '.join(sorted(invalid))}\n"
+            f"Métricas disponibles: {', '.join(sorted(available))}"
         )
-
-    max_size = config.get("max_file_size")
-    if max_size is not None and (
-        not isinstance(max_size, int) or isinstance(max_size, bool) or max_size <= 0
-    ):
-        raise _fail("max_file_size", "un entero positivo", max_size)
-
-    for key in _STR_LIST_CONFIG_KEYS:
-        value = config.get(key)
-        if value is not None and (
-            not isinstance(value, list) or not all(isinstance(item, str) for item in value)
-        ):
-            raise _fail(key, "una lista de cadenas", value)
-
-    for key in _STR_CONFIG_KEYS:
-        value = config.get(key)
-        if value is not None and not isinstance(value, str):
-            raise _fail(key, "una cadena de texto", value)
-
-    thresholds_cfg = config.get("thresholds")
-    if thresholds_cfg is not None and not isinstance(thresholds_cfg, dict):
-        raise _fail("thresholds", "un diccionario", thresholds_cfg)
 
 
 def validate_metrics_list(metrics: list[str], exclude_metrics: list[str]) -> list[str]:
@@ -172,12 +192,7 @@ def validate_metrics_list(metrics: list[str], exclude_metrics: list[str]) -> lis
 
     # Validar métricas especificadas
     if metrics:
-        invalid_metrics = set(metrics).difference(available_metrics)
-        if invalid_metrics:
-            raise click.ClickException(
-                f"Métricas no válidas especificadas: {', '.join(sorted(invalid_metrics))}\n"
-                f"Métricas disponibles: {', '.join(sorted(available_metrics))}"
-            )
+        _require_known_metrics(metrics, available_metrics, "Métricas no válidas especificadas")
         final_metrics = [m for m in available_metrics if m in metrics]
     else:
         # Usar todas las métricas disponibles
@@ -185,12 +200,7 @@ def validate_metrics_list(metrics: list[str], exclude_metrics: list[str]) -> lis
 
     # Excluir métricas especificadas
     if exclude_metrics:
-        invalid_exclude = set(exclude_metrics).difference(available_metrics)
-        if invalid_exclude:
-            raise click.ClickException(
-                f"Métricas a excluir no válidas: {', '.join(sorted(invalid_exclude))}\n"
-                f"Métricas disponibles: {', '.join(sorted(available_metrics))}"
-            )
+        _require_known_metrics(exclude_metrics, available_metrics, "Métricas a excluir no válidas")
         final_metrics = [m for m in final_metrics if m not in exclude_metrics]
 
     if not final_metrics:
@@ -519,6 +529,28 @@ def _emit_report(results: ProjectAnalysisResult, settings: _AnalysisSettings) ->
         )
 
 
+def _merge_file_config(file_config: dict[str, Any]) -> None:
+    """Vuelca el archivo en la configuración global, ignorando valores nulos."""
+    non_null_file_config = {k: v for k, v in file_config.items() if v is not None}
+    if non_null_file_config:
+        get_config().update_from_dict(non_null_file_config)
+
+
+def _analyze_path(ctx: click.Context, path: str) -> None:
+    """Resuelve las opciones, analiza la ruta y emite el reporte."""
+    logger.debug(f"Analizando ruta: {path}")
+
+    _require_python_path(path)
+    file_config = _load_analysis_config(ctx.params["config"])
+
+    # El archivo se aplica primero (menor precedencia)
+    _merge_file_config(file_config)
+
+    settings = _resolve_settings(ctx, file_config)
+    _apply_settings(settings)
+    _emit_report(_run_analysis(ctx, file_config, settings), settings)
+
+
 @main.command()
 @click.argument("path", type=click.Path(exists=True), metavar="RUTA")
 @click.option(
@@ -650,20 +682,7 @@ def analyze(ctx: click.Context, path: str, **_options: Any):
     • permissive: Umbrales relajados para código legacy o prototipado
     """
     try:
-        logger.debug(f"Analizando ruta: {path}")
-
-        _require_python_path(path)
-        file_config = _load_analysis_config(ctx.params["config"])
-
-        # El archivo se aplica primero (menor precedencia), ignorando valores nulos
-        non_null_file_config = {k: v for k, v in file_config.items() if v is not None}
-        if non_null_file_config:
-            get_config().update_from_dict(non_null_file_config)
-
-        settings = _resolve_settings(ctx, file_config)
-        _apply_settings(settings)
-        _emit_report(_run_analysis(ctx, file_config, settings), settings)
-
+        _analyze_path(ctx, path)
     except click.ClickException:
         raise  # Re-lanzar excepciones de Click sin modificar
     except Exception as e:
@@ -820,6 +839,27 @@ def _echo_thresholds(metric_names: list[str]) -> None:
     click.echo("📚 Más información: https://github.com/APenalba/TFG")
 
 
+def _show_thresholds() -> None:
+    """Muestra los umbrales de todas las métricas, con Rich o en texto plano."""
+    metric_names = sorted(get_registry().get_available_metrics())
+
+    # Crear tabla de thresholds más amplia
+    thresholds_table = get_presentation_service().create_table(
+        title="🎯 Umbrales Detallados por Métrica",
+        show_header=True,
+        header_style="bold magenta",
+        title_style="bold cyan",
+        border_style="bright_blue",
+        width=120,
+    )
+
+    # Solo la tabla de Rich admite columnas
+    if hasattr(thresholds_table, "add_column"):
+        _print_thresholds_table(thresholds_table, metric_names)
+    else:
+        _echo_thresholds(metric_names)
+
+
 @main.command()
 def thresholds():
     """🎯 Muestra los umbrales configurados para todas las métricas.
@@ -853,24 +893,7 @@ def thresholds():
       pypex analyze --thresholds-profile strict ./src
     """
     try:
-        metric_names = sorted(get_registry().get_available_metrics())
-
-        # Crear tabla de thresholds más amplia
-        thresholds_table = get_presentation_service().create_table(
-            title="🎯 Umbrales Detallados por Métrica",
-            show_header=True,
-            header_style="bold magenta",
-            title_style="bold cyan",
-            border_style="bright_blue",
-            width=120,
-        )
-
-        # Solo la tabla de Rich admite columnas
-        if hasattr(thresholds_table, "add_column"):
-            _print_thresholds_table(thresholds_table, metric_names)
-        else:
-            _echo_thresholds(metric_names)
-
+        _show_thresholds()
     except click.ClickException:
         raise
     except Exception as e:

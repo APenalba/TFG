@@ -123,8 +123,25 @@ class Function(CodeEntity):
         return signature_str
 
 
+class _InheritanceQueries:
+    """Consultas sobre la herencia de una clase (los campos los declara ``Class``)."""
+
+    base_classes: list[str]
+    inheritance_depth: int
+
+    @property
+    def depth_of_inheritance_tree(self) -> int:
+        """Retorna la profundidad en el árbol de herencia."""
+        return self.inheritance_depth
+
+    @property
+    def has_inheritance(self) -> bool:
+        """Determina si la clase tiene herencia."""
+        return len(self.base_classes) > 0
+
+
 @dataclass
-class Class(CodeEntity):
+class Class(_InheritanceQueries, CodeEntity):
     """Representa una clase en el código fuente."""
 
     docstring: str | None = None
@@ -162,16 +179,6 @@ class Class(CodeEntity):
             total += inner_class.total_method_count
         return total
 
-    @property
-    def depth_of_inheritance_tree(self) -> int:
-        """Retorna la profundidad en el árbol de herencia."""
-        return self.inheritance_depth
-
-    @property
-    def has_inheritance(self) -> bool:
-        """Determina si la clase tiene herencia."""
-        return len(self.base_classes) > 0
-
 
 @dataclass
 class Import:
@@ -192,22 +199,11 @@ class Import:
         return self.level > 0
 
 
-@dataclass
-class Module(CodeEntity):
-    """Representa un archivo de código Python (módulo)."""
+class _ModuleContext:
+    """Paquete y dependencias de un módulo (los campos los declara ``Module``)."""
 
-    path: Path | None = None
-    docstring: str | None = None
-    functions: list[Function] = field(default_factory=list)
-    classes: list[Class] = field(default_factory=list)
-    imports: list[Import] = field(default_factory=list)
-    variables: dict[str, str] = field(default_factory=dict)
-    module_level_constants: dict[str, Any] = field(default_factory=dict)
-
-    future_imports: set[str] = field(default_factory=set)
-    shebang: str | None = None
-    is_package_init: bool = False
-    has_main_block: bool = False
+    path: Path | None
+    imports: list[Import]
 
     @property
     def package(self) -> str:
@@ -223,6 +219,24 @@ class Module(CodeEntity):
         for imp in self.imports:
             deps.add(imp.module)
         return deps
+
+
+@dataclass
+class Module(_ModuleContext, CodeEntity):
+    """Representa un archivo de código Python (módulo)."""
+
+    path: Path | None = None
+    docstring: str | None = None
+    functions: list[Function] = field(default_factory=list)
+    classes: list[Class] = field(default_factory=list)
+    imports: list[Import] = field(default_factory=list)
+    variables: dict[str, str] = field(default_factory=dict)
+    module_level_constants: dict[str, Any] = field(default_factory=dict)
+
+    future_imports: set[str] = field(default_factory=set)
+    shebang: str | None = None
+    is_package_init: bool = False
+    has_main_block: bool = False
 
     @property
     def code_entities_count(self) -> int:

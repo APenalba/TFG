@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import astroid
 import pytest
 
+from pypex.parser._astroid_helpers import extract_parameters
 from pypex.parser.ast_parser import ASTParser
 from pypex.parser.astroid_visitor import AstroidNodeVisitor
 from pypex.parser.code_entities import Class, Function, Module
@@ -648,8 +649,7 @@ class TestHelpers:
         assert visitor._read_lines_from_cache(1, 99) == ["a\n", "b\n"]
 
     def test_extract_parameters_none(self):
-        visitor = AstroidNodeVisitor(astroid.parse("x = 1\n"), "")
-        assert visitor._extract_parameters(None) == []
+        assert extract_parameters(None) == []
 
     def test_imported_call_resolves_without_sys_path_inference(self, tmp_path):
         provider = tmp_path / "coupling_provider.py"

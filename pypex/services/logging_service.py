@@ -3,7 +3,7 @@
 import logging
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
@@ -197,6 +197,68 @@ class SimpleProgressBar:
             self._print_progress()
 
 
+class _DisabledProgressBar:
+    """Barra de progreso que no muestra nada."""
+
+    def update(self, advance: int = 1, description: str | None = None) -> None:
+        """No hace nada."""
+
+    def close(self) -> None:
+        """No hace nada."""
+
+
+# Barra de progreso abierta y la función que la libera
+_ProgressBackend = tuple[IProgressBar, Callable[[], object]]
+
+
+def _build_disabled_bar() -> _ProgressBackend:
+    bar = _DisabledProgressBar()
+    return bar, bar.close
+
+
+def _new_rich_progress() -> "Progress":
+    return Progress(
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
+        TimeRemainingColumn(),
+        TimeElapsedColumn(),
+        # La interfaz de progreso va a stderr: stdout queda para el reporte
+        console=Console(stderr=True),
+        redirect_stdout=False,
+        transient=True,
+    )
+
+
+def _build_rich_bar(total: int, description: str) -> _ProgressBackend | None:
+    """Barra de Rich ya iniciada, o None si no puede crearse."""
+    try:
+        progress = _new_rich_progress()
+        progress.start()
+        try:
+            task_id = progress.add_task(description, total=total)
+        except Exception:
+            progress.stop()
+            raise
+        return RichProgressBar(progress, task_id), progress.stop
+    except Exception:
+        return None  # Fallback a la siguiente opción
+
+
+def _build_tqdm_bar(total: int, description: str) -> _ProgressBackend | None:
+    """Barra de tqdm, o None si no puede crearse."""
+    try:
+        tqdm_instance = tqdm(total=total, desc=description)
+        return TqdmProgressBar(tqdm_instance), tqdm_instance.close
+    except Exception:
+        return None  # Fallback a la implementación simple
+
+
+def _build_simple_bar(total: int, description: str) -> _ProgressBackend:
+    bar = SimpleProgressBar(total, description)
+    return bar, bar.close
+
+
 class ProgressBarManager:
     """Gestor de barras de progreso que selecciona la mejor implementación disponible."""
 
@@ -218,72 +280,27 @@ class ProgressBarManager:
         Yields:
             IProgressBar: Instancia de barra de progreso
         """
-        if disable:
-            # Progress bar deshabilitada - usar implementación dummy
-            class DummyProgressBar:
-                def update(self, advance: int = 1, description: str | None = None) -> None:
-                    pass
-
-                def close(self) -> None:
-                    pass
-
-            yield DummyProgressBar()
-            return
-
-        # Intentar usar Rich si está disponible y preferido
-        if self.prefer_rich and _RICH_AVAILABLE:
-            rich_bar: RichProgressBar | None = None
-            try:
-                progress = Progress(
-                    TextColumn("[progress.description]{task.description}"),
-                    BarColumn(),
-                    TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-                    TimeRemainingColumn(),
-                    TimeElapsedColumn(),
-                    # La interfaz de progreso va a stderr: stdout queda para el reporte
-                    console=Console(stderr=True),
-                    redirect_stdout=False,
-                    transient=True,
-                )
-                progress.start()
-                try:
-                    task_id = progress.add_task(description, total=total)
-                except Exception:
-                    progress.stop()
-                    raise
-                rich_bar = RichProgressBar(progress, task_id)
-            except Exception:
-                pass  # Fallback a la siguiente opción
-
-            if rich_bar is not None:
-                try:
-                    yield rich_bar
-                finally:
-                    progress.stop()
-                return
-
-        # Intentar usar tqdm si está disponible y preferido
-        if self.prefer_tqdm and _TQDM_AVAILABLE:
-            tqdm_bar: TqdmProgressBar | None = None
-            try:
-                tqdm_instance = tqdm(total=total, desc=description)
-                tqdm_bar = TqdmProgressBar(tqdm_instance)
-            except Exception:
-                pass  # Fallback a la implementación simple
-
-            if tqdm_bar is not None:
-                try:
-                    yield tqdm_bar
-                finally:
-                    tqdm_instance.close()
-                return
-
-        # Fallback a implementación simple
-        simple_bar = SimpleProgressBar(total, description)
+        bar, close = (
+            _build_disabled_bar() if disable else self._open_progress_bar(total, description)
+        )
         try:
-            yield simple_bar
+            yield bar
         finally:
-            simple_bar.close()
+            close()
+
+    def _open_progress_bar(self, total: int, description: str) -> _ProgressBackend:
+        """Abre la barra preferida disponible: Rich, tqdm o la implementación simple."""
+        builders = []
+        if self.prefer_rich and _RICH_AVAILABLE:
+            builders.append(_build_rich_bar)
+        if self.prefer_tqdm and _TQDM_AVAILABLE:
+            builders.append(_build_tqdm_bar)
+
+        for build in builders:
+            backend = build(total, description)
+            if backend is not None:
+                return backend
+        return _build_simple_bar(total, description)
 
 
 # Instancia global del gestor de progress bars
@@ -348,11 +365,13 @@ class RichPresentationService:
         """Imprime un mensaje de error."""
         self.console.print(f"❌ [bold red]{message}[/bold red]", **kwargs)
 
-    def create_table(self, title: str = "", **kwargs) -> Table:
+    @staticmethod
+    def create_table(title: str = "", **kwargs) -> Table:
         """Crea una tabla para mostrar datos."""
         return Table(title=title, **kwargs)
 
-    def create_panel(self, content: str, title: str = "", **kwargs) -> Panel:
+    @staticmethod
+    def create_panel(content: str, title: str = "", **kwargs) -> Panel:
         """Crea un panel informativo."""
         return Panel(content, title=title, **kwargs)
 
@@ -372,31 +391,38 @@ class RichPresentationService:
 class FallbackPresentationService:
     """Servicio de presentación usando print estándar."""
 
-    def print_success(self, message: str, **kwargs) -> None:
+    @staticmethod
+    def print_success(message: str, **kwargs) -> None:
         """Imprime un mensaje de éxito."""
         print(f"✅ {message}")
 
-    def print_info(self, message: str, **kwargs) -> None:
+    @staticmethod
+    def print_info(message: str, **kwargs) -> None:
         """Imprime un mensaje informativo."""
         print(f"ℹ️ {message}")
 
-    def print_warning(self, message: str, **kwargs) -> None:
+    @staticmethod
+    def print_warning(message: str, **kwargs) -> None:
         """Imprime un mensaje de advertencia."""
         print(f"⚠️ {message}")
 
-    def print_error(self, message: str, **kwargs) -> None:
+    @staticmethod
+    def print_error(message: str, **kwargs) -> None:
         """Imprime un mensaje de error."""
         print(f"❌ {message}")
 
-    def create_table(self, title: str = "", **kwargs) -> dict:
+    @staticmethod
+    def create_table(title: str = "", **kwargs) -> dict:
         """Crea una representación de tabla como diccionario."""
         return {"title": title, "columns": [], "rows": [], **kwargs}
 
-    def create_panel(self, content: str, title: str = "", **kwargs) -> dict:
+    @staticmethod
+    def create_panel(content: str, title: str = "", **kwargs) -> dict:
         """Crea una representación de panel como diccionario."""
         return {"content": content, "title": title, **kwargs}
 
-    def print_table(self, table: dict) -> None:
+    @staticmethod
+    def print_table(table: dict) -> None:
         """Imprime una tabla usando formato texto plano."""
         if table["title"]:
             print(f"\n{table['title']}")
@@ -413,7 +439,8 @@ class FallbackPresentationService:
             for row in table["rows"]:
                 print(" | ".join(str(cell) for cell in row))
 
-    def print_panel(self, panel: dict) -> None:
+    @staticmethod
+    def print_panel(panel: dict) -> None:
         """Imprime un panel usando formato texto plano."""
         title = panel.get("title", "")
         content = panel.get("content", "")
@@ -424,7 +451,8 @@ class FallbackPresentationService:
 
         print(content)
 
-    def print(self, *args, **kwargs) -> None:
+    @staticmethod
+    def print(*args, **kwargs) -> None:
         """Imprime usando print estándar."""
         print(*args, **kwargs)
 
@@ -612,6 +640,36 @@ def _configure_logger_handlers(
     _configure_direct_logger(logger, log_file, logging_config)
 
 
+def _full_formatter(logging_config: dict[str, Any]) -> logging.Formatter:
+    return logging.Formatter(fmt=logging_config["format"], datefmt=logging_config["date_format"])
+
+
+def _build_console_handler(level: int, logging_config: dict[str, Any]) -> logging.Handler:
+    """Handler de consola (stderr): Rich si está disponible, ``StreamHandler`` si no."""
+    handler: logging.Handler
+    # Formato simplificado para Rich, completo para StreamHandler
+    if _RICH_AVAILABLE:
+        handler = RichHandler(console=Console(stderr=True), show_time=False, show_path=False)
+        formatter = logging.Formatter("%(message)s")
+    else:
+        handler = logging.StreamHandler(sys.stderr)
+        formatter = _full_formatter(logging_config)
+    handler.setLevel(level)
+    handler.setFormatter(formatter)
+    return handler
+
+
+def _build_file_handler(
+    log_file: str | Path, level: int, logging_config: dict[str, Any]
+) -> logging.Handler:
+    """Handler de archivo; crea el directorio del log si no existe."""
+    Path(log_file).parent.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(log_file, encoding="utf-8")
+    handler.setLevel(level)
+    handler.setFormatter(_full_formatter(logging_config))
+    return handler
+
+
 def _configure_direct_logger(
     logger: logging.Logger,
     log_file: str | Path | None = None,
@@ -632,37 +690,8 @@ def _configure_direct_logger(
     # se emitiría también por el handler raíz que añade logging.basicConfig()
     logger.propagate = False
 
-    # Handler de consola
-    console_handler: logging.Handler
-    if _RICH_AVAILABLE:
-        console_handler = RichHandler(
-            console=Console(stderr=True), show_time=False, show_path=False
-        )
-    else:
-        console_handler = logging.StreamHandler(sys.stderr)
-
-    console_handler.setLevel(console_level)
-
-    # Usar formato simplificado para Rich, completo para StreamHandler
-    if _RICH_AVAILABLE:
-        console_formatter = logging.Formatter("%(message)s")
-    else:
-        console_formatter = logging.Formatter(
-            fmt=logging_config["format"], datefmt=logging_config["date_format"]
-        )
-
-    console_handler.setFormatter(console_formatter)
-    logger.addHandler(console_handler)
-
-    # Handler de archivo si se especifica
+    logger.addHandler(_build_console_handler(console_level, logging_config))
     if effective_log_file:
-        Path(effective_log_file).parent.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(effective_log_file, encoding="utf-8")
-        file_handler.setLevel(file_level)
-        file_formatter = logging.Formatter(
-            fmt=logging_config["format"], datefmt=logging_config["date_format"]
-        )
-        file_handler.setFormatter(file_formatter)
-        logger.addHandler(file_handler)
+        logger.addHandler(_build_file_handler(effective_log_file, file_level, logging_config))
 
     logger.setLevel(min(console_level, file_level) if effective_log_file else console_level)
