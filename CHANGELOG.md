@@ -7,6 +7,64 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido
+
+- **Formatos SARIF y Markdown** (`-f sarif`, `-f markdown`):
+  - `SARIFReporter` genera SARIF 2.1.0 estricto para el *code scanning* de GitHub: una regla por
+    métrica (`pypex/<métrica>`, más `pypex/parse-error`) y un resultado por cada métrica de una
+    entidad en nivel `medium` o superior (`very_high` → `error`, `high` → `warning`,
+    `medium` → `note`), con rutas relativas a `%SRCROOT%`. Requiere `--output`.
+  - `MarkdownReporter` genera un resumen en Markdown de GitHub (badge de puntuación, totales, puntos
+    críticos y secciones plegables) para comentarios de PR y `$GITHUB_STEP_SUMMARY`. Sin `--output`
+    se escribe en stdout: `pypex analyze -f markdown . >> "$GITHUB_STEP_SUMMARY"`.
+- **Puertas de calidad para CI**: `--fail-on medium|high|very_high`, `--min-score N` y
+  `--strict-parse` (y las claves `fail_on`, `min_score` y `strict_parse`). El reporte se genera
+  igualmente; las puertas no superadas se listan por stderr y el comando sale con código 1.
+- **Búsqueda automática de la configuración**: sin `--config` se usa el primero de `.pypex.yaml`,
+  `.pypex.yml`, `pypex.yaml`, `pypex.yml` o `pyproject.toml` con `[tool.pypex]` desde la ruta
+  analizada hacia arriba, hasta la raíz del repositorio git. `--no-config` la desactiva. `--config`
+  acepta también `pyproject.toml`.
+- **`pypex thresholds`** acepta `--config`, `--no-config` y `--thresholds-profile`.
+- **Métrica `inheritance_depth` (DIT)**, registrada por defecto (17 métricas): camino de herencia más
+  largo hasta `object`, con resúmenes de máximo y media por módulo y proyecto y umbrales `2/4/6`. Se
+  evalúa como métrica de clase y aparece en todos los reportes y en la metodología del HTML.
+- **Reporte HTML**: gráficos SVG en línea (indicador de puntuación, entidades por nivel y principales
+  puntos críticos), botones *Expandir todo / Contraer todo* y exportación a CSV de la tabla de archivos.
+- **Empaquetado**: marcador PEP 561 `pypex/py.typed`.
+
+### Cambiado
+
+- La recomendación general ya no suma las entidades de cada métrica: con listas de entidades cuenta
+  las entidades problemáticas distintas (4 entidades que fallan 3 métricas son 4, no 12) y, con solo
+  conteos por métrica, habla de incidencias («12 incidencias en 3 métricas»).
+- En la metodología del HTML, los pasos numerados de los docstrings se muestran como listas ordenadas.
+- Se eliminan los caminos de compatibilidad sin uso de `essential_complexity`, `halstead`, `lcom4`,
+  `nesting_depth` y `BaseMetric`; los componentes de los resultados en diccionario son siempre `float`.
+
+### Corregido
+
+- **CLI y configuración**: solo un YAML vacío equivale a `{}`; se validan la sección `logging` y
+  `log_file`, y `--verbose`/`--log-file` tienen precedencia sobre el archivo; `html`, `json` y
+  `sarif` sin `--output` fallan antes de analizar; `--max-file-size` debe ser positivo; los patrones
+  glob inválidos dan un error limpio.
+- **Puntuación de calidad**: un proyecto en el que fallan todos los archivos ya no obtiene 100; los
+  archivos con errores de sintaxis penalizan; se respetan los umbrales por tipo de entidad con un
+  perfil explícito.
+- **Patrones de exclusión**: `**` y los patrones de directorio (`build/`) se comportan como en glob;
+  los enlaces simbólicos rotos se omiten.
+- **Parser y métricas**: correcciones en los rasgos de las entidades del AST y en la precisión de
+  `cognitive_complexity`, `cyclomatic_complexity`, `essential_complexity`, `halstead`,
+  `advanced_coupling`, `design_complexity`, `lcom4` y `lines_of_code`.
+- **Reporters**: `NaN` e infinitos no rompen la consola, el JSON ni el HTML; la consola, el JSON y el
+  HTML usan los mismos nombres de métricas y los mismos criterios de alertas.
+
+### CI
+
+- Python 3.12 fijado en los workflows; cobertura mínima del 95 %; el workflow de publicación comprueba
+  que la etiqueta coincide con la versión, el formato y la cobertura, y prueba el *wheel* y el *sdist*.
+- Aislamiento entre tests del estado global (configuración, perfil activo y logging) y tests de
+  sintaxis de Python 3.12 (PEP 695 y PEP 701).
+
 ## [1.2.0] - 2026-12-07
 
 ### Añadido

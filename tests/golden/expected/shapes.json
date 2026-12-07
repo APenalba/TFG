@@ -39,6 +39,12 @@
       "min_volume": 2.0,
       "volume_distribution": 14.515015
     },
+    "inheritance_depth": {
+      "avg_dit": 1.6,
+      "class_count": 5.0,
+      "deep_classes": 0.0,
+      "max_dit": 3.0
+    },
     "lines_of_code": {
       "avg_entity_sloc": 8.5,
       "blank_lines": 26.0,
@@ -168,6 +174,11 @@
           "max_volume": 30.0,
           "method_count": 3.0,
           "min_volume": 2.0
+        },
+        "inheritance_depth": {
+          "ancestors": 1.0,
+          "direct_bases": 1.0,
+          "dit": 1.0
         },
         "lcom4": {
           "attribute_connections": 1.0,
@@ -404,6 +415,11 @@
           "method_count": 3.0,
           "min_volume": 15.509775
         },
+        "inheritance_depth": {
+          "ancestors": 2.0,
+          "direct_bases": 1.0,
+          "dit": 2.0
+        },
         "lcom4": {
           "attribute_connections": 3.0,
           "connected_components": 1.0,
@@ -638,6 +654,11 @@
           "max_volume": 50.7188,
           "method_count": 5.0,
           "min_volume": 10.0
+        },
+        "inheritance_depth": {
+          "ancestors": 2.0,
+          "direct_bases": 1.0,
+          "dit": 2.0
         },
         "lcom4": {
           "attribute_connections": 3.0,
@@ -944,6 +965,11 @@
           "method_count": 1.0,
           "min_volume": 16.253497
         },
+        "inheritance_depth": {
+          "ancestors": 3.0,
+          "direct_bases": 1.0,
+          "dit": 3.0
+        },
         "lcom4": {
           "attribute_connections": 0.0,
           "connected_components": 1.0,
@@ -1108,6 +1134,11 @@
           "max_volume": 18.575425,
           "method_count": 4.0,
           "min_volume": 15.509775
+        },
+        "inheritance_depth": {
+          "ancestors": 0.0,
+          "direct_bases": 0.0,
+          "dit": 0.0
         },
         "lcom4": {
           "attribute_connections": 4.0,
