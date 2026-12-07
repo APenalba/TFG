@@ -6,7 +6,15 @@ y funcionalidad base del sistema de métricas.
 
 import pytest
 
-from pypex.metrics.base import BaseMetric, IMetric, InvalidEntityError, MetricError
+from pypex.metrics.base import (
+    BaseMetric,
+    IMetric,
+    InvalidEntityError,
+    MetricError,
+    aggregate_with_keys,
+    entity_type_of,
+    first_key_value,
+)
 from pypex.metrics.thresholds import ComplexityLevel
 from pypex.parser.code_entities import Class, Function, Module, Project
 from tests.unit.metrics.test_utils import AssertionHelpers, TestEntityFactory
@@ -603,3 +611,71 @@ class TestIMetricDefaultBodies:
 
         assert value == 0.0
         assert any("valor agregado" in r.getMessage() for r in caplog.records)
+
+
+class DeclaredMetric(BaseMetric):
+    """Métrica que declara su identidad y sus umbrales como atributos de clase."""
+
+    NAME = "declarada"
+    DESCRIPTION = "Métrica declarativa"
+    DEFAULT_THRESHOLDS = {"low": 1.0, "medium": 2.0, "high": 3.0}
+
+
+class TestBaseMetricClassAttributes:
+    def test_name_and_description_come_from_class_attributes(self):
+        metric = DeclaredMetric()
+
+        assert metric.name == "declarada"
+        assert metric.description == "Métrica declarativa"
+
+    def test_constructor_arguments_override_class_attributes(self):
+        metric = DeclaredMetric("otra", "Otra descripción")
+
+        assert metric.name == "otra"
+        assert metric.description == "Otra descripción"
+
+    def test_default_thresholds_are_a_copy_of_the_declared_ones(self, caplog):
+        metric = DeclaredMetric()
+
+        with caplog.at_level("WARNING", logger="pypex"):
+            thresholds = metric.get_default_thresholds()
+        thresholds["low"] = 99.0
+
+        assert metric.get_default_thresholds() == {"low": 1.0, "medium": 2.0, "high": 3.0}
+        assert not any("umbrales genéricos" in r.getMessage() for r in caplog.records)
+
+
+class TestAggregationHelpers:
+    def test_first_key_value_follows_key_priority(self):
+        result = {"b": 2, "a": 1}
+
+        assert first_key_value(result, ("missing", "a", "b")) == 1.0
+        assert first_key_value(result, ("missing",)) is None
+
+    @pytest.mark.parametrize(
+        ("result", "expected"),
+        [
+            (None, None),
+            (3, 3.0),
+            ({"preferred": 5, "total": 9}, 5.0),
+            # Sin claves preferidas se usa el agregado genérico de IMetric
+            ({"total": 9, "other": 1}, 9.0),
+            ({"a": 1, "b": 2.5}, 3.5),
+            ({"label": "x"}, None),
+        ],
+    )
+    def test_aggregate_with_keys(self, result, expected):
+        assert aggregate_with_keys(result, ("preferred",)) == expected
+
+    @pytest.mark.parametrize(
+        ("entity", "expected"),
+        [
+            (Function(name="f"), "function"),
+            (Class(name="C"), "class"),
+            (Module(name="m"), "module"),
+            (Project(name="p"), "project"),
+            (object(), None),
+        ],
+    )
+    def test_entity_type_of(self, entity, expected):
+        assert entity_type_of(entity) == expected

@@ -4,12 +4,33 @@ from astroid import nodes
 
 from pypex.metrics._ast_utils import _COMPREHENSION_NODES, _NESTED_DEF_NODES
 from pypex.metrics.base import BaseMetric
-from pypex.parser.code_entities import Class, Function, Module, Project
+from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
 
 _TRY_NODES = (nodes.Try, nodes.TryStar)
+
+
+def _branch_count(node: nodes.NodeNG) -> int:
+    """Puntos de decisión estructurales de ``node`` (sin mirar si contiene llamadas).
+
+    ``if``, expresión condicional y bucles aportan uno; un ``case`` refutable, uno más
+    su guarda; una comprensión, uno por filtro ``if``; y una expresión booleana, uno por
+    operador. Los ``try`` se tratan aparte porque dependen de dónde están las llamadas.
+    """
+    match node:
+        case nodes.If() | nodes.IfExp() | nodes.For() | nodes.While():  # For incluye AsyncFor
+            return 1
+        case nodes.MatchCase():
+            irrefutable = isinstance(node.pattern, nodes.MatchAs) and node.pattern.pattern is None
+            return (0 if irrefutable else 1) + (1 if node.guard is not None else 0)
+        case nodes.BoolOp():
+            return max(len(node.values) - 1, 0)
+        case _ if isinstance(node, _COMPREHENSION_NODES):
+            return sum(len(generator.ifs) for generator in node.generators)
+        case _:
+            return 0
 
 
 class DesignComplexityMetric(BaseMetric):
@@ -88,36 +109,26 @@ class DesignComplexityMetric(BaseMetric):
       Using the Cyclomatic Complexity Metric". NIST SP 500-235.
     """
 
-    def __init__(self):
-        """Inicializa el calculador de complejidad de diseño."""
-        super().__init__(
-            name="design_complexity",
-            description="Mide la complejidad de diseño McCabe iv(G), contando decisiones que gobiernan llamadas.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para design_complexity.
-
-        iv(G) es la parte de v(G) que gobierna llamadas (1 <= iv(G) <= v(G)) y acota las
-        pruebas de integración de la función (McCabe y Butler, 1989). Se usa la escala de
-        McCabe para v(G), cuyo límite recomendado por función es 10 (McCabe y Watson,
-        1996): una función es de complejidad alta cuando su integración, por sí sola,
-        alcanza ese límite. Orquestar unas pocas llamadas con ``if``/``for`` (iv(G) de 5
-        a 9) es normal y no se marca como problema.
-
-        Con el umbral ``medium`` anterior (5) se marcaba en torno al 23 % de las funciones
-        del propio PyPex; con 10, en torno al 6 %, y con 20 menos del 1 %. Como
-        iv(G) <= v(G) y el umbral ``medium`` de ``cyclomatic_complexity`` es 20, la
-        complejidad de diseño señala antes las funciones con mucha lógica de integración.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 5.0,  # < 5: integración sencilla
-            "medium": 10.0,  # 5-9: moderada; 10+: alta (límite de McCabe para v(G))
-            "high": 20.0,  # 10-19: alta; 20+: muy alta
-        }
+    NAME = "design_complexity"
+    DESCRIPTION = (
+        "Mide la complejidad de diseño McCabe iv(G), contando decisiones que gobiernan llamadas."
+    )
+    # iv(G) es la parte de v(G) que gobierna llamadas (1 <= iv(G) <= v(G)) y acota las
+    # pruebas de integración de la función (McCabe y Butler, 1989). Se usa la escala de
+    # McCabe para v(G), cuyo límite recomendado por función es 10 (McCabe y Watson,
+    # 1996): una función es de complejidad alta cuando su integración, por sí sola,
+    # alcanza ese límite. Orquestar unas pocas llamadas con ``if``/``for`` (iv(G) de 5
+    # a 9) es normal y no se marca como problema.
+    #
+    # Con el umbral ``medium`` anterior (5) se marcaba en torno al 23 % de las funciones
+    # del propio PyPex; con 10, en torno al 6 %, y con 20 menos del 1 %. Como
+    # iv(G) <= v(G) y el umbral ``medium`` de ``cyclomatic_complexity`` es 20, la
+    # complejidad de diseño señala antes las funciones con mucha lógica de integración.
+    DEFAULT_THRESHOLDS = {
+        "low": 5.0,  # < 5: integración sencilla
+        "medium": 10.0,  # 5-9: moderada; 10+: alta (límite de McCabe para v(G))
+        "high": 20.0,  # 10-19: alta; 20+: muy alta
+    }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula iv(G) de una función.
@@ -148,31 +159,17 @@ class DesignComplexityMetric(BaseMetric):
 
     def _decision_points(self, node: nodes.NodeNG) -> int:
         """Puntos de decisión que aporta ``node`` y que contienen o gobiernan llamadas."""
-        if isinstance(node, (nodes.If, nodes.IfExp, nodes.For, nodes.AsyncFor, nodes.While)):
-            return 1 if self._contains_call(node) else 0
-
         if isinstance(node, _TRY_NODES):
-            if any(self._contains_call(s) for s in (*node.body, *node.orelse)):
-                return len(node.handlers)
-            return sum(1 for handler in node.handlers if self._contains_call(handler))
+            return self._try_decision_points(node)
+        branches = _branch_count(node)
+        return branches if branches and self._contains_call(node) else 0
 
-        if isinstance(node, nodes.MatchCase):
-            if not self._contains_call(node):
-                return 0
-            irrefutable = isinstance(node.pattern, nodes.MatchAs) and node.pattern.pattern is None
-            return (0 if irrefutable else 1) + (1 if node.guard is not None else 0)
-
-        if isinstance(node, _COMPREHENSION_NODES):
-            if self._contains_call(node):
-                return sum(len(g.ifs) for g in node.generators)
-            return 0
-
-        if isinstance(node, nodes.BoolOp):
-            if len(node.values) > 1 and self._contains_call(node):
-                return len(node.values) - 1
-            return 0
-
-        return 0
+    def _try_decision_points(self, node: nodes.Try | nodes.TryStar) -> int:
+        """Cada ``except`` cuenta si el bloque protegido (``try``/``else``) o él mismo llama."""
+        protected_calls = any(self._contains_call(s) for s in (*node.body, *node.orelse))
+        return sum(
+            1 for handler in node.handlers if protected_calls or self._contains_call(handler)
+        )
 
     def _contains_call(self, node: nodes.NodeNG) -> bool:
         """Indica si el subárbol contiene una llamada, sin entrar en funciones o clases anidadas."""
@@ -212,33 +209,3 @@ class DesignComplexityMetric(BaseMetric):
         }
 
         return result
-
-    def calculate_module(self, module: Module) -> None:
-        """La complejidad de diseño no se calcula a nivel de módulo.
-
-        Aunque el diseño puede ser relevante a nivel de módulo,
-        la suma de llamadas individuales no es representativa
-        de la calidad arquitectónica del módulo.
-
-        Args:
-            module: Módulo a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a módulos.
-        """
-        logger.debug(f"Complejidad de diseño no aplica a módulo: {module.name} - devolviendo None")
-        return None
-
-    def calculate_project(self, project: Project) -> None:
-        """La complejidad de diseño no se calcula a nivel de proyecto.
-
-        Args:
-            project: Proyecto a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a proyectos.
-        """
-        logger.debug(
-            f"Complejidad de diseño no aplica a proyecto: {project.name} - devolviendo None"
-        )
-        return None

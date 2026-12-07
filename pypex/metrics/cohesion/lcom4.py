@@ -2,12 +2,47 @@
 
 from collections import defaultdict
 
-from pypex.metrics._ast_utils import is_abstractmethod, is_staticmethod, is_stub_function
-from pypex.metrics.base import BaseMetric
-from pypex.parser.code_entities import Class, Function, Module, Project
+from astroid import nodes as astroid_nodes
+
+from pypex.metrics._ast_utils import (
+    is_abstractmethod,
+    is_staticmethod,
+    is_stub_function,
+    walk_function_body,
+)
+from pypex.metrics.base import BaseMetric, first_key_value
+from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+# Claves que contienen el valor LCOM4 de un resultado compuesto, por prioridad.
+_AGGREGATE_KEYS = ("lcom4", "total", "module_max_lcom4", "project_max_lcom4")
+
+# Accesos a atributo: lectura (``x.a``), asignación (``x.a = 1``) y borrado (``del x.a``)
+_ATTRIBUTE_NODES = (astroid_nodes.Attribute, astroid_nodes.AssignAttr, astroid_nodes.DelAttr)
+
+
+def _is_method_call(node: astroid_nodes.NodeNG) -> bool:
+    """Indica si ``node`` es el ``x.metodo`` de una llamada ``x.metodo(...)``."""
+    parent = node.parent
+    is_call_parent = isinstance(parent, astroid_nodes.Call) and parent.func is node
+    return isinstance(node, astroid_nodes.Attribute) and is_call_parent
+
+
+def _is_receiver_attribute(node: astroid_nodes.NodeNG, receiver: str) -> bool:
+    """Indica si ``node`` accede a un atributo de ``receiver`` sin llamarlo como método."""
+    is_access = isinstance(node, _ATTRIBUTE_NODES) and isinstance(node.expr, astroid_nodes.Name)
+    return is_access and node.expr.name == receiver and not _is_method_call(node)
+
+
+def _receiver_attributes(func_node: astroid_nodes.NodeNG, receiver: str) -> set[str]:
+    """Atributos de ``receiver`` accedidos en el cuerpo, sin entrar en definiciones anidadas."""
+    return {
+        node.attrname
+        for node in walk_function_body(func_node)
+        if _is_receiver_attribute(node, receiver)
+    }
 
 
 class LCOM4(BaseMetric):
@@ -103,46 +138,18 @@ class LCOM4(BaseMetric):
     - ISO/IEC 25023:2016 Systems and software engineering
     """
 
-    def __init__(self):
-        """Inicializa el calculador LCOM4."""
-        super().__init__(
-            name="lcom4",
-            description="Mide la cohesión de clases contando componentes conectados entre métodos.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para LCOM4.
-
-        Basado en investigación de Hitz & Montazeri y mejores prácticas:
-        - LCOM4 = 1: Excelente cohesión (todos los métodos están interconectados)
-        - LCOM4 = 2: Buena cohesión (dos grupos de métodos relacionados)
-        - LCOM4 = 3: Cohesión moderada (considerar refactoring)
-        - LCOM4 > 3: Pobre cohesión (refactoring necesario)
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 2.0,  # LCOM4 < 2 (=1): excelente cohesión
-            "medium": 3.0,  # 2 <= LCOM4 < 3: buena cohesión
-            "high": 4.0,  # 3 <= LCOM4 < 4: moderada; >= 4: pobre
-        }
-
-    def calculate_function(self, function: Function) -> float | None:
-        """LCOM4 no aplica a funciones individuales.
-
-        LCOM4 está diseñada específicamente para medir la cohesión entre métodos
-        de una clase. Las funciones no tienen métodos internos, por lo que el
-        concepto de cohesión entre métodos no aplica.
-
-        Args:
-            function: Función a analizar.
-
-        Returns:
-            None: Siempre None porque LCOM4 no aplica a funciones.
-        """
-        logger.debug(f"LCOM4 no aplica a función: {function.name} - devolviendo None")
-        return None
+    NAME = "lcom4"
+    DESCRIPTION = "Mide la cohesión de clases contando componentes conectados entre métodos."
+    # Basado en investigación de Hitz & Montazeri y mejores prácticas:
+    # - LCOM4 = 1: Excelente cohesión (todos los métodos están interconectados)
+    # - LCOM4 = 2: Buena cohesión (dos grupos de métodos relacionados)
+    # - LCOM4 = 3: Cohesión moderada (considerar refactoring)
+    # - LCOM4 > 3: Pobre cohesión (refactoring necesario)
+    DEFAULT_THRESHOLDS = {
+        "low": 2.0,  # LCOM4 < 2 (=1): excelente cohesión
+        "medium": 3.0,  # 2 <= LCOM4 < 3: buena cohesión
+        "high": 4.0,  # 3 <= LCOM4 < 4: moderada; >= 4: pobre
+    }
 
     def calculate_class(self, cls: Class) -> dict[str, float]:
         """Calcula LCOM4 para una clase.
@@ -206,50 +213,6 @@ class LCOM4(BaseMetric):
             "attribute_connections": attribute_connections,
             "total": lcom4_value,  # Para compatibilidad con umbrales
         }
-
-    def calculate_module(self, module: Module) -> dict[str, float] | None:
-        """LCOM4 no aplica a módulos.
-
-        LCOM4 es una métrica específica para la cohesión interna de clases,
-        midiendo las relaciones entre métodos de una misma clase. Los módulos
-        pueden contener múltiples clases independientes, por lo que aplicar
-        LCOM4 a nivel de módulo no tiene sentido conceptual.
-
-        Para analizar cohesión a nivel de módulo, considere otras métricas como:
-        - Análisis de dependencias entre clases
-        - Métricas de acoplamiento entre componentes
-        - Análisis de responsabilidades funcionales
-
-        Args:
-            module: Módulo a analizar.
-
-        Returns:
-            None: Siempre None porque LCOM4 no aplica a módulos.
-        """
-        logger.debug(f"LCOM4 no aplica a módulo: {module.name} - devolviendo None")
-        return None
-
-    def calculate_project(self, project: Project) -> dict[str, float] | None:
-        """LCOM4 no aplica a proyectos.
-
-        LCOM4 es una métrica a nivel de clase que mide la cohesión entre métodos.
-        Los proyectos requieren métricas de nivel arquitectónico que analicen
-        la estructura general del sistema, no la cohesión interna de clases.
-
-        Para analizar proyectos, considere métricas como:
-        - Métricas de acoplamiento entre módulos
-        - Análisis de dependencias del proyecto
-        - Métricas de complejidad arquitectónica
-        - Análisis de patrones de diseño
-
-        Args:
-            project: Proyecto a analizar.
-
-        Returns:
-            None: Siempre None porque LCOM4 no aplica a proyectos.
-        """
-        logger.debug(f"LCOM4 no aplica a proyecto: {project.name} - devolviendo None")
-        return None
 
     def _build_method_connection_graph(self, cls: Class) -> dict[str, set[str]]:
         """Construye un grafo de conexiones entre métodos de una clase.
@@ -342,8 +305,6 @@ class LCOM4(BaseMetric):
 
     def _first_param_name(self, method: Function) -> str | None:
         """Nombre del primer parámetro posicional (self/cls), si existe."""
-        from astroid import nodes as astroid_nodes
-
         args = getattr(method.astroid_node, "args", None)
         if isinstance(args, astroid_nodes.Arguments):
             first = (args.posonlyargs or args.args or [None])[0]
@@ -368,56 +329,15 @@ class LCOM4(BaseMetric):
         Returns:
             Set[str]: Conjunto de atributos de instancia accedidos.
         """
-        # Primero verificar si ya tenemos los atributos accedidos
-        # (usado para testing y cuando ya se han calculado)
-        if (
-            hasattr(method, "accessed_instance_attributes")
-            and method.accessed_instance_attributes is not None
-        ):
-            return set(method.accessed_instance_attributes)
+        # Atributos ya calculados (usado para testing y cuando ya se han calculado)
+        precomputed = getattr(method, "accessed_instance_attributes", None)
+        if precomputed is not None:
+            return set(precomputed)
 
-        # Si no hay nodo AST, no podemos extraer atributos
-        if method.astroid_node is None:
-            return set()
-
-        from astroid import nodes as astroid_nodes
-
-        first_param_name = self._first_param_name(method)
-        if first_param_name is None:
-            return set()
-
-        accessed_attrs: set[str] = set()
-        nested = (
-            astroid_nodes.FunctionDef,
-            astroid_nodes.AsyncFunctionDef,
-            astroid_nodes.ClassDef,
-        )
-
-        def find_attribute_accesses(node):
-            if isinstance(node, nested):
-                return
-
-            if isinstance(
-                node, (astroid_nodes.Attribute, astroid_nodes.AssignAttr, astroid_nodes.DelAttr)
-            ):
-                is_receiver = (
-                    isinstance(node.expr, astroid_nodes.Name) and node.expr.name == first_param_name
-                )
-                is_method_call = (
-                    isinstance(node, astroid_nodes.Attribute)
-                    and isinstance(node.parent, astroid_nodes.Call)
-                    and node.parent.func is node
-                )
-                if is_receiver and not is_method_call:
-                    accessed_attrs.add(node.attrname)
-
-            for child in node.get_children():
-                find_attribute_accesses(child)
-
-        for stmt in getattr(method.astroid_node, "body", []):
-            find_attribute_accesses(stmt)
-
-        return accessed_attrs
+        # Sin nodo AST o sin receptor (self/cls) no se pueden extraer atributos
+        node = method.astroid_node
+        receiver = self._first_param_name(method) if node is not None else None
+        return _receiver_attributes(node, receiver) if receiver is not None else set()
 
     def _add_method_call_connections(
         self,
@@ -577,38 +497,13 @@ class LCOM4(BaseMetric):
 
         return float(connections)
 
-    def get_aggregated_value(self, entity) -> float:
-        """Obtiene un valor agregado para usar con umbrales.
-
-        Args:
-            entity: Entidad de código a analizar.
-
-        Returns:
-            float: Valor LCOM4 agregado.
-        """
-        entity_type = (
-            "class"
-            if isinstance(entity, Class)
-            else "module"
-            if isinstance(entity, Module)
-            else "project"
-            if isinstance(entity, Project)
-            else None
-        )
-        value = self.aggregate_result(self.calculate(entity), entity_type)
-        return value if value is not None else 0.0
-
+    @staticmethod
     def aggregate_result(
-        self, result: float | dict[str, float] | None, entity_type: str | None = None
+        result: float | dict[str, float] | None, entity_type: str | None = None
     ) -> float | None:
-        if result is None:
-            return None
-        if isinstance(result, (int, float)):
-            return float(result)
-        for key in ("lcom4", "total", "module_max_lcom4", "project_max_lcom4"):
-            if key in result:
-                return float(result[key])
-        return None
+        if isinstance(result, dict):
+            return first_key_value(result, _AGGREGATE_KEYS)
+        return None if result is None else float(result)
 
     def interpret_cohesion_level(self, lcom4: float) -> str:
         """Interpreta el nivel de cohesión basado en LCOM4.

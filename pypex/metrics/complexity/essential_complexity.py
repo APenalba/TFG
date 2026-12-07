@@ -4,7 +4,7 @@ from astroid import nodes as astroid_nodes
 
 from pypex.metrics._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.metrics.base import BaseMetric
-from pypex.parser.code_entities import Class, Function, Module, Project
+from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
@@ -19,21 +19,29 @@ def _is_in_tail_position(return_node: astroid_nodes.Return, stmts: list) -> bool
     if not stmts:
         return False
     last = stmts[-1]
-    if last is return_node:
-        return True
-    if isinstance(last, astroid_nodes.If):
-        return _is_in_tail_position(return_node, last.body) or _is_in_tail_position(
-            return_node, last.orelse
-        )
-    if isinstance(last, astroid_nodes.Match):
-        return any(_is_in_tail_position(return_node, case.body) for case in last.cases)
-    if isinstance(last, astroid_nodes.With):
-        return _is_in_tail_position(return_node, last.body)
-    if isinstance(last, (astroid_nodes.Try, astroid_nodes.TryStar)):
-        blocks = [last.body, *(handler.body for handler in last.handlers)]
-        blocks += [last.orelse, last.finalbody]
-        return any(_is_in_tail_position(return_node, block) for block in blocks)
-    return False
+    return last is return_node or any(
+        _is_in_tail_position(return_node, block) for block in _tail_blocks(last)
+    )
+
+
+def _tail_blocks(stmt: astroid_nodes.NodeNG) -> list[list]:
+    """Bloques de ``stmt`` cuya última sentencia puede ser la última que ejecuta ``stmt``.
+
+    Son las ramas de ``if``, ``match`` y ``try`` y el cuerpo de ``with``; los bucles y las
+    sentencias simples no tienen ninguno.
+    """
+    match stmt:
+        case astroid_nodes.If():
+            return [stmt.body, stmt.orelse]
+        case astroid_nodes.Match():
+            return [case.body for case in stmt.cases]
+        case astroid_nodes.With():
+            return [stmt.body]
+        case astroid_nodes.Try() | astroid_nodes.TryStar():
+            handlers = [handler.body for handler in stmt.handlers]
+            return [stmt.body, *handlers, stmt.orelse, stmt.finalbody]
+        case _:
+            return []
 
 
 class EssentialComplexityMetric(BaseMetric):
@@ -135,26 +143,14 @@ class EssentialComplexityMetric(BaseMetric):
     - Watson, A. H., & McCabe, T. J. (1996). "Structured Testing"
     """
 
-    def __init__(self):
-        """Inicializa el calculador de complejidad esencial."""
-        super().__init__(
-            name="essential_complexity",
-            description="Mide la complejidad irreducible basada en elementos de flujo excepcional.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para essential_complexity.
-
-        Basado en teoría de grafos de flujo de control.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 2.0,  # 1: completamente estructurado (el mínimo)
-            "medium": 4.0,  # 2-3: pocas salidas no estructuradas
-            "high": 7.0,  # 4-6: moderada; 7+: alta
-        }
+    NAME = "essential_complexity"
+    DESCRIPTION = "Mide la complejidad irreducible basada en elementos de flujo excepcional."
+    # Basado en teoría de grafos de flujo de control.
+    DEFAULT_THRESHOLDS = {
+        "low": 2.0,  # 1: completamente estructurado (el mínimo)
+        "medium": 4.0,  # 2-3: pocas salidas no estructuradas
+        "high": 7.0,  # 4-6: moderada; 7+: alta
+    }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula la complejidad esencial de una función.
@@ -314,33 +310,3 @@ class EssentialComplexityMetric(BaseMetric):
         }
 
         return result
-
-    def calculate_module(self, module: Module) -> None:
-        """La complejidad esencial no se calcula a nivel de módulo.
-
-        La complejidad esencial es una métrica específica para evaluar
-        la complejidad irreducible de funciones individuales. No tiene
-        sentido agregar esta métrica a nivel de módulo.
-
-        Args:
-            module: Módulo a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a módulos.
-        """
-        logger.debug(f"Complejidad esencial no aplica a módulo: {module.name} - devolviendo None")
-        return None
-
-    def calculate_project(self, project: Project) -> None:
-        """La complejidad esencial no se calcula a nivel de proyecto.
-
-        Args:
-            project: Proyecto a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a proyectos.
-        """
-        logger.debug(
-            f"Complejidad esencial no aplica a proyecto: {project.name} - devolviendo None"
-        )
-        return None

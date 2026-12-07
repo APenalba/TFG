@@ -11,7 +11,7 @@ from pypex.metrics._ast_utils import (
     iter_function_body,
 )
 from pypex.metrics.base import BaseMetric
-from pypex.parser.code_entities import Class, Function, Module, Project
+from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
@@ -137,29 +137,17 @@ class CognitiveComplexity(BaseMetric):
     - ISO/IEC 25023:2016 Systems and software engineering
     """
 
-    def __init__(self):
-        """Inicializa el calculador de complejidad cognitiva."""
-        super().__init__(
-            name="cognitive_complexity",
-            description="Mide la dificultad de comprensión del código para los desarrolladores.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para complejidad cognitiva.
-
-        Basado en investigación de SonarSource y mejores prácticas:
-        - 0-15: Fácil de entender
-        - 16-25: Moderadamente complejo
-        - 26+: Difícil de entender, refactoring recomendado
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 15.0,  # 0-15: fácil de entender
-            "medium": 25.0,  # 16-25: moderadamente complejo
-            "high": 50.0,  # 26+: difícil de entender
-        }
+    NAME = "cognitive_complexity"
+    DESCRIPTION = "Mide la dificultad de comprensión del código para los desarrolladores."
+    # Basado en investigación de SonarSource y mejores prácticas:
+    # - 0-15: Fácil de entender
+    # - 16-25: Moderadamente complejo
+    # - 26+: Difícil de entender, refactoring recomendado
+    DEFAULT_THRESHOLDS = {
+        "low": 15.0,  # 0-15: fácil de entender
+        "medium": 25.0,  # 16-25: moderadamente complejo
+        "high": 50.0,  # 26+: difícil de entender
+    }
 
     def _calculate_cognitive_complexity_astroid(
         self, node: astroid_nodes.NodeNG, nesting_level: int = 0
@@ -176,39 +164,25 @@ class CognitiveComplexity(BaseMetric):
         if isinstance(node, _NESTED_DEF_NODES):
             # Las definiciones anidadas no suman a la función contenedora
             return 0
-        if isinstance(node, astroid_nodes.Lambda):
-            # Una lambda en línea incrementa el anidamiento de su cuerpo
-            return self._calculate_cognitive_complexity_astroid(node.body, nesting_level + 1)
-        if isinstance(node, astroid_nodes.If):
-            return self._complexity_if(node, nesting_level)
-        if isinstance(node, astroid_nodes.IfExp):
-            return (
-                1
-                + nesting_level
-                + self._sum_nodes([node.test, node.body, node.orelse], nesting_level + 1)
-            )
-        if isinstance(node, (astroid_nodes.For, astroid_nodes.AsyncFor)):
-            header = self._sum_nodes([node.target, node.iter], nesting_level)
-            return 1 + nesting_level + header + self._complexity_loop_blocks(node, nesting_level)
-        if isinstance(node, astroid_nodes.While):
-            header = self._calculate_cognitive_complexity_astroid(node.test, nesting_level)
-            return 1 + nesting_level + header + self._complexity_loop_blocks(node, nesting_level)
-        if isinstance(node, (astroid_nodes.Try, astroid_nodes.TryStar)):
-            return self._complexity_try(node, nesting_level)
-        if isinstance(node, astroid_nodes.Match):
-            complexity = 1 + nesting_level
-            complexity += self._calculate_cognitive_complexity_astroid(node.subject, nesting_level)
-            for case in node.cases:
-                if case.guard is not None:
-                    complexity += self._calculate_cognitive_complexity_astroid(
-                        case.guard, nesting_level + 1
-                    )
-                complexity += self._sum_nodes(case.body, nesting_level + 1)
-            return complexity
-        if isinstance(node, astroid_nodes.BoolOp):
-            return self._complexity_bool_op(node, nesting_level)
 
-        return self._sum_nodes(node.get_children(), nesting_level)
+        match node:
+            case astroid_nodes.Lambda():
+                # Una lambda en línea incrementa el anidamiento de su cuerpo
+                return self._calculate_cognitive_complexity_astroid(node.body, nesting_level + 1)
+            case astroid_nodes.If():
+                return self._complexity_if(node, nesting_level)
+            case astroid_nodes.IfExp():
+                return self._complexity_if_exp(node, nesting_level)
+            case astroid_nodes.For() | astroid_nodes.While():  # For incluye AsyncFor
+                return self._complexity_loop(node, nesting_level)
+            case astroid_nodes.Try() | astroid_nodes.TryStar():
+                return self._complexity_try(node, nesting_level)
+            case astroid_nodes.Match():
+                return self._complexity_match(node, nesting_level)
+            case astroid_nodes.BoolOp():
+                return self._complexity_bool_op(node, nesting_level)
+            case _:
+                return self._sum_nodes(node.get_children(), nesting_level)
 
     def _sum_nodes(self, nodes: Iterable[astroid_nodes.NodeNG], nesting_level: int) -> int:
         """Suma la complejidad cognitiva de varios nodos al mismo nivel de anidamiento."""
@@ -235,6 +209,33 @@ class CognitiveComplexity(BaseMetric):
                 complexity += 1  # else: incremento híbrido
                 complexity += self._sum_nodes(current.orelse, nesting_level + 1)
             return complexity
+
+    def _complexity_if_exp(self, node: astroid_nodes.IfExp, nesting_level: int) -> int:
+        """Expresión condicional: +1 (con anidamiento) y sus partes un nivel más adentro."""
+        parts = [node.test, node.body, node.orelse]
+        return 1 + nesting_level + self._sum_nodes(parts, nesting_level + 1)
+
+    def _complexity_loop(
+        self, node: astroid_nodes.For | astroid_nodes.While, nesting_level: int
+    ) -> int:
+        """Bucle ``for``/``while``: +1 (con anidamiento), su cabecera, cuerpo y ``else``."""
+        header_nodes = (
+            [node.target, node.iter] if isinstance(node, astroid_nodes.For) else [node.test]
+        )
+        header = self._sum_nodes(header_nodes, nesting_level)
+        return 1 + nesting_level + header + self._complexity_loop_blocks(node, nesting_level)
+
+    def _complexity_match(self, node: astroid_nodes.Match, nesting_level: int) -> int:
+        """``match``: +1 (con anidamiento), el sujeto y la guarda y el cuerpo de cada ``case``."""
+        complexity = 1 + nesting_level
+        complexity += self._calculate_cognitive_complexity_astroid(node.subject, nesting_level)
+        for case in node.cases:
+            if case.guard is not None:
+                complexity += self._calculate_cognitive_complexity_astroid(
+                    case.guard, nesting_level + 1
+                )
+            complexity += self._sum_nodes(case.body, nesting_level + 1)
+        return complexity
 
     def _complexity_loop_blocks(
         self,
@@ -350,46 +351,3 @@ class CognitiveComplexity(BaseMetric):
         }
 
         return result
-
-    def calculate_module(self, module: Module) -> None:
-        """La complejidad cognitiva no se calcula a nivel de módulo.
-
-        La complejidad cognitiva es una métrica específica para evaluar
-        la dificultad mental de seguir el flujo de control de funciones
-        individuales. No tiene sentido agregar esta métrica a nivel
-        de módulo, ya que:
-
-        - Los umbrales están definidos para funciones individuales
-        - La suma no proporciona información sobre mantenibilidad
-        - No hay forma meaningful de interpretar la agregación
-
-        Para análisis a nivel de módulo, use métricas específicas como:
-        - Métricas de acoplamiento
-        - Análisis de dependencias
-        - Líneas de código
-
-        Args:
-            module: Módulo a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a módulos.
-        """
-        logger.debug(f"Complejidad cognitiva no aplica a módulo: {module.name} - devolviendo None")
-        return None
-
-    def calculate_project(self, project: Project) -> None:
-        """La complejidad cognitiva no se calcula a nivel de proyecto.
-
-        Similar a módulos, la complejidad cognitiva es una métrica específica
-        para funciones individuales y no debe agregarse a nivel de proyecto.
-
-        Args:
-            project: Proyecto a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a proyectos.
-        """
-        logger.debug(
-            f"Complejidad cognitiva no aplica a proyecto: {project.name} - devolviendo None"
-        )
-        return None

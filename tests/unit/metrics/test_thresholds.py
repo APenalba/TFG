@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from pypex.metrics.thresholds import ComplexityLevel, ThresholdConfig
+from pypex.metrics.thresholds import ComplexityLevel, ThresholdConfig, level_for_value
 
 
 class FakeConfigService:
@@ -214,3 +214,20 @@ class TestInterpretValue:
 
     def test_complexity_level_values_are_spanish_labels(self):
         assert [level.value for level in ComplexityLevel] == ["Baja", "Media", "Alta", "Muy Alta"]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (0.0, ComplexityLevel.LOW),
+        (4.9, ComplexityLevel.LOW),
+        (5.0, ComplexityLevel.MEDIUM),
+        (10.0, ComplexityLevel.HIGH),
+        (15.0, ComplexityLevel.VERY_HIGH),
+        (math.inf, ComplexityLevel.VERY_HIGH),
+    ],
+)
+def test_level_for_value_uses_first_threshold_not_reached(value, expected):
+    thresholds = {"low": 5.0, "medium": 10.0, "high": 15.0}
+
+    assert level_for_value(value, thresholds) is expected

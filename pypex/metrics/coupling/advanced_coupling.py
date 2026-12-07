@@ -2,9 +2,10 @@
 
 import builtins
 import sys
+from collections.abc import Iterable
 
-from pypex.metrics.base import BaseMetric
-from pypex.metrics.thresholds import ComplexityLevel, get_threshold_config
+from pypex.metrics.base import BaseMetric, aggregate_with_keys
+from pypex.metrics.thresholds import get_threshold_config, level_for_value
 from pypex.parser.code_entities import (
     Class,
     CodeEntity,
@@ -20,6 +21,14 @@ logger = get_logger(__name__)
 # Módulos de la biblioteca estándar (incluidos los built-in como ``_io``): las llamadas a
 # ellos no son acoplamiento con otras clases del proyecto (CBO)
 _STDLIB_MODULES = frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
+
+# Claves con el valor representativo de cada tipo de entidad, por prioridad: CBO en las
+# clases y distancia a la secuencia principal en módulos y proyectos.
+_AGGREGATE_KEYS_BY_ENTITY: dict[str, tuple[str, ...]] = {
+    "class": ("cbo",),
+    "module": ("distance_main_sequence", "max_distance"),
+}
+_PROJECT_AGGREGATE_KEYS = ("avg_distance_main_sequence", "max_distance")
 
 
 def _mean(total: float, count: int) -> float:
@@ -37,6 +46,26 @@ def _absolute_import_name(module: Module, imp: Import) -> str:
     if imp.module:
         parts.extend(imp.module.split("."))
     return ".".join(parts)
+
+
+def _referenced_class(call: str, local_variables: Iterable[str], excluded: set[str]) -> str | None:
+    """Clase externa del proyecto a la que se dirige una llamada con receptor, o None.
+
+    Args:
+        call: Llamada con receptor (``receptor.metodo``) que no es a la propia clase.
+        local_variables: Variables locales y parámetros del método que hace la llamada.
+        excluded: Clases que no cuentan como colaboradoras (bases y la propia clase).
+    """
+    target = call.rsplit(".", 1)[0]
+    root = target.split(".", 1)[0]
+    if root in ("self", "cls"):
+        # self.dep.metodo(): colaborador guardado en la instancia que astroid no pudo
+        # inferir (las llamadas propias ya se descartaron)
+        return ".".join(target.split(".", 2)[:2])
+    # Receptor local (variable o parámetro) o biblioteca estándar: no es una clase
+    # externa del proyecto
+    is_local_or_stdlib = root in local_variables or root in _STDLIB_MODULES
+    return None if is_local_or_stdlib or target in excluded else target
 
 
 def _project_dependencies(module: Module, module_names: set[str]) -> set[str]:
@@ -243,27 +272,15 @@ class AdvancedCouplingMetric(BaseMetric):
     - IEEE Standard 982.1-2005 for Software Engineering Metrics
     """
 
-    def __init__(self):
-        """Inicializa el calculador de métricas de acoplamiento avanzadas."""
-        super().__init__(
-            name="advanced_coupling",
-            description="Calcula métricas de acoplamiento avanzadas: CBO, RFC, MPC para clases; Ca, Ce, Instability, Abstractness y Distance from Main Sequence para módulos.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para advanced_coupling.
-
-        Basado en CBO (Coupling Between Objects). Es la escala de las clases; la
-        distancia a la secuencia principal (rango 0-1) usa ``get_distance_thresholds``.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 5.0,
-            "medium": 10.0,
-            "high": 20.0,
-        }
+    NAME = "advanced_coupling"
+    DESCRIPTION = "Calcula métricas de acoplamiento avanzadas: CBO, RFC, MPC para clases; Ca, Ce, Instability, Abstractness y Distance from Main Sequence para módulos."
+    # Basado en CBO (Coupling Between Objects). Es la escala de las clases; la
+    # distancia a la secuencia principal (rango 0-1) usa ``get_distance_thresholds``.
+    DEFAULT_THRESHOLDS = {
+        "low": 5.0,
+        "medium": 10.0,
+        "high": 20.0,
+    }
 
     def get_distance_thresholds(self, profile: str | None = None) -> dict[str, float]:
         """Obtiene los umbrales para la distancia a la secuencia principal (D ∈ [0, 1]).
@@ -287,14 +304,7 @@ class AdvancedCouplingMetric(BaseMetric):
         Returns:
             str: Nivel de complejidad (``ComplexityLevel.*.value``).
         """
-        thresholds = self.get_distance_thresholds()
-        if distance < thresholds["low"]:
-            return ComplexityLevel.LOW.value
-        if distance < thresholds["medium"]:
-            return ComplexityLevel.MEDIUM.value
-        if distance < thresholds["high"]:
-            return ComplexityLevel.HIGH.value
-        return ComplexityLevel.VERY_HIGH.value
+        return level_for_value(distance, self.get_distance_thresholds()).value
 
     def interpret(
         self,
@@ -349,18 +359,6 @@ class AdvancedCouplingMetric(BaseMetric):
                 return True
         return False
 
-    def calculate_function(self, function: Function) -> float | None:
-        """Las métricas de acoplamiento avanzadas no se aplican a funciones individuales.
-
-        Args:
-            function: Función a analizar.
-
-        Returns:
-            None: Estas métricas no aplican a funciones.
-        """
-        logger.debug(f"Métricas de acoplamiento avanzadas no aplican a función: {function.name}")
-        return None
-
     def calculate_class(self, cls: Class) -> dict[str, float] | None:
         """Calcula métricas de acoplamiento avanzadas para una clase (CBO, RFC, MPC).
 
@@ -387,33 +385,19 @@ class AdvancedCouplingMetric(BaseMetric):
         external_methods: set[str] = set()
         # MPC: llamadas con receptor a métodos de otros objetos
         mpc = 0
+        excluded = base_classes_set | own_prefixes
 
         for method in cls.methods:
             for call in method.calls:
                 if self._is_own_class_call(call, own_method_names, own_prefixes):
                     continue
-
                 external_methods.add(call)
-
-                if "." not in call:
-                    continue
-                if self._is_builtin_call(call):
-                    continue
-                mpc += 1
-
-                target = call.rsplit(".", 1)[0]
-                root = target.split(".", 1)[0]
-                if root in ("self", "cls"):
-                    # self.dep.metodo(): colaborador guardado en la instancia que astroid
-                    # no pudo inferir (las llamadas propias se descartaron arriba)
-                    external_classes.add(".".join(target.split(".", 2)[:2]))
-                    continue
-                # Receptor local (variable o parámetro) o biblioteca estándar: no es
-                # una clase externa del proyecto
-                if root in method.local_variables or root in _STDLIB_MODULES:
-                    continue
-                if target not in base_classes_set and target not in own_prefixes:
-                    external_classes.add(target)
+                # Solo las llamadas con receptor que no son builtins cuentan para MPC y CBO
+                if "." in call and not self._is_builtin_call(call):
+                    mpc += 1
+                    target = _referenced_class(call, method.local_variables, excluded)
+                    if target is not None:
+                        external_classes.add(target)
 
         cbo = len(base_classes_set | external_classes)
         rfc = len(cls.methods) + len(external_methods)
@@ -588,44 +572,9 @@ class AdvancedCouplingMetric(BaseMetric):
             logger.warning(f"Tipo de entidad no soportado: {type(entity)}")
             return None
 
-    def get_aggregated_value(self, entity: CodeEntity) -> float:
-        """Obtiene un valor agregado para usar con umbrales.
-
-        Para clases usa CBO, para módulos usa Distance from Main Sequence,
-        para proyectos usa el promedio de distancia.
-
-        Args:
-            entity: Entidad de código a analizar.
-
-        Returns:
-            float: Valor agregado de acoplamiento avanzado.
-        """
-        entity_type = (
-            "class"
-            if isinstance(entity, Class)
-            else "module"
-            if isinstance(entity, Module)
-            else "project"
-            if isinstance(entity, Project)
-            else "function"
-        )
-        value = self.aggregate_result(self.calculate(entity), entity_type)
-        return value if value is not None else 0.0
-
+    @staticmethod
     def aggregate_result(
-        self, result: float | dict[str, float] | None, entity_type: str | None = None
+        result: float | dict[str, float] | None, entity_type: str | None = None
     ) -> float | None:
-        if result is None:
-            return None
-        if not isinstance(result, dict):
-            return float(result)
-        if entity_type == "class":
-            keys: tuple[str, ...] = ("cbo",)
-        elif entity_type == "module":
-            keys = ("distance_main_sequence", "max_distance")
-        else:
-            keys = ("avg_distance_main_sequence", "max_distance")
-        for key in keys:
-            if key in result:
-                return float(result[key])
-        return super().aggregate_result(result, entity_type)
+        keys = _AGGREGATE_KEYS_BY_ENTITY.get(entity_type or "", _PROJECT_AGGREGATE_KEYS)
+        return aggregate_with_keys(result, keys)

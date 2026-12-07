@@ -4,7 +4,7 @@ from astroid import nodes as astroid_nodes
 
 from pypex.metrics._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.metrics.base import BaseMetric
-from pypex.parser.code_entities import Class, Function, Module, Project
+from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
@@ -93,26 +93,14 @@ class LogicalComplexityMetric(BaseMetric):
     - Fenton, N. E., & Pfleeger, S. L. (1997). "Software Metrics"
     """
 
-    def __init__(self):
-        """Inicializa el calculador de complejidad lógica."""
-        super().__init__(
-            name="logical_complexity",
-            description="Mide la complejidad de condiciones lógicas basada en operadores booleanos.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para logical_complexity.
-
-        Basado en operadores lógicos y de decisión.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 2.0,
-            "medium": 5.0,
-            "high": 10.0,
-        }
+    NAME = "logical_complexity"
+    DESCRIPTION = "Mide la complejidad de condiciones lógicas basada en operadores booleanos."
+    # Basado en operadores lógicos y de decisión.
+    DEFAULT_THRESHOLDS = {
+        "low": 2.0,
+        "medium": 5.0,
+        "high": 10.0,
+    }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula la complejidad lógica de una función.
@@ -203,31 +191,3 @@ class LogicalComplexityMetric(BaseMetric):
         }
 
         return result
-
-    def calculate_module(self, module: Module) -> None:
-        """La complejidad lógica no se calcula a nivel de módulo.
-
-        La complejidad lógica es una métrica específica para evaluar
-        la complejidad de condiciones lógicas en funciones individuales.
-        No tiene sentido agregar esta métrica a nivel de módulo.
-
-        Args:
-            module: Módulo a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a módulos.
-        """
-        logger.debug(f"Complejidad lógica no aplica a módulo: {module.name} - devolviendo None")
-        return None
-
-    def calculate_project(self, project: Project) -> None:
-        """La complejidad lógica no se calcula a nivel de proyecto.
-
-        Args:
-            project: Proyecto a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a proyectos.
-        """
-        logger.debug(f"Complejidad lógica no aplica a proyecto: {project.name} - devolviendo None")
-        return None

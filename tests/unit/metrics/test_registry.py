@@ -206,3 +206,23 @@ def test_default_registration_conflict_is_logged(empty_registry, caplog):
 
     assert empty_registry.get_metric("cyclomatic_complexity") is placeholder
     assert any("métricas por defecto" in r.getMessage() for r in caplog.records)
+
+
+def test_default_metrics_declare_their_own_thresholds():
+    from pypex.metrics.registry import _default_metric_classes
+
+    classes = _default_metric_classes()
+    names = [metric_class.NAME for metric_class in classes]
+
+    assert all(issubclass(metric_class, BaseMetric) for metric_class in classes)
+    assert len(set(names)) == len(names) == 16
+    assert all(metric_class.DEFAULT_THRESHOLDS for metric_class in classes)
+
+
+def test_default_metrics_are_registered_in_declaration_order(empty_registry):
+    from pypex.metrics.registry import _default_metric_classes, _register_default_metrics
+
+    _register_default_metrics(empty_registry)
+
+    expected = [metric_class.NAME for metric_class in _default_metric_classes()]
+    assert empty_registry.get_available_metrics() == expected

@@ -10,6 +10,7 @@ Classes:
 
 Functions:
     get_threshold_config: Obtiene la instancia singleton de configuración
+    level_for_value: Nivel de complejidad de un valor según unos umbrales
 
 Note:
     El sistema soporta perfiles de calidad (strict, normal, permissive) que ajustan
@@ -35,6 +36,48 @@ class ComplexityLevel(Enum):
     MEDIUM = "Media"
     HIGH = "Alta"
     VERY_HIGH = "Muy Alta"
+
+
+# Claves de umbral en orden creciente y el nivel de los valores que quedan por debajo.
+_THRESHOLD_LEVELS = (
+    ("low", ComplexityLevel.LOW),
+    ("medium", ComplexityLevel.MEDIUM),
+    ("high", ComplexityLevel.HIGH),
+)
+_THRESHOLD_KEYS = tuple(key for key, _ in _THRESHOLD_LEVELS)
+
+
+def level_for_value(value: float, thresholds: dict[str, float]) -> ComplexityLevel:
+    """Nivel de complejidad de ``value``: el del primer umbral que no alcanza.
+
+    Args:
+        value: Valor a interpretar.
+        thresholds: Umbrales ``low``, ``medium`` y ``high``.
+
+    Returns:
+        ComplexityLevel: ``VERY_HIGH`` si el valor alcanza el umbral ``high``.
+    """
+    return next(
+        (level for key, level in _THRESHOLD_LEVELS if value < thresholds[key]),
+        ComplexityLevel.VERY_HIGH,
+    )
+
+
+def _threshold_value_error(key: str, value: Any) -> str | None:
+    """Motivo por el que ``value`` no es un umbral válido para ``key``, o None si lo es."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return f"El umbral '{key}' debe ser numérico, no {type(value).__name__}"
+    return None if math.isfinite(value) else f"El umbral '{key}' debe ser un número finito"
+
+
+def _thresholds_error(thresholds: Any) -> str | None:
+    """Motivo por el que ``thresholds`` no es un dict de umbrales numéricos, o None."""
+    if not isinstance(thresholds, dict):
+        return "Los umbrales deben ser un diccionario"
+    if any(key not in thresholds for key in _THRESHOLD_KEYS):
+        return "El diccionario de umbrales debe contener las claves 'low', 'medium' y 'high'"
+    value_errors = (_threshold_value_error(key, thresholds[key]) for key in _THRESHOLD_KEYS)
+    return next((error for error in value_errors if error is not None), None)
 
 
 class ThresholdConfig:
@@ -158,29 +201,15 @@ class ThresholdConfig:
                 un número finito (los ``bool`` se rechazan) o si no se cumple
                 ``low <= medium <= high``.
         """
-        if not isinstance(thresholds, dict):
-            raise ValueError("Los umbrales deben ser un diccionario")
+        error = _thresholds_error(thresholds)
+        if error is not None:
+            raise ValueError(error)
 
-        missing = [key for key in ("low", "medium", "high") if key not in thresholds]
-        if missing:
-            raise ValueError(
-                "El diccionario de umbrales debe contener las claves 'low', 'medium' y 'high'"
-            )
-
-        for key in ("low", "medium", "high"):
-            value = thresholds[key]
-            if isinstance(value, bool) or not isinstance(value, int | float):
-                raise ValueError(f"El umbral '{key}' debe ser numérico, no {type(value).__name__}")
-            if not math.isfinite(value):
-                raise ValueError(f"El umbral '{key}' debe ser un número finito")
-
-        low = float(thresholds["low"])
-        medium = float(thresholds["medium"])
-        high = float(thresholds["high"])
-        if not low <= medium <= high:
+        validated = {key: float(thresholds[key]) for key in _THRESHOLD_KEYS}
+        if not validated["low"] <= validated["medium"] <= validated["high"]:
             raise ValueError("Los umbrales deben cumplir low <= medium <= high")
 
-        return {"low": low, "medium": medium, "high": high}
+        return validated
 
     def get_thresholds(self, metric_name: str, profile: str | None = None) -> dict[str, float]:
         """Obtiene los umbrales para una métrica específica.
@@ -284,16 +313,7 @@ class ThresholdConfig:
         Returns:
             ComplexityLevel: Nivel de complejidad interpretado.
         """
-        thresholds = self.get_thresholds(metric_name)
-
-        if value < thresholds["low"]:
-            return ComplexityLevel.LOW
-        elif value < thresholds["medium"]:
-            return ComplexityLevel.MEDIUM
-        elif value < thresholds["high"]:
-            return ComplexityLevel.HIGH
-        else:
-            return ComplexityLevel.VERY_HIGH
+        return level_for_value(value, self.get_thresholds(metric_name))
 
 
 # Singleton para acceso global

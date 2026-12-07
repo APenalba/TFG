@@ -2,7 +2,7 @@
 
 import math
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from astroid import nodes as astroid_nodes
@@ -11,8 +11,9 @@ from pypex.metrics._ast_utils import (
     _NESTED_DEF_NODES,
     is_elif_branch,
     iter_function_body,
+    iter_module_functions,
 )
-from pypex.metrics.base import BaseMetric
+from pypex.metrics.base import BaseMetric, aggregate_with_keys
 from pypex.parser.code_entities import (
     Class,
     CodeEntity,
@@ -160,20 +161,87 @@ def _count_node(
     node: astroid_nodes.NodeNG, operators: Counter[str], operands: Counter[str]
 ) -> None:
     """Suma los operadores y operandos propios de un nodo, sin sus hijos."""
-    for node_type, keyword in _KEYWORD_OPERATORS:
-        if isinstance(node, node_type):
-            operators[keyword] += 1
-            return
+    keyword = _keyword_operator(node)
+    if keyword is not None:
+        operators[keyword] += 1
+        return
+    counter = _node_counter(node)
+    if counter is not None:
+        counter(node, operators, operands)
 
-    for node_types, counter in _NODE_COUNTERS:
-        if isinstance(node, node_types):
-            counter(node, operators, operands)
-            return
+
+def _keyword_operator(node: astroid_nodes.NodeNG) -> str | None:
+    """Palabra clave de ``node`` cuando es su único operador (None si no lo es)."""
+    return next(
+        (keyword for node_type, keyword in _KEYWORD_OPERATORS if isinstance(node, node_type)),
+        None,
+    )
+
+
+def _node_counter(node: astroid_nodes.NodeNG) -> _NodeCounter | None:
+    """Conteo propio del tipo de ``node``: el primero de la tabla que le corresponde."""
+    return next(
+        (counter for node_types, counter in _NODE_COUNTERS if isinstance(node, node_types)),
+        None,
+    )
 
 
 # La dificultad de Halstead no tiene umbrales configurables (los de la métrica son
 # de volumen): 20 es el corte habitual a partir del cual el código es difícil de leer.
 _HIGH_DIFFICULTY = 20.0
+
+# Resultado de una función sin operadores ni operandos
+_EMPTY_HALSTEAD: dict[str, float] = dict.fromkeys(
+    ("eta1", "eta2", "N1", "N2", "vocabulary", "length")
+    + ("volume", "difficulty", "effort", "time", "bugs"),
+    0.0,
+)
+
+# Estadísticas de volumen y dificultad de una clase, módulo o proyecto sin funciones
+_EMPTY_SUMMARY: dict[str, float] = dict.fromkeys(
+    ("avg_volume", "max_volume", "min_volume", "avg_difficulty", "max_difficulty"), 0.0
+)
+
+
+def _mean(values: list[float]) -> float:
+    return sum(values) / len(values)
+
+
+def _std(values: list[float]) -> float:
+    """Desviación estándar poblacional de ``values`` (no vacío)."""
+    mean = _mean(values)
+    variance = sum((value - mean) ** 2 for value in values) / len(values)
+    std: float = variance**0.5
+    return std
+
+
+def _volume_difficulty_summary(volumes: list[float], difficulties: list[float]) -> dict[str, float]:
+    """Media, máximo y mínimo del volumen y media y máximo de la dificultad (no vacíos)."""
+    return {
+        "avg_volume": _mean(volumes),
+        "max_volume": max(volumes),
+        "min_volume": min(volumes),
+        "avg_difficulty": _mean(difficulties),
+        "max_difficulty": max(difficulties),
+    }
+
+
+def _count_high_difficulty(difficulties: list[float]) -> int:
+    """Número de entidades con dificultad alta (``>= _HIGH_DIFFICULTY``)."""
+    return sum(1 for difficulty in difficulties if difficulty >= _HIGH_DIFFICULTY)
+
+
+def _module_volume_distribution(per_module: list[tuple[list[float], list[float]]]) -> float:
+    """Desviación estándar del volumen medio de los módulos con funciones (0 si hay < 2)."""
+    module_averages = [_mean(volumes) for volumes, _ in per_module if volumes]
+    return _std(module_averages) if len(module_averages) > 1 else 0.0
+
+
+def _precomputed_counts(function: Function) -> tuple[dict[str, int], dict[str, int]] | None:
+    """Conteos ``operators_count`` y ``operands_count`` de la entidad, si tiene ambos."""
+    operators = getattr(function, "operators_count", None)
+    operands = getattr(function, "operands_count", None)
+    return None if operators is None or operands is None else (operators, operands)
 
 
 class HalsteadMetric(BaseMetric):
@@ -347,26 +415,14 @@ class HalsteadMetric(BaseMetric):
     - McCabe, T. J. (1976). "A Complexity Measure" (para comparación con métricas relacionadas)
     """
 
-    def __init__(self):
-        """Inicializa el calculador de métricas de Halstead."""
-        super().__init__(
-            name="halstead",
-            description="Calcula métricas de Halstead basadas en operadores y operandos: longitud, vocabulario, volumen, dificultad, esfuerzo, tiempo y errores estimados.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para halstead.
-
-        Basado en volumen de Halstead y vocabulario.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 500.0,
-            "medium": 2000.0,
-            "high": 8000.0,
-        }
+    NAME = "halstead"
+    DESCRIPTION = "Calcula métricas de Halstead basadas en operadores y operandos: longitud, vocabulario, volumen, dificultad, esfuerzo, tiempo y errores estimados."
+    # Basado en volumen de Halstead y vocabulario.
+    DEFAULT_THRESHOLDS = {
+        "low": 500.0,
+        "medium": 2000.0,
+        "high": 8000.0,
+    }
 
     def _calculate_halstead_metrics(
         self, operators_count: dict[str, int], operands_count: dict[str, int]
@@ -388,19 +444,7 @@ class HalsteadMetric(BaseMetric):
 
         # Prevenir división por cero
         if eta1 == 0 and eta2 == 0:
-            return {
-                "eta1": 0.0,
-                "eta2": 0.0,
-                "N1": 0.0,
-                "N2": 0.0,
-                "vocabulary": 0.0,
-                "length": 0.0,
-                "volume": 0.0,
-                "difficulty": 0.0,
-                "effort": 0.0,
-                "time": 0.0,
-                "bugs": 0.0,
-            }
+            return dict(_EMPTY_HALSTEAD)
 
         # Métricas derivadas
         vocabulary = eta1 + eta2  # η: vocabulario total
@@ -484,42 +528,42 @@ class HalsteadMetric(BaseMetric):
         """
         logger.debug(f"Calculando métricas de Halstead para función: {function.name}")
 
-        # Prioridad 1: Calcular operadores y operandos directamente desde el nodo AST
-        if function.astroid_node is not None:
-            operators_count, operands_count = self._extract_operators_and_operands_from_ast(
-                function.astroid_node
-            )
-
-            # Si el análisis AST produjo resultados, usarlos
-            if operators_count or operands_count:
-                return self._calculate_halstead_metrics(operators_count, operands_count)
-
-        # Prioridad 2: Fallback usando operators_count y operands_count (para testing y compatibilidad)
-        if (
-            hasattr(function, "operators_count")
-            and hasattr(function, "operands_count")
-            and function.operators_count is not None
-            and function.operands_count is not None
-        ):
-            return self._calculate_halstead_metrics(
-                function.operators_count, function.operands_count
-            )
+        counts = self._operator_operand_counts(function)
+        if counts is not None:
+            return self._calculate_halstead_metrics(*counts)
 
         # Fallback final: función sin AST ni conteos disponibles
         logger.debug(f"No hay nodo AST ni conteos disponibles para {function.name}")
-        return {
-            "eta1": 0.0,
-            "eta2": 0.0,
-            "N1": 0.0,
-            "N2": 0.0,
-            "vocabulary": 0.0,
-            "length": 0.0,
-            "volume": 0.0,
-            "difficulty": 0.0,
-            "effort": 0.0,
-            "time": 0.0,
-            "bugs": 0.0,
-        }
+        return dict(_EMPTY_HALSTEAD)
+
+    def _operator_operand_counts(
+        self, function: Function
+    ) -> tuple[dict[str, int], dict[str, int]] | None:
+        """Conteos de operadores y operandos de una función, o None si no hay ninguno.
+
+        Prioridad 1: el nodo AST, si produce resultados. Prioridad 2: los conteos
+        ``operators_count`` y ``operands_count`` de la entidad (testing y compatibilidad).
+        """
+        if function.astroid_node is not None:
+            counts = self._extract_operators_and_operands_from_ast(function.astroid_node)
+            if any(counts):
+                return counts
+        return _precomputed_counts(function)
+
+    def _volumes_and_difficulties(
+        self, functions: Iterable[Function]
+    ) -> tuple[list[float], list[float]]:
+        """Volumen y dificultad, en orden, de cada función con resultado de Halstead."""
+        results = [result for result in map(self.calculate_function, functions) if result]
+        volumes = [result.get("volume", 0.0) for result in results]
+        return volumes, [result.get("difficulty", 0.0) for result in results]
+
+    def _per_module_measures(self, project: Project) -> list[tuple[list[float], list[float]]]:
+        """Volúmenes y dificultades de las funciones y métodos de cada módulo del proyecto."""
+        return [
+            self._volumes_and_difficulties(iter_module_functions(module))
+            for module in project.modules
+        ]
 
     def calculate_class(self, cls: Class) -> dict[str, float] | None:
         """Calcula estadísticas de métricas de Halstead para una clase.
@@ -535,53 +579,23 @@ class HalsteadMetric(BaseMetric):
         """
         logger.debug(f"Calculando estadísticas de Halstead para clase: {cls.name}")
 
-        if not cls.methods:
+        volumes, difficulties = self._volumes_and_difficulties(cls.methods)
+        method_count = float(len(cls.methods))
+        if not volumes:
             return {
-                "avg_volume": 0.0,
-                "max_volume": 0.0,
-                "min_volume": 0.0,
-                "avg_difficulty": 0.0,
-                "max_difficulty": 0.0,
-                "method_count": 0.0,
-                "high_volume_methods": 0.0,
-                "high_difficulty_methods": 0.0,
-            }
-
-        method_volumes = []
-        method_difficulties = []
-
-        # Calcular métricas para cada método
-        for method in cls.methods:
-            method_halstead = self.calculate_function(method)
-            if method_halstead:
-                method_volumes.append(method_halstead.get("volume", 0.0))
-                method_difficulties.append(method_halstead.get("difficulty", 0.0))
-
-        if not method_volumes:
-            return {
-                "avg_volume": 0.0,
-                "max_volume": 0.0,
-                "min_volume": 0.0,
-                "avg_difficulty": 0.0,
-                "max_difficulty": 0.0,
-                "method_count": float(len(cls.methods)),
+                **_EMPTY_SUMMARY,
+                "method_count": method_count,
                 "high_volume_methods": 0.0,
                 "high_difficulty_methods": 0.0,
             }
 
         # Estadísticas interpretables
-        result = {
-            "avg_volume": sum(method_volumes) / len(method_volumes),
-            "max_volume": max(method_volumes),
-            "min_volume": min(method_volumes),
-            "avg_difficulty": sum(method_difficulties) / len(method_difficulties),
-            "max_difficulty": max(method_difficulties),
-            "method_count": float(len(cls.methods)),
-            "high_volume_methods": self.count_high_values(method_volumes),
-            "high_difficulty_methods": sum(1 for d in method_difficulties if d >= _HIGH_DIFFICULTY),
+        return {
+            **_volume_difficulty_summary(volumes, difficulties),
+            "method_count": method_count,
+            "high_volume_methods": self.count_high_values(volumes),
+            "high_difficulty_methods": _count_high_difficulty(difficulties),
         }
-
-        return result
 
     def calculate_module(self, module: Module) -> dict[str, float] | None:
         """Calcula estadísticas de métricas de Halstead para un módulo.
@@ -597,58 +611,24 @@ class HalsteadMetric(BaseMetric):
         """
         logger.debug(f"Calculando estadísticas de Halstead para módulo: {module.name}")
 
-        all_volumes = []
-        all_difficulties = []
-        entity_count = 0
-
-        # Recopilar métricas de funciones del módulo
-        for function in module.functions:
-            function_halstead = self.calculate_function(function)
-            if function_halstead:
-                all_volumes.append(function_halstead.get("volume", 0.0))
-                all_difficulties.append(function_halstead.get("difficulty", 0.0))
-                entity_count += 1
-
-        # Recopilar métricas de métodos de clases del módulo
-        for cls in module.classes:
-            for method in cls.methods:
-                method_halstead = self.calculate_function(method)
-                if method_halstead:
-                    all_volumes.append(method_halstead.get("volume", 0.0))
-                    all_difficulties.append(method_halstead.get("difficulty", 0.0))
-                    entity_count += 1
-
-        if not all_volumes:
+        volumes, difficulties = self._volumes_and_difficulties(iter_module_functions(module))
+        if not volumes:
             return {
-                "avg_volume": 0.0,
-                "max_volume": 0.0,
-                "min_volume": 0.0,
-                "avg_difficulty": 0.0,
-                "max_difficulty": 0.0,
+                **_EMPTY_SUMMARY,
                 "entity_count": 0.0,
                 "high_volume_entities": 0.0,
                 "high_difficulty_entities": 0.0,
                 "volume_distribution": 0.0,  # Desviación estándar del volumen
             }
 
-        # Calcular desviación estándar del volumen para medir distribución
-        avg_volume = sum(all_volumes) / len(all_volumes)
-        volume_variance = sum((v - avg_volume) ** 2 for v in all_volumes) / len(all_volumes)
-        volume_std = volume_variance**0.5
-
-        result = {
-            "avg_volume": avg_volume,
-            "max_volume": max(all_volumes),
-            "min_volume": min(all_volumes),
-            "avg_difficulty": sum(all_difficulties) / len(all_difficulties),
-            "max_difficulty": max(all_difficulties),
-            "entity_count": float(entity_count),
-            "high_volume_entities": self.count_high_values(all_volumes),
-            "high_difficulty_entities": sum(1 for d in all_difficulties if d >= _HIGH_DIFFICULTY),
-            "volume_distribution": volume_std,
+        return {
+            **_volume_difficulty_summary(volumes, difficulties),
+            "entity_count": float(len(volumes)),
+            "high_volume_entities": self.count_high_values(volumes),
+            "high_difficulty_entities": _count_high_difficulty(difficulties),
+            # Desviación estándar del volumen para medir la distribución
+            "volume_distribution": _std(volumes),
         }
-
-        return result
 
     def calculate_project(self, project: Project) -> dict[str, float] | None:
         """Calcula estadísticas de métricas de Halstead para un proyecto.
@@ -664,89 +644,33 @@ class HalsteadMetric(BaseMetric):
         """
         logger.debug(f"Calculando estadísticas de Halstead para proyecto: {project.name}")
 
-        all_volumes = []
-        all_difficulties = []
-        module_avg_volumes = []
-        total_entities = 0
-
-        # Recopilar métricas de todos los módulos
-        for module in project.modules:
-            module_volumes = []
-
-            # Funciones del módulo
-            for function in module.functions:
-                function_halstead = self.calculate_function(function)
-                if function_halstead:
-                    volume = function_halstead.get("volume", 0.0)
-                    difficulty = function_halstead.get("difficulty", 0.0)
-                    all_volumes.append(volume)
-                    all_difficulties.append(difficulty)
-                    module_volumes.append(volume)
-                    total_entities += 1
-
-            # Métodos de clases del módulo
-            for cls in module.classes:
-                for method in cls.methods:
-                    method_halstead = self.calculate_function(method)
-                    if method_halstead:
-                        volume = method_halstead.get("volume", 0.0)
-                        difficulty = method_halstead.get("difficulty", 0.0)
-                        all_volumes.append(volume)
-                        all_difficulties.append(difficulty)
-                        module_volumes.append(volume)
-                        total_entities += 1
-
-            # Promedio del módulo para análisis de distribución
-            if module_volumes:
-                module_avg_volumes.append(sum(module_volumes) / len(module_volumes))
-
-        if not all_volumes:
+        per_module = self._per_module_measures(project)
+        volumes = [volume for module_volumes, _ in per_module for volume in module_volumes]
+        difficulties = [
+            value for _, module_difficulties in per_module for value in module_difficulties
+        ]
+        module_count = float(len(project.modules))
+        if not volumes:
             return {
-                "avg_volume": 0.0,
-                "max_volume": 0.0,
-                "min_volume": 0.0,
-                "avg_difficulty": 0.0,
-                "max_difficulty": 0.0,
+                **_EMPTY_SUMMARY,
                 "total_entities": 0.0,
-                "module_count": float(len(project.modules)),
+                "module_count": module_count,
                 "high_volume_entities": 0.0,
                 "high_difficulty_entities": 0.0,
                 "project_volume_distribution": 0.0,
                 "module_volume_distribution": 0.0,
             }
 
-        # Estadísticas a nivel de proyecto
-        avg_volume = sum(all_volumes) / len(all_volumes)
-        avg_difficulty = sum(all_difficulties) / len(all_difficulties)
-
-        # Distribución del volumen a nivel de entidades
-        project_volume_variance = sum((v - avg_volume) ** 2 for v in all_volumes) / len(all_volumes)
-        project_volume_std = project_volume_variance**0.5
-
-        # Distribución del volumen a nivel de módulos
-        module_volume_std = 0.0
-        if len(module_avg_volumes) > 1:
-            avg_module_volume = sum(module_avg_volumes) / len(module_avg_volumes)
-            module_variance = sum((v - avg_module_volume) ** 2 for v in module_avg_volumes) / len(
-                module_avg_volumes
-            )
-            module_volume_std = module_variance**0.5
-
-        result = {
-            "avg_volume": avg_volume,
-            "max_volume": max(all_volumes),
-            "min_volume": min(all_volumes),
-            "avg_difficulty": avg_difficulty,
-            "max_difficulty": max(all_difficulties),
-            "total_entities": float(total_entities),
-            "module_count": float(len(project.modules)),
-            "high_volume_entities": self.count_high_values(all_volumes),
-            "high_difficulty_entities": sum(1 for d in all_difficulties if d >= _HIGH_DIFFICULTY),
-            "project_volume_distribution": project_volume_std,
-            "module_volume_distribution": module_volume_std,
+        return {
+            **_volume_difficulty_summary(volumes, difficulties),
+            "total_entities": float(len(volumes)),
+            "module_count": module_count,
+            "high_volume_entities": self.count_high_values(volumes),
+            "high_difficulty_entities": _count_high_difficulty(difficulties),
+            # Distribución del volumen entre entidades y entre medias de módulo
+            "project_volume_distribution": _std(volumes),
+            "module_volume_distribution": _module_volume_distribution(per_module),
         }
-
-        return result
 
     def calculate(self, entity: CodeEntity) -> dict[str, float] | None:
         """Calcula las métricas de Halstead para una entidad específica.
@@ -769,38 +693,10 @@ class HalsteadMetric(BaseMetric):
             logger.warning(f"Tipo de entidad no soportado: {type(entity)}")
             return None
 
-    def get_aggregated_value(self, entity: CodeEntity) -> float:
-        """Obtiene un valor agregado interpretable para usar con umbrales.
-
-        Para funciones devuelve volumen directo, para otras entidades devuelve
-        el volumen promedio que sí es comparable con umbrales de función.
-
-        Args:
-            entity: Entidad de código a analizar.
-
-        Returns:
-            float: Valor interpretable para comparar con umbrales.
-        """
-        entity_type = (
-            "function"
-            if isinstance(entity, Function)
-            else "class"
-            if isinstance(entity, Class)
-            else "module"
-            if isinstance(entity, Module)
-            else "project"
-        )
-        value = self.aggregate_result(self.calculate(entity), entity_type)
-        return value if value is not None else 0.0
-
+    @staticmethod
     def aggregate_result(
-        self, result: float | dict[str, float] | None, entity_type: str | None = None
+        result: float | dict[str, float] | None, entity_type: str | None = None
     ) -> float | None:
-        if result is None:
-            return None
-        if isinstance(result, (int, float)):
-            return float(result)
+        # Una función informa su volumen; clases, módulos y proyectos, el volumen medio
         key = "volume" if entity_type == "function" else "avg_volume"
-        if key in result:
-            return float(result[key])
-        return super().aggregate_result(result, entity_type)
+        return aggregate_with_keys(result, (key,))

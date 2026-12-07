@@ -7,8 +7,8 @@ from pypex.metrics._ast_utils import (
     is_elif_branch,
     iter_function_body,
 )
-from pypex.metrics.base import BaseMetric
-from pypex.parser.code_entities import Class, Function, Module, Project
+from pypex.metrics.base import BaseMetric, aggregate_with_keys
+from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
@@ -37,15 +37,17 @@ def _header_expressions(node: astroid_nodes.NodeNG) -> tuple[astroid_nodes.NodeN
     dentro de su bloque: ``while any(x for x in y):`` anida la comprensión lo mismo que
     ``if any(x for x in y):``.
     """
-    if isinstance(node, astroid_nodes.For):  # incluye AsyncFor
-        return (node.target, node.iter)
-    if isinstance(node, astroid_nodes.While):
-        return (node.test,)
-    if isinstance(node, astroid_nodes.With):  # incluye AsyncWith
-        return tuple(expr for item in node.items for expr in item if expr is not None)
-    if isinstance(node, astroid_nodes.Match):
-        return (node.subject,)
-    return ()
+    match node:
+        case astroid_nodes.For():  # incluye AsyncFor
+            return (node.target, node.iter)
+        case astroid_nodes.While():
+            return (node.test,)
+        case astroid_nodes.With():  # incluye AsyncWith
+            return tuple(expr for item in node.items for expr in item if expr is not None)
+        case astroid_nodes.Match():
+            return (node.subject,)
+        case _:
+            return ()
 
 
 class NestingDepth(BaseMetric):
@@ -159,26 +161,16 @@ class NestingDepth(BaseMetric):
     - Martin, R. C. (2008). "Clean Code: A Handbook of Agile Software Craftsmanship"
     """
 
-    def __init__(self):
-        """Inicializa el calculador de profundidad de anidamiento."""
-        super().__init__(
-            name="nesting_depth",
-            description="Mide la profundidad máxima de anidamiento de estructuras de control en el código.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para nesting_depth.
-
-        Basado en mejores prácticas de legibilidad de código.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 3.0,
-            "medium": 6.0,
-            "high": 9.0,
-        }
+    NAME = "nesting_depth"
+    DESCRIPTION = (
+        "Mide la profundidad máxima de anidamiento de estructuras de control en el código."
+    )
+    # Basado en mejores prácticas de legibilidad de código.
+    DEFAULT_THRESHOLDS = {
+        "low": 3.0,
+        "medium": 6.0,
+        "high": 9.0,
+    }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula la profundidad máxima de anidamiento para una función.
@@ -295,81 +287,14 @@ class NestingDepth(BaseMetric):
 
         return result
 
-    def calculate_module(self, module: Module) -> None:
-        """La profundidad de anidamiento no se calcula a nivel de módulo.
-
-        La profundidad de anidamiento es una métrica específica para evaluar
-        la complejidad estructural de funciones individuales. No tiene sentido
-        agregar esta métrica a nivel de módulo, ya que:
-
-        - Los umbrales están definidos para funciones individuales
-        - La profundidad máxima no es representativa del módulo completo
-        - No hay forma meaningful de interpretar la agregación
-
-        Para análisis a nivel de módulo, use métricas específicas como:
-        - Métricas de acoplamiento
-        - Análisis de dependencias
-        - Líneas de código
-
-        Args:
-            module: Módulo a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a módulos.
-        """
-        logger.debug(
-            f"Profundidad de anidamiento no aplica a módulo: {module.name} - devolviendo None"
-        )
-        return None
-
-    def calculate_project(self, project: Project) -> None:
-        """La profundidad de anidamiento no se calcula a nivel de proyecto.
-
-        Similar a módulos, la profundidad de anidamiento es una métrica específica
-        para funciones individuales y no debe agregarse a nivel de proyecto.
-
-        Args:
-            project: Proyecto a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a proyectos.
-        """
-        logger.debug(
-            f"Profundidad de anidamiento no aplica a proyecto: {project.name} - devolviendo None"
-        )
-        return None
-
-    def get_aggregated_value(self, entity) -> float:
-        """Obtiene un valor agregado para usar con umbrales.
-
-        Para funciones devuelve la profundidad directamente.
-        Para clases/módulos devuelve la profundidad máxima.
-
-        Args:
-            entity: Entidad de código a analizar.
-
-        Returns:
-            float: Valor agregado de profundidad.
-        """
-        result = self.aggregate_result(
-            self.calculate(entity),
-            "class" if isinstance(entity, Class) else "function",
-        )
-        return result if result is not None else 0.0
-
+    @staticmethod
     def aggregate_result(
-        self, result: float | dict[str, float] | None, entity_type: str | None = None
+        result: float | dict[str, float] | None, entity_type: str | None = None
     ) -> float | None:
-        if result is None:
-            return None
-        if isinstance(result, (int, float)):
-            return float(result)
-        for key in ("max_depth", "total"):
-            if key in result:
-                return float(result[key])
-        return super().aggregate_result(result, entity_type)
+        return aggregate_with_keys(result, ("max_depth", "total"))
 
-    def interpret_nesting_level(self, depth: float) -> str:
+    @staticmethod
+    def interpret_nesting_level(depth: float) -> str:
         """Interpreta el nivel de profundidad de anidamiento.
 
         Args:

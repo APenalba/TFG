@@ -4,7 +4,7 @@ from astroid import nodes as astroid_nodes
 
 from pypex.metrics._ast_utils import walk_function_body
 from pypex.metrics.base import BaseMetric
-from pypex.parser.code_entities import Class, Function, Module, Project
+from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
@@ -110,26 +110,14 @@ class GeneratorComplexityMetric(BaseMetric):
     - "Fluent Python" by Luciano Ramalho - Generator Patterns
     """
 
-    def __init__(self):
-        """Inicializa el calculador de complejidad de generadores."""
-        super().__init__(
-            name="generator_complexity",
-            description="Mide la complejidad de generadores basada en expresiones yield.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para generator_complexity.
-
-        Basado en complejidad de generadores y yield.
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 3.0,  # 0-2: función regular o generador simple
-            "medium": 6.0,  # 3-5: generador moderado
-            "high": 10.0,  # 6-9: generador complejo; 10+: muy complejo
-        }
+    NAME = "generator_complexity"
+    DESCRIPTION = "Mide la complejidad de generadores basada en expresiones yield."
+    # Basado en complejidad de generadores y yield.
+    DEFAULT_THRESHOLDS = {
+        "low": 3.0,  # 0-2: función regular o generador simple
+        "medium": 6.0,  # 3-5: generador moderado
+        "high": 10.0,  # 6-9: generador complejo; 10+: muy complejo
+    }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula la complejidad de generador de una función."""
@@ -173,17 +161,3 @@ class GeneratorComplexityMetric(BaseMetric):
         }
 
         return result
-
-    def calculate_module(self, module: Module) -> None:
-        """La complejidad de generador no se calcula a nivel de módulo."""
-        logger.debug(
-            f"Complejidad de generador no aplica a módulo: {module.name} - devolviendo None"
-        )
-        return None
-
-    def calculate_project(self, project: Project) -> None:
-        """La complejidad de generador no se calcula a nivel de proyecto."""
-        logger.debug(
-            f"Complejidad de generador no aplica a proyecto: {project.name} - devolviendo None"
-        )
-        return None

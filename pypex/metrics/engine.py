@@ -18,7 +18,7 @@ from pypex.core.results import (
     ErrorSeverity,
     MetricsResult,
 )
-from pypex.metrics.base import IMetric
+from pypex.metrics.base import IMetric, entity_type_of
 from pypex.metrics.registry import get_registry
 from pypex.parser.code_entities import (
     Class,
@@ -30,6 +30,20 @@ from pypex.parser.code_entities import (
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+
+def _entity_type(entity: CodeEntity) -> str:
+    """Tipo de entidad del resultado (``function``, ``method``, ``class``, ``module``...)."""
+    if isinstance(entity, Function):
+        return "method" if getattr(entity, "is_method", False) else "function"
+    return entity_type_of(entity) or "unknown"
+
+
+def _metric_error(message: str) -> AnalysisError:
+    """Aviso del motor por una métrica que no se pudo calcular."""
+    return AnalysisError(
+        message=message, severity=ErrorSeverity.WARNING, component="metrics_engine"
+    )
 
 
 def _source_info(entity: CodeEntity) -> dict[str, int]:
@@ -97,19 +111,7 @@ class MetricsEngine:
         metrics_to_apply = self._get_metrics_to_apply()
         metrics_dict: dict[str, float | dict[str, float]] = {}
         errors: list[AnalysisError] = []
-
-        # Determinar el tipo de entidad
-        entity_type = "unknown"
-        if isinstance(entity, Function):
-            entity_type = (
-                "function" if not hasattr(entity, "is_method") or not entity.is_method else "method"
-            )
-        elif isinstance(entity, Class):
-            entity_type = "class"
-        elif isinstance(entity, Module):
-            entity_type = "module"
-        elif isinstance(entity, Project):
-            entity_type = "project"
+        entity_type = _entity_type(entity)
 
         for metric in metrics_to_apply:
             try:
@@ -125,16 +127,8 @@ class MetricsEngine:
                     )
 
             except Exception as e:
-                logger.warning(
-                    f"Error al calcular métrica '{metric.name}' para {entity.name}: {str(e)}"
-                )
-                errors.append(
-                    AnalysisError(
-                        message=f"Error calculando {metric.name}: {str(e)}",
-                        severity=ErrorSeverity.WARNING,
-                        component="metrics_engine",
-                    )
-                )
+                logger.warning(f"Error al calcular métrica '{metric.name}' para {entity.name}: {e}")
+                errors.append(_metric_error(f"Error calculando {metric.name}: {e}"))
                 # No agregamos valores de fallback para errores
 
         return MetricsResult(
@@ -234,11 +228,7 @@ class MetricsEngine:
                     f"Error al calcular métrica de proyecto '{metric.name}' para el proyecto {project.name}: {str(e)}"
                 )
                 errors.append(
-                    AnalysisError(
-                        message=f"Error calculando métrica de proyecto {metric.name}: {str(e)}",
-                        severity=ErrorSeverity.WARNING,
-                        component="metrics_engine",
-                    )
+                    _metric_error(f"Error calculando métrica de proyecto {metric.name}: {e}")
                 )
                 # No agregamos valores de fallback para errores
 

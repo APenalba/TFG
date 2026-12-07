@@ -4,7 +4,7 @@ from astroid import nodes as astroid_nodes
 
 from pypex.metrics._ast_utils import _NESTED_DEF_NODES, iter_function_body
 from pypex.metrics.base import BaseMetric
-from pypex.parser.code_entities import Class, Function, Module, Project
+from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
@@ -115,29 +115,17 @@ class CyclomaticComplexity(BaseMetric):
     - ISO/IEC 25023:2016 Systems and software engineering
     """
 
-    def __init__(self):
-        """Inicializa el calculador de complejidad ciclomática."""
-        super().__init__(
-            name="cyclomatic_complexity",
-            description="Medida de la complejidad estructural de un programa basada en el número de caminos de ejecución.",
-        )
-
-    def get_default_thresholds(self) -> dict[str, float]:
-        """Obtiene los umbrales por defecto para complejidad ciclomática.
-
-        Basado en las recomendaciones de McCabe y mejores prácticas de la industria:
-        - 1-10: Código simple y fácil de testear
-        - 11-20: Complejidad moderada, revisar si es necesario
-        - 21+: Alta complejidad, refactoring recomendado
-
-        Returns:
-            Dict[str, float]: Umbrales por defecto {low, medium, high}.
-        """
-        return {
-            "low": 10.0,  # Hasta 10: baja complejidad
-            "medium": 20.0,  # 11-20: complejidad moderada
-            "high": 50.0,  # 21-50: alta complejidad, 50+: muy alta
-        }
+    NAME = "cyclomatic_complexity"
+    DESCRIPTION = "Medida de la complejidad estructural de un programa basada en el número de caminos de ejecución."
+    # Basado en las recomendaciones de McCabe y mejores prácticas de la industria:
+    # - 1-10: Código simple y fácil de testear
+    # - 11-20: Complejidad moderada, revisar si es necesario
+    # - 21+: Alta complejidad, refactoring recomendado
+    DEFAULT_THRESHOLDS = {
+        "low": 10.0,  # Hasta 10: baja complejidad
+        "medium": 20.0,  # 11-20: complejidad moderada
+        "high": 50.0,  # 21-50: alta complejidad, 50+: muy alta
+    }
 
     def calculate_function(self, function: Function) -> float:
         """Calcula la complejidad ciclomática de una función.
@@ -266,54 +254,3 @@ class CyclomaticComplexity(BaseMetric):
         }
 
         return result
-
-    def calculate_module(self, module: Module) -> None:
-        """La complejidad ciclomática no se calcula a nivel de módulo.
-
-        La complejidad ciclomática es una métrica a nivel de función que mide
-        la complejidad estructural de funciones individuales. Sumar o agregar
-        estas métricas a nivel de módulo no proporciona información útil y
-        puede ser engañoso, ya que:
-
-        - Los umbrales están definidos para funciones individuales
-        - Un módulo con muchas funciones simples tendría una suma alta
-        - No hay forma meaningful de interpretar la suma total
-
-        Para análisis a nivel de módulo, use métricas específicas como:
-        - Métricas de acoplamiento entre módulos
-        - Análisis de dependencias
-        - Líneas de código (que sí se puede agregar)
-
-        Args:
-            module: Módulo a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a módulos.
-        """
-        logger.debug(
-            f"Complejidad ciclomática no aplica a módulo: {module.name} - devolviendo None"
-        )
-        return None
-
-    def calculate_project(self, project: Project) -> None:
-        """La complejidad ciclomática no se calcula a nivel de proyecto.
-
-        Similar a módulos, la complejidad ciclomática es una métrica específica
-        para funciones individuales y no debe agregarse a nivel de proyecto.
-
-        Para análisis de proyecto, considere:
-        - Distribución de complejidades individuales
-        - Métricas arquitectónicas
-        - Métricas de calidad del código
-        - Análisis de patrones y anti-patrones
-
-        Args:
-            project: Proyecto a analizar.
-
-        Returns:
-            None: Siempre None porque no aplica a proyectos.
-        """
-        logger.debug(
-            f"Complejidad ciclomática no aplica a proyecto: {project.name} - devolviendo None"
-        )
-        return None
