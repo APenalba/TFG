@@ -83,10 +83,12 @@ def entity_threshold(
 ) -> float:
     """Umbral de ``level`` para el tipo de entidad, o ``default`` si no hay uno propio."""
     metric = registered_metric(metric_name)
-    try:
-        value = metric.get_thresholds_for_entity(entity_type).get(level)
-    except Exception:
-        value = None
+    value = None
+    if metric is not None:
+        try:
+            value = metric.get_thresholds_for_entity(entity_type).get(level)
+        except Exception:
+            value = None
     return float(value) if is_number(value) else default
 
 

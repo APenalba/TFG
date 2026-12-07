@@ -72,7 +72,8 @@ class ResultsProcessor:
 
     def _threshold_profile(self) -> str:
         """Perfil de umbrales configurado (``strict``, ``normal`` o ``permissive``)."""
-        return self.config.get("thresholds_profile", "normal")
+        profile: str = self.config.get("thresholds_profile", "normal")
+        return profile
 
     def aggregate_metrics(
         self,

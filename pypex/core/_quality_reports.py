@@ -231,9 +231,10 @@ def _describe_problem(metric: Any, info: dict[str, Any]) -> dict[str, Any]:
 def _interpret(metric: Any, value: float) -> str:
     """Interpretación del valor según la métrica, o ``"N/A"`` si no se puede obtener."""
     try:
-        return metric.interpret(float(value))
+        interpretation: str = metric.interpret(float(value))
     except Exception:
-        return "N/A"
+        interpretation = "N/A"
+    return interpretation
 
 
 def _high_counts(metrics_analysis: dict[str, dict[str, Any]]) -> dict[str, int]:
