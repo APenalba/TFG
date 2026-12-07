@@ -271,29 +271,46 @@ def _hot_spot_rankings(
     }
 
 
-def detailed_report(processor: ResultsProcessor, results: ProjectAnalysisResult) -> dict[str, Any]:
-    """Reporte detallado con métricas por archivo y entidad."""
+def _detailed_quality(
+    processor: ResultsProcessor, results: ProjectAnalysisResult
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Reportes de calidad básico y avanzado, y las recomendaciones elegidas."""
     quality_report, advanced_report = resolve_quality_reports(processor, results)
     recommendations = select_recommendations(quality_report, advanced_report)
+    reports = {"basic_quality": quality_report, "advanced_quality": advanced_report}
+    return reports, {
+        "recommendations_count": len(recommendations),
+        "recommendations": recommendations,
+    }
 
+
+def _detailed_project(results: ProjectAnalysisResult) -> dict[str, Any]:
+    """Información del proyecto con sus métricas agregadas."""
+    return {
+        **_project_info(results),
+        "project_metrics": _optional_metrics(results.project_metrics),
+    }
+
+
+def _files_detail(results: ProjectAnalysisResult) -> dict[str, dict[str, Any]]:
+    """Detalle de cada archivo, por ruta."""
+    return {path: _file_detail(result) for path, result in results.files.items()}
+
+
+def detailed_report(processor: ResultsProcessor, results: ProjectAnalysisResult) -> dict[str, Any]:
+    """Reporte detallado con métricas por archivo y entidad."""
+    quality_reports, recommendations = _detailed_quality(processor, results)
     return {
         "pypex_report": _report_info("detailed"),
-        "project": {
-            **_project_info(results),
-            "project_metrics": _optional_metrics(results.project_metrics),
-        },
-        "quality_reports": {
-            "basic_quality": quality_report,
-            "advanced_quality": advanced_report,
-        },
+        "project": _detailed_project(results),
+        "quality_reports": quality_reports,
         "metric_labels": _report_metric_labels(results),
         "metrics_aggregation": _aggregated_metrics(processor, results),
         "performance_analysis": processor.create_performance_report(results),
-        "files": {path: _file_detail(result) for path, result in results.files.items()},
+        "files": _files_detail(results),
         "hot_spots": _hot_spot_rankings(processor, results),
         "error_analysis": error_analysis(results),
-        "recommendations_count": len(recommendations),
-        "recommendations": recommendations,
+        **recommendations,
     }
 
 

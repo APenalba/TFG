@@ -25,6 +25,7 @@ Note:
 """
 
 import functools
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -110,6 +111,12 @@ class EntityAnalysisResult:
     children: list["EntityAnalysisResult"] = field(default_factory=list)
     source_info: dict[str, Any] = field(default_factory=dict)
 
+    def walk(self) -> Iterator["EntityAnalysisResult"]:
+        """La entidad y, en preorden, todos sus descendientes (a cualquier profundidad)."""
+        yield self
+        for child in self.children:
+            yield from child.walk()
+
 
 @dataclass
 class FileAnalysisResult:
@@ -144,16 +151,25 @@ class FileAnalysisResult:
         """Indica si se pudieron calcular métricas detalladas."""
         return self.module_metrics is not None and len(self.entities) > 0
 
+    def iter_entities(self) -> Iterator[EntityAnalysisResult]:
+        """Todas las entidades del archivo, cada una seguida de sus descendientes."""
+        for entity in self.entities:
+            yield from entity.walk()
+
 
 def _file_error_lists(file_result: FileAnalysisResult) -> list[list[AnalysisError]]:
     """Listas de errores de un archivo: las suyas, las de su módulo y las de sus entidades."""
     error_lists = [file_result.errors, file_result.warnings]
     if file_result.module_metrics:
         error_lists.append(file_result.module_metrics.errors)
-    for entity in file_result.entities:
-        error_lists.append(entity.metrics.errors)
-        error_lists.extend(child.metrics.errors for child in entity.children)
+    error_lists.extend(entity.metrics.errors for entity in file_result.iter_entities())
     return error_lists
+
+
+def _reaches(entity: EntityAnalysisResult, metric_name: str, threshold: float) -> bool:
+    """Indica si el valor de ``metric_name`` en ``entity`` alcanza ``threshold``."""
+    value = entity.metrics.get_metric_value(metric_name)
+    return value is not None and value >= threshold
 
 
 @dataclass
@@ -201,23 +217,18 @@ class ProjectAnalysisResult:
     def get_hot_spots(
         self, metric_name: str, threshold: float, limit: int = 10
     ) -> list[EntityAnalysisResult]:
-        """Encuentra las entidades con valores más altos para una métrica."""
-        hot_spots = []
+        """Encuentra las entidades con valores más altos para una métrica.
 
-        for file_result in self.files.values():
-            if not file_result.was_successful:
-                continue
-
-            for entity in file_result.entities:
-                value = entity.metrics.get_metric_value(metric_name)
-                if value is not None and value >= threshold:
-                    hot_spots.append(entity)
-
-                # Incluir hijos (métodos de clases)
-                for child in entity.children:
-                    child_value = child.metrics.get_metric_value(metric_name)
-                    if child_value is not None and child_value >= threshold:
-                        hot_spots.append(child)
+        Recorre las entidades de los archivos analizados con éxito a cualquier
+        profundidad (métodos de clases, clases anidadas...).
+        """
+        hot_spots = [
+            entity
+            for file_result in self.files.values()
+            if file_result.was_successful
+            for entity in file_result.iter_entities()
+            if _reaches(entity, metric_name, threshold)
+        ]
 
         # Ordenar por valor de métrica descendente
         hot_spots.sort(

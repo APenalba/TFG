@@ -464,9 +464,10 @@ class TestExceptionAndGenerator:
         """
         assert ExceptionHandlingComplexityMetric().calculate_function(_function(code)) == 4.0
 
-    def test_exception_fallback_without_ast(self):
+    def test_exception_without_ast_is_zero(self):
+        # Sin AST no se usan los contadores del parser: no hay bloques try que contar
         function = Function(name="f", exception_handlers_count=2, try_blocks_count=1)
-        assert ExceptionHandlingComplexityMetric().calculate_function(function) == 3.0
+        assert ExceptionHandlingComplexityMetric().calculate_function(function) == 0.0
 
     def test_generator_counts_yields(self):
         code = """

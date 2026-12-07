@@ -191,6 +191,21 @@ class TestGetAllErrors:
     def test_empty_project(self):
         assert _project().get_all_errors() == []
 
+    def test_collects_errors_of_nested_descendants(self):
+        grandchild = _entity("inner", errors=[_err("deep-error", ERROR, "a.py", 9)])
+        method = _entity("method", children=[grandchild])
+        cls = _entity("Outer", children=[method])
+        project = _project(_file("a.py", entities=[cls]))
+
+        assert [e.message for e in project.get_all_errors()] == ["deep-error"]
+
+    def test_skips_failed_files_hot_spots_but_not_their_errors(self):
+        failed = _file("b.py", errors=[_err("syntax", ERROR, "b.py", 1)])
+        project = _project(failed)
+
+        assert [e.message for e in project.get_all_errors()] == ["syntax"]
+        assert project.get_hot_spots("cyclomatic_complexity", 0) == []
+
 
 class TestGetHotSpots:
     @pytest.fixture
@@ -222,6 +237,30 @@ class TestGetHotSpots:
 
     def test_limit(self, project):
         assert len(project.get_hot_spots("cyclomatic_complexity", 0, limit=2)) == 2
+
+    def test_nested_descendants_are_included(self):
+        inner = _entity("inner", cyclomatic_complexity=9)
+        method = _entity("method", cyclomatic_complexity=3, children=[inner])
+        cls = _entity("Outer", children=[method])
+        project = _project(_file(entities=[cls]))
+
+        names = [e.name for e in project.get_hot_spots("cyclomatic_complexity", 3)]
+        assert names == ["inner", "method"]
+
+
+class TestEntityTraversal:
+    def test_walk_is_preorder_at_any_depth(self):
+        tree = _entity(
+            "a",
+            children=[_entity("b", children=[_entity("c")]), _entity("d")],
+        )
+        assert [e.name for e in tree.walk()] == ["a", "b", "c", "d"]
+
+    def test_iter_entities_walks_every_top_level_entity(self):
+        file_result = _file(
+            entities=[_entity("f"), _entity("C", children=[_entity("m", children=[_entity("g")])])]
+        )
+        assert [e.name for e in file_result.iter_entities()] == ["f", "C", "m", "g"]
 
 
 class TestFileAnalysisWasSuccessful:

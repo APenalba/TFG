@@ -4,6 +4,7 @@ Las funciones ``*_lines`` devuelven las líneas de una sección; ``ConsoleReport
 decide cuándo imprimirlas.
 """
 
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -47,15 +48,24 @@ def analyze_file_issues(
     número de entidades afectadas, de más a menos.
     """
     try:
-        classify = classify or finite_issue_classifier(ResultsProcessor)
-        counts: dict[str, int] = {}
-        for item in _entities_and_methods(file_result.entities):
-            for metric_name in classify(item):
-                counts[metric_name] = counts.get(metric_name, 0) + 1
+        counts = _issue_counts(file_result, classify or finite_issue_classifier(ResultsProcessor))
     except Exception as e:
         logger.debug(f"Error analizando problemas del archivo {file_result.file_path}: {e}")
         return []
+    return _issue_descriptions(counts)
 
+
+def _issue_counts(file_result: FileAnalysisResult, classify: IssueClassifier) -> Counter[str]:
+    """Número de entidades y métodos del archivo con cada métrica en nivel alto."""
+    return Counter(
+        metric_name
+        for item in _entities_and_methods(file_result.entities)
+        for metric_name in classify(item)
+    )
+
+
+def _issue_descriptions(counts: Counter[str]) -> list[str]:
+    """Una entrada por métrica con su número de entidades, de más a menos."""
     ordered = sorted(counts.items(), key=lambda item: item[1], reverse=True)
     return [
         f"{metric_label(name)} alta en {plural(count, 'entidad', 'entidades')}"
@@ -217,7 +227,9 @@ def detail_lines(
     lines = [paint("📄 Análisis detallado de archivos:", Colors.BOLD)]
     classify = finite_issue_classifier(ResultsProcessor)
     for file_path, file_result in results.files.items():
-        lines.extend(_file_lines(file_path, file_result, paint, show_entities, classify))
+        lines.extend(_file_lines(file_path, file_result, paint, classify))
+        if show_entities and file_result.was_successful:
+            lines.extend(_entity_lines(file_result.entities, paint))
         if debug:
             lines.append(f"      Tiempo de análisis: {file_result.analysis_time_ms:.1f}ms")
         lines.append("")
@@ -228,10 +240,9 @@ def _file_lines(
     file_path: str | Path,
     file_result: FileAnalysisResult,
     paint: Paint,
-    show_entities: bool,
     classify: IssueClassifier | None = None,
 ) -> list[str]:
-    """Ficha de un archivo: estado, tamaño y análisis o errores."""
+    """Ficha de un archivo: estado, tamaño y análisis o errores (sin sus entidades)."""
     successful = file_result.was_successful
     issues = analyze_file_issues(file_result, classify) if successful else []
     status_icon, status_color = _file_status(successful, issues)
@@ -244,10 +255,7 @@ def _file_lines(
     if not successful:
         return lines + _file_error_lines(file_result)
 
-    lines.extend(_finding_lines(file_result, issues, paint))
-    if show_entities:
-        lines.extend(_entity_lines(file_result.entities, paint))
-    return lines
+    return lines + _finding_lines(file_result, issues, paint)
 
 
 def _file_status(successful: bool, issues: list[str]) -> tuple[str, str]:

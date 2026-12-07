@@ -321,6 +321,49 @@ def _unique_anchor(candidates: list[str], used: set[str]) -> str:
     return f"{base}-{counter}"
 
 
+def _line_number(value: Any) -> int | None:
+    """``value`` si es un número de línea entero (no booleano); None en otro caso."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+@dataclass(frozen=True)
+class _FileLocation:
+    """Ruta visible, ancla única y pertenencia al árbol de un archivo del reporte."""
+
+    display: str
+    anchor: str
+    in_tree: bool
+
+
+class _FileRowIndex:
+    """Busca la fila de un archivo por su ruta, sea relativa o absoluta."""
+
+    def __init__(self, files: list[FileRow], root: Path | None, organizer: PackageOrganizer | None):
+        self._files = files
+        self._root = root
+        self._organizer = organizer
+        self._by_path: dict[str, FileRow] = {}
+        for file_row in files:
+            for variant in _path_variants(file_row.key, root):
+                self._by_path.setdefault(variant, file_row)
+
+    def find(self, file_path: Any) -> FileRow | None:
+        """Fila del archivo de ``file_path``; None si está vacío o no se encuentra."""
+        if file_path is None or str(file_path) == "":
+            return None
+        for variant in _path_variants(file_path, self._root):
+            if variant in self._by_path:
+                return self._by_path[variant]
+        return self._find_in_tree(str(file_path))
+
+    def _find_in_tree(self, file_path: str) -> FileRow | None:
+        """Fila del árbol con la misma ruta relativa a la raíz que ``file_path``."""
+        rel_path = self._organizer.relative_path(file_path) if self._organizer else None
+        if not rel_path:
+            return None
+        return next((row for row in self._files if row.in_tree and row.rel_path == rel_path), None)
+
+
 class ReportModelBuilder:
     """Construye el ``ReportModel`` a partir de los resultados del análisis."""
 
@@ -351,42 +394,58 @@ class ReportModelBuilder:
         self, results: ProjectAnalysisResult, organizer: PackageOrganizer
     ) -> list[FileRow]:
         classify = finite_issue_classifier(self.processor)
-        rows = []
         used_anchors: set[str] = set()
         # Primero los archivos del árbol: conservan el ancla de su ruta relativa
         ordered = sorted(
             results.files.items(), key=lambda item: organizer.relative_path(item[0]) is None
         )
-        for key, file_result in ordered:
-            rel_path = organizer.relative_path(key)
-            in_tree = rel_path is not None
-            # Fuera de la raíz se muestra la ruta completa: dos archivos con el mismo
-            # nombre en carpetas distintas no deben confundirse ni compartir ancla
-            display = organizer.display_path(key)
-            anchor = _unique_anchor(
-                [
-                    f"file-{self.formatter.safe_id(display)}",
-                    f"file-{self.formatter.safe_id(str(key))}",
-                ],
-                used_anchors,
+        rows = [
+            self._file_row(
+                key, file_result, self._file_location(key, organizer, used_anchors), classify
             )
-            rows.append(
-                FileRow(
-                    key=key,
-                    rel_path=display,
-                    anchor=anchor,
-                    successful=file_result.was_successful,
-                    sloc=_module_sloc(file_result),
-                    entities=self._build_entities(file_result, classify),
-                    module_metrics=dict(file_result.module_metrics.metrics)
-                    if file_result.module_metrics
-                    else {},
-                    errors=[str(error) for error in file_result.errors],
-                    basic_ast_data=file_result.basic_ast_data,
-                    in_tree=in_tree,
-                )
-            )
+            for key, file_result in ordered
+        ]
         return sorted(rows, key=_file_sort_key)
+
+    def _file_location(
+        self, key: str, organizer: PackageOrganizer, used_anchors: set[str]
+    ) -> _FileLocation:
+        """Ruta visible y ancla (única entre ``used_anchors``) del archivo ``key``."""
+        # Fuera de la raíz se muestra la ruta completa: dos archivos con el mismo
+        # nombre en carpetas distintas no deben confundirse ni compartir ancla
+        display = organizer.display_path(key)
+        anchor = _unique_anchor(
+            [
+                f"file-{self.formatter.safe_id(display)}",
+                f"file-{self.formatter.safe_id(str(key))}",
+            ],
+            used_anchors,
+        )
+        return _FileLocation(
+            display=display, anchor=anchor, in_tree=organizer.relative_path(key) is not None
+        )
+
+    def _file_row(
+        self,
+        key: str,
+        file_result: FileAnalysisResult,
+        location: _FileLocation,
+        classify: Callable[[EntityAnalysisResult], dict[str, tuple[float, str]]],
+    ) -> FileRow:
+        return FileRow(
+            key=key,
+            rel_path=location.display,
+            anchor=location.anchor,
+            successful=file_result.was_successful,
+            sloc=_module_sloc(file_result),
+            entities=self._build_entities(file_result, classify),
+            module_metrics=dict(file_result.module_metrics.metrics)
+            if file_result.module_metrics
+            else {},
+            errors=[str(error) for error in file_result.errors],
+            basic_ast_data=file_result.basic_ast_data,
+            in_tree=location.in_tree,
+        )
 
     def _build_entities(
         self,
@@ -416,11 +475,10 @@ class ReportModelBuilder:
             else finite_or_none(self.processor.get_metric_scalar(entity, metric_name))
             for metric_name, _ in ENTITY_COLUMNS
         }
-        line = entity.source_info.get("line_start")
         return EntityRow(
             name=name,
             entity_type=entity.entity_type,
-            line=line if isinstance(line, int) and not isinstance(line, bool) else None,
+            line=_line_number(entity.source_info.get("line_start")),
             depth=depth,
             values=values,
             issues=classify(entity),
@@ -450,47 +508,24 @@ class ReportModelBuilder:
         organizer: PackageOrganizer | None = None,
     ) -> list[HotSpot]:
         root = Path(results.root_path) if results.root_path is not None else None
-        by_path: dict[str, FileRow] = {}
-        for file_row in files:
-            for variant in _path_variants(file_row.key, root):
-                by_path.setdefault(variant, file_row)
-        spots = []
-        for spot in rank_hot_spots(self.processor, results, limit=10):
-            row = self._find_file_row(spot.get("file_path"), by_path, root, organizer, files)
-            line = spot.get("line_start")
-            spots.append(
-                HotSpot(
-                    name=str(spot["entity_name"]),
-                    entity_type=str(spot["entity_type"]),
-                    rel_path=row.rel_path if row else str(spot.get("file_path") or ""),
-                    anchor=row.anchor if row else "",
-                    line=line if isinstance(line, int) and not isinstance(line, bool) else None,
-                    level=self.formatter.interpret_level(
-                        spot["metric"], spot["value"], spot["entity_type"]
-                    ),
-                    metrics=dict(spot["metrics"]),
-                )
-            )
-        return spots
+        index = _FileRowIndex(files, root, organizer)
+        return [
+            self._hot_spot(spot, index.find(spot.get("file_path")))
+            for spot in rank_hot_spots(self.processor, results, limit=10)
+        ]
 
-    @staticmethod
-    def _find_file_row(
-        file_path: Any,
-        by_path: dict[str, FileRow],
-        root: Path | None,
-        organizer: PackageOrganizer | None,
-        files: list[FileRow],
-    ) -> FileRow | None:
-        """Fila del archivo de un punto crítico, sea su ruta relativa o absoluta."""
-        if file_path is None or str(file_path) == "":
-            return None
-        for variant in _path_variants(file_path, root):
-            if variant in by_path:
-                return by_path[variant]
-        rel_path = organizer.relative_path(str(file_path)) if organizer else None
-        return next(
-            (row for row in files if row.in_tree and rel_path and row.rel_path == rel_path),
-            None,
+    def _hot_spot(self, spot: dict[str, Any], row: FileRow | None) -> HotSpot:
+        """Punto crítico enlazado a la fila de su archivo (si se encuentra)."""
+        return HotSpot(
+            name=str(spot["entity_name"]),
+            entity_type=str(spot["entity_type"]),
+            rel_path=row.rel_path if row else str(spot.get("file_path") or ""),
+            anchor=row.anchor if row else "",
+            line=_line_number(spot.get("line_start")),
+            level=self.formatter.interpret_level(
+                spot["metric"], spot["value"], spot["entity_type"]
+            ),
+            metrics=dict(spot["metrics"]),
         )
 
     def _build_score(

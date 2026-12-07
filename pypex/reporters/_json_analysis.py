@@ -329,15 +329,15 @@ def strict_json(value: Any) -> Any:
     (``null``) en cualquier nivel de diccionarios, listas, tuplas y conjuntos; los
     booleanos y el resto de valores se conservan.
     """
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, dict):
-        return {key: strict_json(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [strict_json(item) for item in value]
-    if isinstance(value, (set, frozenset)):
-        return [strict_json(item) for item in value]
-    return value
+    match value:
+        case float():
+            return value if math.isfinite(value) else None
+        case dict():
+            return {key: strict_json(item) for key, item in value.items()}
+        case list() | tuple() | set() | frozenset():
+            return [strict_json(item) for item in value]
+        case _:
+            return value
 
 
 def json_default(obj: Any) -> Any:
