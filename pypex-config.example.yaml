@@ -6,6 +6,23 @@
 #
 #   pypex analyze --config pypex-config.example.yaml ./src
 #
+# Búsqueda automática: sin --config, PyPex busca desde la ruta analizada hacia
+# arriba (hasta la raíz del repositorio git, incluida) el primero de estos
+# archivos: .pypex.yaml, .pypex.yml, pypex.yaml, pypex.yml o un pyproject.toml
+# con una tabla [tool.pypex]. Copia este archivo como .pypex.yaml en la raíz del
+# proyecto para que se aplique sin indicar --config. --no-config desactiva la
+# búsqueda (en `pypex analyze` y `pypex thresholds`).
+#
+# En pyproject.toml se usan las mismas claves (con guion bajo):
+#
+#   [tool.pypex]
+#   thresholds_profile = "strict"
+#   fail_on = "high"
+#   min_score = 80
+#
+#   [tool.pypex.thresholds]
+#   cyclomatic_complexity = { low = 8, medium = 15, high = 30 }
+#
 # Precedencia: opción explícita de la CLI > este archivo > valor por defecto.
 # Documentación: https://github.com/APenalba/pypex
 
@@ -32,6 +49,26 @@ max_file_size: 1048576  # 1 MiB
 # (strict x0.7, normal x1.0, permissive x1.5). Los umbrales definidos en la
 # sección `thresholds` de este archivo no se escalan.
 thresholds_profile: "normal"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Puertas de calidad (CI/CD)
+# ──────────────────────────────────────────────────────────────────────────────
+# El reporte se genera siempre; después, si alguna puerta no se cumple, se
+# informa por stderr y `pypex analyze` termina con código de salida 1.
+# Desactivadas por defecto.
+
+# Falla si alguna entidad alcanza este nivel de complejidad (o uno superior) en
+# alguna métrica, según el perfil de umbrales: medium (v >= low),
+# high (v >= medium) o very_high (v >= high). Equivale a --fail-on.
+# fail_on: "high"
+
+# Falla si la puntuación de calidad del proyecto (0-100) es inferior a este
+# valor. Equivale a --min-score.
+# min_score: 80
+
+# Falla si algún archivo no se pudo analizar (p. ej. por un error de sintaxis)
+# o hubo errores de análisis. Equivale a --strict-parse / --no-strict-parse.
+strict_parse: false
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Métricas

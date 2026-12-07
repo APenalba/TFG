@@ -22,12 +22,15 @@ Ejemplos de uso:
     # Análisis con configuración personalizada
     pypex analyze --config pypex.yaml --exclude-metrics lcom4 --thresholds-profile strict .
 
+    # Puertas de calidad para CI/CD (código de salida 1 si no se cumplen)
+    pypex analyze --fail-on high --min-score 80 --strict-parse ./src
+
     # Ver umbrales configurados
     pypex thresholds
 """
 
-import json
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,12 +43,18 @@ from click.core import ParameterSource
 from pypex import __version__
 from pypex.core.analyzer import Analyzer
 from pypex.core.file_processor import FileProcessor
-from pypex.core.results import ErrorSeverity, ProjectAnalysisResult
+from pypex.core.results import (
+    EntityAnalysisResult,
+    ErrorSeverity,
+    FileAnalysisResult,
+    ProjectAnalysisResult,
+)
+from pypex.core.results_processor import ResultsProcessor
 from pypex.metrics import get_registry
 from pypex.metrics.thresholds import get_threshold_config
 from pypex.parser.ast_parser import ASTParser
 from pypex.reporters import ReporterRegistry
-from pypex.services.config_service import get_config
+from pypex.services.config_service import discover_config_file, get_config, parse_config_file
 from pypex.services.logging_service import (
     configure_logging,
     configure_presentation_service,
@@ -59,20 +68,26 @@ _FORMATS = ("html", "json", "console")
 _THRESHOLD_PROFILES = ("strict", "normal", "permissive")
 _VERBOSITY_LEVELS = ("quiet", "normal", "verbose", "debug")
 
+# Nivel de complejidad de ``--fail-on`` -> umbral a partir del cual se alcanza:
+# ``v < low``: Baja | ``v < medium``: Media | ``v < high``: Alta | ``v >= high``: Muy alta
+_FAIL_ON_THRESHOLD_LEVELS = {"medium": "low", "high": "medium", "very_high": "high"}
+_FAIL_ON_LEVELS = tuple(_FAIL_ON_THRESHOLD_LEVELS)
+
+# Entidades o errores que se detallan como máximo en el mensaje de una puerta fallida
+_GATE_DETAIL_LIMIT = 5
+
 
 def _parse_config_file(config_file: Path, config_path: str) -> Any:
-    """Lee el contenido JSON o YAML del archivo de configuración.
+    """Lee el contenido JSON, YAML o TOML (``[tool.pypex]``) del archivo de configuración.
 
     Raises:
         click.ClickException: Si el archivo no se puede leer o parsear.
     """
     try:
-        with open(config_file, encoding="utf-8") as f:
-            # YAML (.yaml/.yml) es el formato por defecto para cualquier otra extensión
-            if config_file.suffix.lower() == ".json":
-                return json.load(f)
-            data = yaml.safe_load(f)
-    except (yaml.YAMLError, json.JSONDecodeError) as e:
+        # YAML es el formato por defecto para cualquier extensión distinta de .json/.toml
+        data = parse_config_file(config_file)
+    except (yaml.YAMLError, ValueError) as e:
+        # Incluye JSONDecodeError, TOMLDecodeError y un .toml sin [tool.pypex]
         raise click.ClickException(
             f"Error al parsear archivo de configuración {config_path}: {e}"
         ) from e
@@ -82,11 +97,12 @@ def _parse_config_file(config_file: Path, config_path: str) -> Any:
         ) from e
     # Solo un YAML vacío (None) equivale a "sin opciones"; ``[]``, ``false``, ``0`` o
     # ``""`` no son un diccionario y los rechaza load_config_file()
-    return {} if data is None else data
+    is_yaml = config_file.suffix.lower() not in (".json", ".toml")
+    return {} if data is None and is_yaml else data
 
 
 def load_config_file(config_path: str) -> dict:
-    """Carga un archivo de configuración YAML o JSON.
+    """Carga un archivo de configuración YAML, JSON o TOML (tabla ``[tool.pypex]``).
 
     Args:
         config_path: Ruta al archivo de configuración.
@@ -118,6 +134,7 @@ _STR_CONFIG_KEYS = (
     "thresholds_profile",
     "verbosity",
     "log_file",
+    "fail_on",
 )
 _STR_LIST_CONFIG_KEYS = ("ignore_patterns", "metrics", "exclude_metrics")
 
@@ -138,11 +155,23 @@ def _is_dict(value: Any) -> bool:
     return isinstance(value, dict)
 
 
+def _is_bool(value: Any) -> bool:
+    return isinstance(value, bool)
+
+
+def _is_score(value: Any) -> bool:
+    """Número (no booleano) finito entre 0 y 100."""
+    is_number = isinstance(value, int | float) and not isinstance(value, bool)
+    return is_number and math.isfinite(value) and 0 <= value <= 100
+
+
 # (clave, tipo esperado para el mensaje, comprobación), en el orden en que se validan
 _CONFIG_TYPE_RULES: tuple[tuple[str, str, Callable[[Any], bool]], ...] = (
     ("max_file_size", "un entero positivo", _is_positive_int),
     *((key, "una lista de cadenas", _is_str_list) for key in _STR_LIST_CONFIG_KEYS),
     *((key, "una cadena de texto", _is_str) for key in _STR_CONFIG_KEYS),
+    ("min_score", "un número entre 0 y 100", _is_score),
+    ("strict_parse", "un booleano (true/false)", _is_bool),
     ("thresholds", "un diccionario", _is_dict),
     ("logging", "un diccionario", _is_dict),
 )
@@ -152,6 +181,21 @@ _LOGGING_LEVEL_KEYS = ("console_level", "file_level")
 _LOGGING_KEYS = (*_LOGGING_LEVEL_KEYS, "format", "date_format")
 
 
+def _logging_entry_error(key: Any, value: Any, valid_levels: dict[str, int]) -> str | None:
+    """Motivo por el que una entrada de la sección ``logging`` no es válida, o None."""
+    if key not in _LOGGING_KEYS:
+        error = f"clave desconocida {key!r} (claves válidas: {', '.join(_LOGGING_KEYS)})"
+    elif value is None:
+        error = None
+    elif not isinstance(value, str):
+        error = f"'{key}' debe ser una cadena de texto (recibido {type(value).__name__})"
+    elif key in _LOGGING_LEVEL_KEYS and value.upper() not in valid_levels:
+        error = f"'{key}' no es un nivel de logging válido: {value!r}"
+    else:
+        error = None
+    return error
+
+
 def _logging_section_error(section: dict[Any, Any]) -> str | None:
     """Motivo por el que la sección ``logging`` no es válida, o None si lo es.
 
@@ -159,16 +203,8 @@ def _logging_section_error(section: dict[Any, Any]) -> str | None:
     niveles deben ser nombres de nivel de ``logging`` (``DEBUG``, ``INFO``...).
     """
     valid_levels = logging.getLevelNamesMapping()
-    for key, value in section.items():
-        if key not in _LOGGING_KEYS:
-            return f"clave desconocida {key!r} (claves válidas: {', '.join(_LOGGING_KEYS)})"
-        if value is None:
-            continue
-        if not isinstance(value, str):
-            return f"'{key}' debe ser una cadena de texto (recibido {type(value).__name__})"
-        if key in _LOGGING_LEVEL_KEYS and value.upper() not in valid_levels:
-            return f"'{key}' no es un nivel de logging válido: {value!r}"
-    return None
+    errors = (_logging_entry_error(key, value, valid_levels) for key, value in section.items())
+    return next((error for error in errors if error is not None), None)
 
 
 def validate_config_types(config: dict[str, Any], config_path: str) -> None:
@@ -316,6 +352,22 @@ def main(verbose: bool, log_file: str | None = None):
 
 
 @dataclass(frozen=True)
+class _QualityGates:
+    """Puertas de calidad de ``analyze``: si alguna falla, el código de salida es 1.
+
+    Attributes:
+        fail_on: Nivel de complejidad (``medium``, ``high`` o ``very_high``) que
+            ninguna entidad debe alcanzar.
+        min_score: Puntuación de calidad mínima del proyecto (0-100).
+        strict_parse: Falla si algún archivo no se pudo analizar o hubo errores.
+    """
+
+    fail_on: str | None = None
+    min_score: float | None = None
+    strict_parse: bool = False
+
+
+@dataclass(frozen=True)
 class _AnalysisSettings:
     """Opciones de ``analyze`` ya resueltas entre CLI y archivo de configuración."""
 
@@ -324,6 +376,7 @@ class _AnalysisSettings:
     thresholds_profile: str
     verbosity: str
     output: str | None
+    gates: _QualityGates = _QualityGates()
 
 
 def _require_python_path(path: str) -> None:
@@ -331,6 +384,19 @@ def _require_python_path(path: str) -> None:
     path_obj = Path(path)
     if path_obj.is_file() and path_obj.suffix != ".py":
         raise click.ClickException(f"La ruta '{path}' no es un archivo Python (.py).")
+
+
+def _config_path(ctx: click.Context, start: str | Path) -> str | None:
+    """Archivo de configuración del comando.
+
+    ``--config`` si se ha indicado; si no, el que se descubre buscando hacia arriba
+    desde ``start`` (ver ``discover_config_file``), salvo con ``--no-config``.
+    """
+    explicit: str | None = ctx.params["config"]
+    if explicit or ctx.params["no_config"]:
+        return explicit
+    discovered = discover_config_file(start)
+    return None if discovered is None else str(discovered)
 
 
 def _load_analysis_config(config_path: str | None) -> dict[str, Any]:
@@ -375,26 +441,48 @@ def _require_choice(value: str, choices: tuple[str, ...], error: str) -> str:
     return value
 
 
+# Opciones con valores cerrados: (valores válidos, mensaje de error)
+_CHOICE_OPTIONS: dict[str, tuple[tuple[str, ...], str]] = {
+    "format": (_FORMATS, "Formato inválido"),
+    "thresholds_profile": (_THRESHOLD_PROFILES, "Perfil de umbrales inválido"),
+    "verbosity": (_VERBOSITY_LEVELS, "Verbosidad inválida"),
+    "fail_on": (_FAIL_ON_LEVELS, "Nivel de fail_on inválido"),
+}
+
+
+def _resolve_choice(ctx: click.Context, file_config: dict[str, Any], name: str, *keys: str) -> str:
+    """Opción resuelta (``_resolve_option``) en minúsculas y validada contra sus valores."""
+    choices, error = _CHOICE_OPTIONS[name]
+    value = str(_resolve_option(ctx, file_config, name, *keys)).lower()
+    return _require_choice(value, choices, error)
+
+
+def _resolve_gates(ctx: click.Context, file_config: dict[str, Any]) -> _QualityGates:
+    """Puertas de calidad: CLI explícito > archivo de configuración > desactivadas."""
+    fail_on = None
+    if _resolve_option(ctx, file_config, "fail_on") is not None:
+        fail_on = _resolve_choice(ctx, file_config, "fail_on")
+    min_score = _resolve_option(ctx, file_config, "min_score")
+    return _QualityGates(
+        fail_on=fail_on,
+        min_score=None if min_score is None else float(min_score),
+        strict_parse=bool(_resolve_option(ctx, file_config, "strict_parse")),
+    )
+
+
 def _resolve_settings(ctx: click.Context, file_config: dict[str, Any]) -> _AnalysisSettings:
     """Combina las opciones de línea de comandos con el archivo de configuración."""
-    output_format = str(
-        _resolve_option(ctx, file_config, "format", "output_format", "format")
-    ).lower()
-    max_file_size = _resolve_option(ctx, file_config, "max_file_size")
-    profile = str(_resolve_option(ctx, file_config, "thresholds_profile")).lower()
-    verbosity = str(_resolve_option(ctx, file_config, "verbosity")).lower()
     output = ctx.params["output"]
     if output is None:
         output = _config_value(file_config, "output_path", "output")
 
     return _AnalysisSettings(
-        output_format=_require_choice(output_format, _FORMATS, "Formato inválido"),
-        max_file_size=max_file_size,
-        thresholds_profile=_require_choice(
-            profile, _THRESHOLD_PROFILES, "Perfil de umbrales inválido"
-        ),
-        verbosity=_require_choice(verbosity, _VERBOSITY_LEVELS, "Verbosidad inválida"),
+        output_format=_resolve_choice(ctx, file_config, "format", "output_format", "format"),
+        max_file_size=_resolve_option(ctx, file_config, "max_file_size"),
+        thresholds_profile=_resolve_choice(ctx, file_config, "thresholds_profile"),
+        verbosity=_resolve_choice(ctx, file_config, "verbosity"),
         output=output,
+        gates=_resolve_gates(ctx, file_config),
     )
 
 
@@ -464,17 +552,22 @@ def _configure_analysis_logging(
     )
 
 
+def _activate_profile(profile: str) -> None:
+    """Activa ``profile`` en la configuración global y en los umbrales."""
+    get_config().set("thresholds_profile", profile)
+    get_threshold_config().set_active_profile(profile)
+
+
 def _apply_settings(settings: _AnalysisSettings) -> None:
     """Traslada las opciones resueltas a la configuración global y a los umbrales."""
     config_obj = get_config()
     config_obj.set("output_format", settings.output_format)
     config_obj.set("max_file_size", settings.max_file_size)
-    config_obj.set("thresholds_profile", settings.thresholds_profile)
     config_obj.set("verbosity", settings.verbosity)
     if settings.output:
         config_obj.set("output_path", settings.output)
 
-    get_threshold_config().set_active_profile(settings.thresholds_profile)
+    _activate_profile(settings.thresholds_profile)
     logger.info(
         f"Usando perfil de umbrales: {settings.thresholds_profile} (para selección de análisis)"
     )
@@ -645,22 +738,174 @@ def _merge_file_config(file_config: dict[str, Any]) -> None:
         get_config().update_from_dict(non_null_file_config)
 
 
-def _analyze_path(ctx: click.Context, path: str) -> None:
-    """Resuelve las opciones, analiza la ruta y emite el reporte."""
-    logger.debug(f"Analizando ruta: {path}")
+def _display_path(root: Path, file_path: Path) -> str:
+    """Ruta de ``file_path`` relativa a la ruta analizada (o su nombre si no cuelga de ella)."""
+    base = root if root.is_dir() else root.parent
+    if file_path.is_relative_to(base):
+        return file_path.relative_to(base).as_posix()
+    return file_path.name
 
+
+def _file_entities(file_result: FileAnalysisResult) -> list[EntityAnalysisResult]:
+    """Entidades de un archivo junto con los métodos de sus clases."""
+    return [item for entity in file_result.entities for item in (entity, *entity.children)]
+
+
+def _entity_locations(results: ProjectAnalysisResult) -> dict[int, str]:
+    """``archivo:línea`` de cada entidad (y de sus métodos), indexado por identidad."""
+    root = Path(results.root_path)
+    locations: dict[int, str] = {}
+    for path, file_result in results.files.items():
+        display = _display_path(root, Path(path))
+        for item in _file_entities(file_result):
+            locations[id(item)] = f"{display}:{item.source_info.get('line_start', '?')}"
+    return locations
+
+
+def _metric_offenders(
+    results: ProjectAnalysisResult, metric_name: str, threshold_level: str
+) -> list[tuple[EntityAnalysisResult, float]]:
+    """(entidad, valor) que alcanzan el umbral ``threshold_level`` de ``metric_name``.
+
+    Los valores no finitos (NaN, infinitos) son datos inválidos, no alertas.
+    """
+    entities = ResultsProcessor.get_entities_by_threshold_level(
+        results, metric_name, threshold_level
+    )
+    values = (
+        (entity, ResultsProcessor.get_metric_scalar(entity, metric_name)) for entity in entities
+    )
+    return [
+        (entity, value) for entity, value in values if value is not None and math.isfinite(value)
+    ]
+
+
+def _entities_at_level(results: ProjectAnalysisResult, fail_on: str) -> list[str]:
+    """Entidades con alguna métrica en el nivel ``fail_on`` o superior.
+
+    Devuelve una descripción ``nombre (métrica = valor) archivo:línea`` por entidad,
+    con la primera métrica que alcanza el nivel.
+    """
+    level = _FAIL_ON_THRESHOLD_LEVELS[fail_on]
+    locations = _entity_locations(results)
+    offenders: dict[int, str] = {}
+    for metric_name in get_registry().get_available_metrics():
+        for entity, value in _metric_offenders(results, metric_name, level):
+            location = locations.get(id(entity), "?")
+            offenders.setdefault(
+                id(entity), f"{entity.name} ({metric_name} = {value:g}) {location}"
+            )
+    return list(offenders.values())
+
+
+def _quality_score(results: ProjectAnalysisResult) -> float:
+    """Puntuación de calidad del proyecto, la misma que muestran los reportes.
+
+    Usa el reporte básico y, si el perfil no lo genera (``strict``), el avanzado.
+    """
+    processor = ResultsProcessor()
+    report = processor.generate_quality_report(results)
+    if report is None:
+        score = (processor.generate_detailed_quality_report(results) or {}).get("overall_score")
+    else:
+        score = report.get("overall_quality_score")
+    return float(score) if isinstance(score, int | float) else math.nan
+
+
+def _with_details(summary: str, details: list[str]) -> str:
+    """``summary`` seguido de los primeros ``_GATE_DETAIL_LIMIT`` detalles."""
+    lines = [summary, *(f"    - {detail}" for detail in details[:_GATE_DETAIL_LIMIT])]
+    if len(details) > _GATE_DETAIL_LIMIT:
+        lines.append(f"    ... y {len(details) - _GATE_DETAIL_LIMIT} más")
+    return "\n".join(lines)
+
+
+def _fail_on_failure(results: ProjectAnalysisResult, fail_on: str) -> str | None:
+    """Mensaje de la puerta ``--fail-on``, o None si ninguna entidad alcanza el nivel."""
+    offenders = _entities_at_level(results, fail_on)
+    if not offenders:
+        return None
+    return _with_details(
+        f"--fail-on {fail_on}: {len(offenders)} entidad(es) alcanzan el nivel "
+        f"de complejidad '{fail_on}' o superior",
+        offenders,
+    )
+
+
+def _min_score_failure(results: ProjectAnalysisResult, min_score: float) -> str | None:
+    """Mensaje de la puerta ``--min-score``, o None si la puntuación es suficiente."""
+    score = _quality_score(results)
+    if math.isfinite(score) and score >= min_score:
+        return None
+    shown = f"{score:.1f}" if math.isfinite(score) else "N/D"
+    return f"--min-score {min_score:g}: la puntuación de calidad ({shown}) es inferior"
+
+
+def _strict_parse_failure(results: ProjectAnalysisResult) -> str | None:
+    """Mensaje de la puerta ``--strict-parse``, o None si todo se analizó sin errores."""
+    errors = results.get_all_errors()
+    if results.failed_files == 0 and not errors:
+        return None
+    return _with_details(
+        f"--strict-parse: {results.failed_files} archivo(s) no se pudieron analizar y "
+        f"hubo {len(errors)} error(es) de análisis",
+        [str(error) for error in errors],
+    )
+
+
+def _gate_failures(results: ProjectAnalysisResult, gates: _QualityGates) -> list[str]:
+    """Mensajes de las puertas de calidad que no se cumplen (vacío si todas pasan)."""
+    checks = (
+        _fail_on_failure(results, gates.fail_on) if gates.fail_on else None,
+        _min_score_failure(results, gates.min_score) if gates.min_score is not None else None,
+        _strict_parse_failure(results) if gates.strict_parse else None,
+    )
+    return [failure for failure in checks if failure is not None]
+
+
+def _exit_on_gate_failures(ctx: click.Context, failures: list[str]) -> None:
+    """Informa por stderr de las puertas de calidad fallidas y sale con código 1."""
+    if not failures:
+        return
+    click.echo("✖ Puertas de calidad no superadas:", err=True)
+    for failure in failures:
+        click.echo(f"  • {failure}", err=True)
+    ctx.exit(1)
+
+
+def _prepare_analysis(ctx: click.Context, path: str) -> tuple[dict[str, Any], _AnalysisSettings]:
+    """Carga el archivo de configuración y resuelve y valida las opciones.
+
+    No toca el estado global, así que un error en las opciones falla antes de analizar.
+    """
     _require_python_path(path)
-    file_config = _load_analysis_config(ctx.params["config"])
-
-    # Resolver y validar las opciones antes de tocar el estado global (fail-fast)
+    file_config = _load_analysis_config(_config_path(ctx, path))
     settings = _resolve_settings(ctx, file_config)
     _require_output_destination(settings)
+    return file_config, settings
 
-    # El archivo se aplica primero (menor precedencia)
+
+def _apply_analysis_config(
+    ctx: click.Context, file_config: dict[str, Any], settings: _AnalysisSettings
+) -> None:
+    """Aplica el archivo (menor precedencia), el logging y las opciones resueltas."""
     _merge_file_config(file_config)
     _configure_analysis_logging(settings, file_config, _CliLogging.from_context(ctx))
     _apply_settings(settings)
-    _emit_report(_run_analysis(ctx, file_config, settings), settings)
+
+
+def _analyze_path(ctx: click.Context, path: str) -> list[str]:
+    """Resuelve las opciones, analiza la ruta y emite el reporte.
+
+    Returns:
+        Mensajes de las puertas de calidad que no se cumplen.
+    """
+    logger.debug(f"Analizando ruta: {path}")
+    file_config, settings = _prepare_analysis(ctx, path)
+    _apply_analysis_config(ctx, file_config, settings)
+    results = _run_analysis(ctx, file_config, settings)
+    _emit_report(results, settings)
+    return _gate_failures(results, settings.gates)
 
 
 @main.command()
@@ -688,8 +933,17 @@ def _analyze_path(ctx: click.Context, path: str) -> None:
     "--config",
     "-c",
     type=click.Path(exists=True),
-    help="Archivo de configuración YAML o JSON con opciones personalizadas.",
+    help=(
+        "Archivo de configuración YAML, JSON o pyproject.toml ([tool.pypex]). Sin esta "
+        "opción se busca .pypex.yaml, .pypex.yml, pypex.yaml, pypex.yml o pyproject.toml "
+        "desde la RUTA hacia arriba, hasta la raíz del repositorio git."
+    ),
     metavar="ARCHIVO",
+)
+@click.option(
+    "--no-config",
+    is_flag=True,
+    help="No buscar automáticamente un archivo de configuración.",
 )
 @click.option(
     "--max-file-size",
@@ -735,6 +989,27 @@ def _analyze_path(ctx: click.Context, path: str) -> None:
     type=click.Choice(_VERBOSITY_LEVELS, case_sensitive=False),
     help="Nivel de detalle para la salida en consola (solo aplica con formato 'console').",
     show_default=True,
+)
+@click.option(
+    "--fail-on",
+    default=None,
+    type=click.Choice(_FAIL_ON_LEVELS, case_sensitive=False),
+    help=(
+        "Sale con código 1 si alguna entidad alcanza este nivel de complejidad o uno "
+        "superior en alguna métrica (según el perfil de umbrales)."
+    ),
+)
+@click.option(
+    "--min-score",
+    default=None,
+    type=click.FloatRange(min=0.0, max=100.0),
+    help="Sale con código 1 si la puntuación de calidad del proyecto es inferior.",
+    metavar="PUNTOS",
+)
+@click.option(
+    "--strict-parse/--no-strict-parse",
+    default=False,
+    help="Sale con código 1 si algún archivo no se pudo analizar o hubo errores de análisis.",
 )
 @click.pass_context
 def analyze(ctx: click.Context, path: str, **_options: Any):
@@ -788,9 +1063,22 @@ def analyze(ctx: click.Context, path: str, **_options: Any):
     • debug: Información completa incluyendo configuración y tiempos
 
     \b
+    🚦 PUERTAS DE CALIDAD (CI/CD):
+      pypex analyze --fail-on high --min-score 80 --strict-parse ./src
+    • --fail-on NIVEL: falla si alguna entidad alcanza medium, high o very_high
+    • --min-score N:   falla si la puntuación de calidad es inferior a N
+    • --strict-parse:  falla si algún archivo no se pudo analizar
+    El reporte se genera igualmente; después se informa por stderr de las puertas
+    no superadas y el comando sale con código 1.
+
+    \b
     ⚙️ CONFIGURACIÓN:
     Las opciones de línea de comandos tienen precedencia sobre el archivo de configuración.
-    El archivo de configuración puede ser YAML (.yaml/.yml) o JSON (.json).
+    El archivo de configuración puede ser YAML (.yaml/.yml), JSON (.json) o un
+    pyproject.toml con una tabla [tool.pypex]. Sin --config se usa el primero que se
+    encuentre desde la RUTA hacia arriba (hasta la raíz del repositorio git):
+    .pypex.yaml, .pypex.yml, pypex.yaml, pypex.yml o pyproject.toml con [tool.pypex].
+    --no-config desactiva esa búsqueda.
 
     \b
     🎚️ PERFILES DE UMBRALES:
@@ -799,12 +1087,13 @@ def analyze(ctx: click.Context, path: str, **_options: Any):
     • permissive: Umbrales relajados para código legacy o prototipado
     """
     try:
-        _analyze_path(ctx, path)
+        failures = _analyze_path(ctx, path)
     except click.ClickException:
         raise  # Re-lanzar excepciones de Click sin modificar
     except Exception as e:
         logger.error(f"Error durante el análisis: {str(e)}", exc_info=True)
         raise click.ClickException(f"Error durante el análisis: {str(e)}") from e
+    _exit_on_gate_failures(ctx, failures)
 
 
 def _metric_title(metric_name: str) -> str:
@@ -988,13 +1277,13 @@ def _apply_thresholds_options(ctx: click.Context) -> None:
 
     Precedencia del perfil: CLI explícito > ``thresholds_profile`` del archivo >
     ``normal``. Los umbrales personalizados del archivo (``thresholds``) se aplican.
+    Sin ``--config`` (ni ``--no-config``) el archivo se busca desde el directorio
+    actual hacia arriba.
     """
-    file_config = _load_analysis_config(ctx.params["config"])
-    profile = str(_resolve_option(ctx, file_config, "thresholds_profile")).lower()
-    _require_choice(profile, _THRESHOLD_PROFILES, "Perfil de umbrales inválido")
+    file_config = _load_analysis_config(_config_path(ctx, Path.cwd()))
+    profile = _resolve_choice(ctx, file_config, "thresholds_profile")
     _merge_file_config(file_config)
-    get_config().set("thresholds_profile", profile)
-    get_threshold_config().set_active_profile(profile)
+    _activate_profile(profile)
 
 
 @main.command()
@@ -1002,8 +1291,16 @@ def _apply_thresholds_options(ctx: click.Context) -> None:
     "--config",
     "-c",
     type=click.Path(exists=True),
-    help="Archivo de configuración YAML o JSON (perfil y umbrales personalizados).",
+    help=(
+        "Archivo de configuración YAML, JSON o pyproject.toml (perfil y umbrales "
+        "personalizados). Sin esta opción se busca desde el directorio actual hacia arriba."
+    ),
     metavar="ARCHIVO",
+)
+@click.option(
+    "--no-config",
+    is_flag=True,
+    help="No buscar automáticamente un archivo de configuración.",
 )
 @click.option(
     "--thresholds-profile",
