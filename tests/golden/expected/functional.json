@@ -39,6 +39,12 @@
       "min_volume": 2.0,
       "volume_distribution": 28.133403
     },
+    "inheritance_depth": {
+      "avg_dit": 0.0,
+      "class_count": 0.0,
+      "deep_classes": 0.0,
+      "max_dit": 0.0
+    },
     "lines_of_code": {
       "avg_entity_sloc": 5.0,
       "blank_lines": 23.0,

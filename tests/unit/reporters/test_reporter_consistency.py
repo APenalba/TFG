@@ -451,7 +451,7 @@ class TestMetricsDocumentation:
         assert '<section class="doc-metric" id="metric-custom' in html
         assert navigation[-1][0] == FALLBACK_CATEGORY
         assert navigation[-1][2] == [(metric_anchor(metric.name), humanize(metric.name))]
-        assert "<strong>17 métricas</strong>" in html
+        assert "<strong>18 métricas</strong>" in html
 
     def test_unknown_names_fall_back_instead_of_being_dropped(self):
         assert _category_of("totally_custom") == FALLBACK_CATEGORY

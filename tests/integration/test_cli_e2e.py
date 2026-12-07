@@ -200,9 +200,59 @@ def test_html_report_is_self_contained_documented_and_escaped(
     assert "Métricas del proyecto" in html
     assert 'id="methodology"' in html
     assert "design_complexity" in html and "Diseño" in html
-    assert html.count('id="metric-') == 16
+    assert html.count('id="metric-') == 17
     assert "pkg_&lt;img&gt;" in html
     assert "pkg_<img>" not in html
+
+
+def test_sarif_report_is_valid_and_points_to_sources(project: Path, tmp_path: Path) -> None:
+    report_path = tmp_path / "sarif" / "pypex.sarif"
+    result = invoke(
+        str(project),
+        "--format",
+        "sarif",
+        "--output",
+        str(report_path),
+        "--thresholds-profile",
+        "strict",
+    )
+    assert result.exit_code == 0, result.output
+    log = json.loads(report_path.read_text(encoding="utf-8"))
+    assert log["version"] == "2.1.0"
+    run = log["runs"][0]
+    rule_ids = {rule["id"] for rule in run["tool"]["driver"]["rules"]}
+    assert len(rule_ids) >= len(get_registry().get_available_metrics())
+    assert any(rule_id.endswith("inheritance_depth") for rule_id in rule_ids)
+    assert run["results"]
+    for sarif_result in run["results"]:
+        assert sarif_result["ruleId"] in rule_ids
+        location = sarif_result["locations"][0]["physicalLocation"]["artifactLocation"]
+        assert location["uri"].endswith(".py")
+
+
+def test_sarif_requires_output(project: Path) -> None:
+    result = invoke(str(project), "--format", "sarif")
+    assert result.exit_code != 0 and "requiere especificar --output" in result.output
+
+
+def test_markdown_report_to_stdout_in_real_process(project: Path) -> None:
+    result = run_module("analyze", str(project), "-f", "markdown")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.lstrip().startswith("## ")
+    assert "PyPex" in result.stdout and "| **Calidad** |" in result.stdout
+    # Los mensajes de estado y los logs nunca se mezclan con el Markdown
+    assert "Reporte generado" not in result.stdout + result.stderr
+    assert "INFO" not in result.stdout
+
+
+def test_markdown_report_to_file(project: Path, tmp_path: Path) -> None:
+    report_path = tmp_path / "md" / "summary.md"
+    result = invoke(str(project), "-f", "markdown", "-o", str(report_path))
+    assert result.exit_code == 0, result.output
+    markdown = report_path.read_text(encoding="utf-8")
+    assert markdown.lstrip().startswith("## ") and "| **Calidad** |" in markdown
+    assert "| **Calidad** |" not in result.stdout
+    assert "Reporte generado exitosamente" in result.output
 
 
 def test_yaml_configuration_and_cli_precedence(project: Path, tmp_path: Path) -> None:
@@ -361,7 +411,7 @@ def test_thresholds_lists_all_metrics_and_real_threshold_values() -> None:
     result = CliRunner().invoke(main, ["thresholds"])
     assert result.exit_code == 0, result.output
     available = get_registry().get_available_metrics()
-    assert len(available) == 16
+    assert len(available) == 17
     normalized_output = " ".join(click.unstyle(result.output).split())
     display_names = {
         "advanced_coupling": "Advanced Coupling",
@@ -374,6 +424,7 @@ def test_thresholds_lists_all_metrics_and_real_threshold_values() -> None:
         "fan_in_out": "Fan In Out",
         "generator_complexity": "Generator Complexity",
         "halstead": "Halstead",
+        "inheritance_depth": "Inheritance Depth",
         "lcom4": "Lcom4",
         "lines_of_code": "Lines Of Code",
         "logical_complexity": "Logical Complexity",
@@ -397,7 +448,7 @@ def test_errors_non_python_missing_report_invalid_metric_and_partial_syntax(
     result = invoke(str(non_python))
     assert result.exit_code != 0 and ".py" in result.output
 
-    for output_format in ("json", "html"):
+    for output_format in ("json", "html", "sarif"):
         result = invoke(str(project), "--format", output_format)
         assert result.exit_code != 0 and "requiere especificar --output" in result.output
 

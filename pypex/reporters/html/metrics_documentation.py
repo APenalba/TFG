@@ -44,7 +44,8 @@ _DOC_SECTIONS: tuple[tuple[tuple[str, ...], str | None], ...] = (
 
 # Categorías en orden de lectura, con las palabras que las identifican en el nombre
 CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Diseño", ("design",)),  # antes que Complejidad: design_complexity contiene "complexity"
+    # Antes que Complejidad: design_complexity contiene "complexity"
+    ("Diseño", ("design", "inheritance")),
     (
         "Complejidad",
         (
@@ -88,7 +89,10 @@ CATEGORY_DESCRIPTIONS = {
         "Miden las dependencias entre componentes. Un acoplamiento alto dificulta el "
         "mantenimiento y las pruebas; uno bajo mejora la modularidad."
     ),
-    "Diseño": "Analizan la estructura de decisiones que determina el número mínimo de pruebas.",
+    "Diseño": (
+        "Analizan la estructura de decisiones que determina el número mínimo de pruebas "
+        "y la profundidad de las jerarquías de herencia."
+    ),
     "Tamaño": (
         "Miden la magnitud del código en líneas y parámetros. Son indicadores básicos pero "
         "fundamentales de su escala."
@@ -642,6 +646,26 @@ solo con las de clase (LCOM4, acoplamiento avanzado y tamaño).</p>
     log(message)""",
                 "score": 3,
                 "explanation": "Base 1 + dos if que deciden qué se llama = 3",
+            },
+        },
+        "inheritance_depth": {
+            "flat": {
+                "entity": "class",
+                "component": "dit",
+                "code": """class Point:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y""",
+                "score": 0,
+                "explanation": "Sin bases (solo hereda de object): jerarquía plana, DIT 0",
+            },
+            "inherited": {
+                "entity": "class",
+                "component": "dit",
+                "code": """class ConfigError(ValueError):
+    pass""",
+                "score": 3,
+                "explanation": "ValueError → Exception → BaseException: tres niveles hasta object",
             },
         },
         "lcom4": {

@@ -39,6 +39,12 @@
       "min_volume": 2.0,
       "volume_distribution": 42.861945
     },
+    "inheritance_depth": {
+      "avg_dit": 0.0,
+      "class_count": 1.0,
+      "deep_classes": 0.0,
+      "max_dit": 0.0
+    },
     "lines_of_code": {
       "avg_entity_sloc": 6.25,
       "blank_lines": 24.0,
@@ -511,6 +517,11 @@
           "max_volume": 0.0,
           "method_count": 0.0,
           "min_volume": 0.0
+        },
+        "inheritance_depth": {
+          "ancestors": 0.0,
+          "direct_bases": 0.0,
+          "dit": 0.0
         },
         "lcom4": {
           "attribute_connections": 0.0,

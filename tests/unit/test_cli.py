@@ -1053,7 +1053,7 @@ class TestCLIIntegration:
         assert result.exit_code == 0
         assert "umbrales configurados" in result.output
 
-    @pytest.mark.parametrize("output_format", ["html", "json"])
+    @pytest.mark.parametrize("output_format", ["html", "json", "sarif", "markdown"])
     def test_analyze_creates_missing_output_directory(self, tmp_path, output_format):
         """El reporte se escribe aunque su directorio aún no exista."""
         source = tmp_path / "src"
@@ -1747,7 +1747,7 @@ class TestLoggingConfigApplied:
 
 
 class TestOutputRequiredFailFast:
-    @pytest.mark.parametrize("output_format", ["json", "html"])
+    @pytest.mark.parametrize("output_format", ["json", "html", "sarif"])
     def test_missing_output_fails_before_analysis(self, tmp_path, output_format):
         with patch("pypex.cli._run_analysis") as run_analysis:
             result = CliRunner().invoke(
@@ -1946,7 +1946,106 @@ class TestRepositoryUrls:
         result = CliRunner().invoke(main, ["analyze", "--help"], env={"COLUMNS": "200"})
 
         text = " ".join(result.output.split())
-        assert "Obligatorio con los formatos html y json" in text
+        assert "Obligatorio con los formatos html, json y sarif" in text
+        assert "markdown" in text
+
+
+class TestSarifAndMarkdownFormats:
+    """``-f sarif`` exige ``--output``; ``-f markdown`` va a stdout si no lo hay."""
+
+    def test_format_choice_lists_new_formats(self):
+        from pypex.cli import _FORMATS
+
+        assert _FORMATS == ("html", "json", "console", "sarif", "markdown")
+
+    def test_sarif_writes_valid_sarif_log(self, tmp_path):
+        out = tmp_path / "pypex.sarif"
+
+        result = CliRunner().invoke(
+            main, ["analyze", str(_mini_project(tmp_path)), "-f", "sarif", "-o", str(out)]
+        )
+
+        assert result.exit_code == 0, result.output
+        log = json.loads(out.read_text(encoding="utf-8"))
+        assert log["version"] == "2.1.0"
+        assert log["runs"][0]["tool"]["driver"]["name"].lower() == "pypex"
+        assert "Formato: SARIF" in result.output
+
+    def test_markdown_without_output_prints_only_markdown_to_stdout(self, tmp_path):
+        result = CliRunner().invoke(
+            main, ["analyze", str(_mini_project(tmp_path)), "-f", "markdown"]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert result.stdout.lstrip().startswith("#")
+        assert "PyPex" in result.stdout
+        assert "Reporte generado" not in result.stdout
+        assert not list(tmp_path.glob("*.md"))
+
+    def test_markdown_stdout_matches_reporter_output(self, tmp_path):
+        from pypex.reporters.markdown_reporter import MarkdownReporter
+
+        captured = {}
+        original = MarkdownReporter.build_markdown
+
+        def spy(self, results):
+            captured["text"] = original(self, results)
+            return captured["text"]
+
+        with patch.object(MarkdownReporter, "build_markdown", spy):
+            result = CliRunner().invoke(
+                main, ["analyze", str(_mini_project(tmp_path)), "-f", "markdown"]
+            )
+
+        assert result.exit_code == 0, result.output
+        assert result.stdout.rstrip("\n") == captured["text"].rstrip("\n")
+
+    def test_markdown_with_output_writes_file(self, tmp_path):
+        out = tmp_path / "summary.md"
+
+        result = CliRunner().invoke(
+            main, ["analyze", str(_mini_project(tmp_path)), "-f", "markdown", "-o", str(out)]
+        )
+
+        assert result.exit_code == 0, result.output
+        content = out.read_text(encoding="utf-8")
+        assert content.lstrip().startswith("#")
+        assert content not in result.stdout
+        assert "Formato: MARKDOWN" in result.output
+
+    def test_markdown_stdout_uses_warning_console_logging(self, tmp_path):
+        import logging
+
+        result = CliRunner().invoke(
+            main, ["analyze", str(_mini_project(tmp_path)), "-f", "markdown"]
+        )
+
+        assert result.exit_code == 0, result.output
+        console = [
+            h for h in logging.getLogger("pypex").handlers if not isinstance(h, logging.FileHandler)
+        ]
+        assert [h.level for h in console] == [logging.WARNING]
+
+    def test_markdown_format_from_config_file_prints_to_stdout(self, tmp_path):
+        cfg = tmp_path / "pypex.yaml"
+        cfg.write_text(yaml.safe_dump({"output_format": "markdown"}), encoding="utf-8")
+
+        result = CliRunner().invoke(main, ["analyze", str(_mini_project(tmp_path)), "-c", str(cfg)])
+
+        assert result.exit_code == 0, result.output
+        assert result.stdout.lstrip().startswith("#")
+
+    def test_markdown_report_errors_are_click_errors(self, tmp_path):
+        with patch(
+            "pypex.reporters.markdown_reporter.MarkdownReporter.build_markdown",
+            side_effect=RuntimeError("boom"),
+        ):
+            result = CliRunner().invoke(
+                main, ["analyze", str(_mini_project(tmp_path)), "-f", "markdown"]
+            )
+
+        assert result.exit_code == 1
+        assert "Error al generar reporte markdown: boom" in result.output
 
 
 # --- Puertas de calidad y búsqueda automática de configuración -----------------------

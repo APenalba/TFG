@@ -41,26 +41,29 @@
 
 ## Qué es PyPex
 
-PyPex es un analizador estático de código Python que calcula 16 métricas de complejidad, tamaño, acoplamiento,
+PyPex es un analizador estático de código Python que calcula 17 métricas de complejidad, tamaño, acoplamiento,
 cohesión y diseño sobre el AST de [astroid](https://github.com/pylint-dev/astroid), y las presenta en consola,
-JSON o un informe HTML autocontenido. Nació como Trabajo de Fin de Grado (TFG) y se usa como herramienta de
+JSON, SARIF, Markdown o un informe HTML autocontenido. Nació como Trabajo de Fin de Grado (TFG) y se usa como herramienta de
 línea de comandos o como librería.
 
 Casos de uso:
 
 - Localizar funciones, clases y módulos candidatos a refactorización.
 - Comparar la complejidad de un proyecto frente a umbrales configurables.
-- Generar datos estructurados (JSON) para integrarlos en CI u otras herramientas.
+- Detener un pipeline de CI según el nivel de complejidad, la puntuación de calidad o los errores de análisis (`--fail-on`, `--min-score`, `--strict-parse`).
+- Publicar los resultados en el *code scanning* de GitHub (SARIF) o en un *pull request* o resumen de job (Markdown).
+- Generar datos estructurados (JSON) para integrarlos en otras herramientas.
 
 ---
 
 ## Características
 
-- **16 métricas** agrupadas en complejidad estructural, específicas de Python, tamaño, acoplamiento y cohesión, y diseño. Cada una documenta qué cuenta y en qué difiere de otras herramientas (ver [Metodología](#metodología-de-las-métricas)).
+- **17 métricas** agrupadas en complejidad estructural, específicas de Python, tamaño, acoplamiento y cohesión, y diseño. Cada una documenta qué cuenta y en qué difiere de otras herramientas (ver [Metodología](#metodología-de-las-métricas)).
 - **Cuatro niveles de análisis**: función/método, clase, módulo y proyecto. No todas las métricas se calculan en todos los niveles; la tabla de [métricas](#métricas-disponibles) lo indica.
-- **Tres formatos de salida**: consola (con colores ANSI y cuatro niveles de verbosidad), JSON e informe HTML autocontenido.
+- **Cinco formatos de salida**: consola (con colores ANSI y cuatro niveles de verbosidad), JSON, SARIF 2.1.0 (*code scanning* de GitHub), Markdown de GitHub (comentarios de PR y `$GITHUB_STEP_SUMMARY`) e informe HTML autocontenido con gráficos SVG en línea y exportación a CSV.
+- **Puertas de calidad para CI**: `--fail-on`, `--min-score` y `--strict-parse` terminan con código 1 después de escribir el reporte.
 - **Umbrales configurables** por métrica (`low`/`medium`/`high`) y tres perfiles (`strict`, `normal`, `permissive`).
-- **Configuración por archivo** YAML o JSON y por opciones de línea de comandos (estas últimas tienen precedencia).
+- **Configuración por archivo** YAML, JSON o `pyproject.toml` (`[tool.pypex]`), que se descubre automáticamente desde la ruta analizada, y por opciones de línea de comandos (estas últimas tienen precedencia).
 - **Filtros**: patrones glob de exclusión, selección y exclusión de métricas, y límite de tamaño de archivo.
 - **API de Python** para integrarlo como librería (ver [`examples/`](examples/README.md)).
 
@@ -107,10 +110,17 @@ pypex analyze --verbosity verbose ./src
 pypex analyze --format html --output reporte.html ./src
 pypex analyze --format json --output datos.json ./src
 
+# SARIF para el code scanning de GitHub; Markdown por stdout para el resumen del job
+pypex analyze --format sarif --output pypex.sarif ./src
+pypex analyze --format markdown ./src >> "$GITHUB_STEP_SUMMARY"
+
+# Puertas de calidad para CI: código de salida 1 si alguna no se cumple
+pypex analyze --fail-on high --min-score 80 --strict-parse ./src
+
 # Solo algunas métricas
 pypex analyze -m cyclomatic_complexity -m cognitive_complexity ./src
 
-# Configuración desde archivo, perfil estricto y exclusiones
+# Configuración desde archivo (se descubre sola si se omite), perfil estricto y exclusiones
 pypex analyze --config pypex-config.example.yaml ./src
 pypex analyze --thresholds-profile strict ./src
 pypex analyze --ignore "**/tests/**" --ignore "**/migrations/**" ./src
@@ -129,7 +139,7 @@ Salida de `pypex analyze --verbosity quiet pypex` sobre este repositorio:
 
 ## Métricas disponibles
 
-PyPex implementa **16 métricas** en cinco categorías. En las tablas, «estadísticas en clase» indica que en una clase se informan la media, el máximo, el mínimo y el número de métodos, no un valor agregado.
+PyPex implementa **17 métricas** en cinco categorías. En las tablas, «estadísticas en clase» indica que en una clase se informan la media, el máximo, el mínimo y el número de métodos, no un valor agregado.
 
 ### Complejidad estructural
 
@@ -170,6 +180,7 @@ PyPex implementa **16 métricas** en cinco categorías. En las tablas, «estadí
 | Métrica (`nombre`) | Qué mide | Niveles |
 |--------------------|----------|---------|
 | Complejidad de Diseño (`design_complexity`) | iv(G) de McCabe: 1 + decisiones que contienen o gobiernan una llamada (1 ≤ iv(G) ≤ v(G)) | Función (estadísticas en clase) |
+| Profundidad de herencia (`inheritance_depth`) | DIT: camino de herencia más largo desde la clase hasta `object` (la rama más profunda, no el tamaño del MRO) | Clase; módulo y proyecto (máximo, media y clases profundas) |
 | Halstead (`halstead`) | η1, η2, N1, N2, vocabulario, longitud, volumen, dificultad, esfuerzo, tiempo, bugs | Función, clase, módulo, proyecto |
 
 El cálculo exacto de cada una se detalla en [Metodología de las métricas](#metodología-de-las-métricas).
@@ -196,7 +207,7 @@ funciones y clases) no se mide con métricas de función.
 
 - **Función / método**: valor numérico de cada métrica (Halstead devuelve un diccionario).
 - **Clase**: estadísticas sobre sus métodos (media, máximo, mínimo, nº de métodos y nº de métodos por
-  encima de un límite), además de LCOM4 y CBO/RFC/MPC. Para la complejidad no se suma el total de la clase.
+  encima de un límite), además de LCOM4, CBO/RFC/MPC y DIT. Para la complejidad no se suma el total de la clase.
 - **Módulo**: solo líneas de código, Halstead, Fan-Out (media) y acoplamiento avanzado (Ce, inestabilidad,
   abstracción, distancia).
 - **Proyecto**: agregados de líneas de código, Halstead, Fan-Out y acoplamiento avanzado (incluido Ca).
@@ -338,6 +349,12 @@ nunca está en posición final.
   D = |A + I − 1|. Ca solo se calcula a nivel de proyecto, contando cuántos módulos importan a cada uno
   (una vez por módulo importador). La distancia D (0–1) se interpreta con sus propios umbrales
   (0,2 / 0,4 / 0,7), no con los de CBO.
+- `inheritance_depth`: DIT de Chidamber y Kemerer. Una clase sin bases (o solo con `object`) vale 0 y cada
+  nivel de herencia suma 1; con herencia múltiple cuenta la rama más profunda, no el tamaño del MRO. Las
+  bases de la biblioteca estándar cuentan como cualquier otra (`class MiError(Exception)` vale 2); las bases
+  que no se pueden inferir y las formas especiales de `typing` (`Generic`, `Protocol`, `TypedDict`,
+  `NamedTuple`) cuentan como un nivel. En clase informa `dit`, `direct_bases` y `ancestors`; en módulo y
+  proyecto, `max_dit`, `avg_dit`, `class_count` y `deep_classes`. Umbrales: `2 / 4 / 6`.
 
 ### Halstead (`halstead`)
 
@@ -372,17 +389,27 @@ pypex analyze [OPCIONES] RUTA
 
 | Opción | Descripción |
 |--------|-------------|
-| `-o`, `--output ARCHIVO` | Archivo de salida del reporte. Obligatorio con `html` y `json`; con `console` escribe el reporte (sin colores) en el archivo en lugar de imprimirlo |
-| `-f`, `--format` | `console` (por defecto), `html` o `json` |
-| `-c`, `--config ARCHIVO` | Archivo de configuración YAML o JSON |
+| `-o`, `--output ARCHIVO` | Archivo de salida del reporte. Obligatorio con `html`, `json` y `sarif`; con `console` (sin colores) o `markdown` escribe el reporte en el archivo en lugar de imprimirlo por stdout |
+| `-f`, `--format` | `console` (por defecto), `html`, `json`, `sarif` o `markdown` |
+| `-c`, `--config ARCHIVO` | Archivo de configuración YAML, JSON o `pyproject.toml` (`[tool.pypex]`). Sin esta opción se busca uno automáticamente (ver [Configuración](#configuración)) |
+| `--no-config` | Desactiva la búsqueda automática del archivo de configuración |
 | `--verbosity` | `quiet`, `normal` (por defecto), `verbose` o `debug`. Solo aplica al formato `console` |
-| `-m`, `--metrics MÉTRICA` | Métricas a calcular (repetible). Por defecto, todas |
+| `-m`, `--metrics MÉTRICA` | Métricas a calcular (repetible). Por defecto, las 17 |
 | `-x`, `--exclude-metrics MÉTRICA` | Métricas a excluir (repetible) |
 | `-i`, `--ignore PATRÓN` | Patrón glob a ignorar (repetible). Sustituye a los patrones por defecto |
 | `-s`, `--max-file-size BYTES` | Tamaño máximo de archivo (por defecto, 1 MiB) |
 | `-t`, `--thresholds-profile` | `strict`, `normal` (por defecto) o `permissive` |
+| `--fail-on NIVEL` | Sale con código 1 si alguna entidad alcanza la complejidad `medium`, `high` o `very_high` en alguna métrica (según el perfil activo) |
+| `--min-score PUNTOS` | Sale con código 1 si la puntuación de calidad del proyecto (0–100) es inferior |
+| `--strict-parse` / `--no-strict-parse` | Sale con código 1 si algún archivo no se pudo analizar o hubo errores de análisis (desactivado por defecto) |
 
 Las opciones explícitas tienen precedencia sobre el archivo de configuración, y este sobre los valores por defecto.
+
+**Puertas de calidad.** El reporte se escribe siempre primero; después se listan por stderr las puertas no
+superadas (con hasta cinco entidades o errores, como `archivo:línea`) y el comando sale con código 1. Los
+niveles de `--fail-on` equivalen a `medium` (valor ≥ `low`), `high` (≥ `medium`) y `very_high` (≥ `high`).
+`--min-score` usa la misma puntuación que muestran los reportes (la avanzada con `strict`). Las tres se pueden
+fijar también en el archivo de configuración (`fail_on`, `min_score`, `strict_parse`).
 
 Niveles de `--verbosity`:
 
@@ -401,11 +428,25 @@ pypex analyze --format html --output reporte.html \
 # JSON con perfil estricto, excluyendo tests
 pypex analyze --thresholds-profile strict \
   --ignore "**/tests/**" --format json --output calidad.json ./proyecto
+
+# GitHub Actions: subida a code scanning, resumen del job y puertas de calidad
+pypex analyze --format sarif --output pypex.sarif ./src
+pypex analyze --format markdown --fail-on very_high --min-score 80 ./src >> "$GITHUB_STEP_SUMMARY"
 ```
 
 ### `pypex thresholds`
 
-Muestra una tabla con las 16 métricas, sus umbrales vigentes (`low`/`medium`/`high`), su descripción y el perfil activo.
+Muestra una tabla con las 17 métricas, sus umbrales vigentes (`low`/`medium`/`high`), su descripción y el perfil activo.
+
+| Opción | Descripción |
+|--------|-------------|
+| `-c`, `--config ARCHIVO` | Archivo de configuración cuyos `thresholds` y `thresholds_profile` se muestran. Sin esta opción se busca uno desde el directorio actual |
+| `--no-config` | Desactiva la búsqueda automática del archivo de configuración |
+| `-t`, `--thresholds-profile` | Perfil que se muestra (tiene precedencia sobre el archivo) |
+
+```bash
+pypex thresholds --config pyproject.toml --thresholds-profile strict
+```
 
 ### Opciones globales
 
@@ -428,13 +469,32 @@ Se indican antes del subcomando (`pypex -v analyze ...`).
 pypex analyze --config pypex-config.example.yaml ./src
 ```
 
-Resumen de su contenido (el archivo completo incluye además los umbrales de las 16 métricas):
+**Búsqueda automática.** Sin `--config`, `pypex analyze` busca desde la ruta analizada hacia arriba
+(`pypex thresholds`, desde el directorio actual) el primero de estos archivos: `.pypex.yaml`, `.pypex.yml`,
+`pypex.yaml`, `pypex.yml` o un `pyproject.toml` con una tabla `[tool.pypex]`. La búsqueda se detiene en la raíz
+del repositorio git (incluida). Copia el ejemplo como `.pypex.yaml` en la raíz del proyecto para aplicarlo sin
+opciones, o usa `--no-config` para no buscar.
+
+En `pyproject.toml` se usan las mismas claves dentro de `[tool.pypex]`:
+
+```toml
+[tool.pypex]
+thresholds_profile = "strict"
+fail_on = "high"
+min_score = 80
+
+[tool.pypex.thresholds]
+cyclomatic_complexity = { low = 8, medium = 15, high = 30 }
+```
+
+Resumen de su contenido (el archivo completo incluye además los umbrales de las 17 métricas):
 
 ```yaml
-# Formato: console, html, json (equivale a --format)
+# Formato: console, html, json, sarif, markdown (equivale a --format)
 output_format: "console"
 
-# Ruta del reporte (equivale a --output; obligatoria con html y json)
+# Ruta del reporte (equivale a --output; obligatoria con html, json y sarif;
+# sin ella, console y markdown escriben en stdout)
 # output_path: "reporte.html"
 
 # Detalle en consola: quiet, normal, verbose, debug (equivale a --verbosity)
@@ -446,7 +506,12 @@ max_file_size: 1048576
 # strict, normal, permissive (equivale a --thresholds-profile)
 thresholds_profile: "normal"
 
-# Sin `metrics` se calculan las 16 métricas
+# Puertas de calidad (equivalen a --fail-on, --min-score, --strict-parse); desactivadas por defecto
+# fail_on: "high"
+# min_score: 80
+strict_parse: false
+
+# Sin `metrics` se calculan las 17 métricas
 # metrics:
 #   - "cyclomatic_complexity"
 #   - "cognitive_complexity"
@@ -501,14 +566,14 @@ Genera un único archivo `.html` autocontenido (requiere `--output` o `output_pa
 
 - **Barra superior** con el proyecto, el selector entre *Análisis* y *Metodología*, el perfil de umbrales activo, la puntuación y el cambio de tema (claro por defecto; el oscuro se recuerda en el navegador).
 - **Barra lateral** con la navegación de la vista activa y el árbol de paquetes y módulos con búsqueda (`/` la enfoca). Por debajo de 960 px se convierte en un cajón que se abre con el botón de menú y se cierra con `Esc`.
-- **Resumen**: archivos analizados y fallidos, líneas de código, entidades, entidades con problemas, errores críticos y métricas del proyecto, con una explicación desplegable de cómo se calcula la puntuación según el perfil (ver [Perfiles](#perfiles-de-umbrales)).
+- **Resumen**: gráficos SVG en línea (indicador de la puntuación, entidades por nivel y principales puntos críticos según su gravedad respecto al umbral `high`; accesibles y adaptados al tema), archivos analizados y fallidos, líneas de código, entidades, entidades con problemas, errores críticos y métricas del proyecto, con una explicación desplegable de cómo se calcula la puntuación según el perfil (ver [Perfiles](#perfiles-de-umbrales)).
   La puntuación básica es el porcentaje de funciones, métodos y clases sin ninguna métrica en nivel alto (valor ≥ umbral `medium` del perfil, con la escala propia de clases y módulos en `lines_of_code`); una entidad con varias métricas altas cuenta una vez. Cada error crítico resta 10 puntos (máximo 50).
   La puntuación avanzada (score crítico) tiene la misma base, pero pondera cada entidad por su peor nivel: 1 si alguna métrica llega al umbral `high` y 0.5 si solo llega al `medium`. Con los mismos umbrales nunca es menor que la básica y coincide con ella cuando todos los problemas son muy altos.
-  Las funciones y métodos se evalúan con todas las métricas; las clases, solo con las de clase (`lcom4`, `advanced_coupling` y `lines_of_code`), porque el resto solo resumen sus métodos y señalarían dos veces el mismo problema.
+  Las funciones y métodos se evalúan con todas las métricas; las clases, solo con las de clase (`lcom4`, `advanced_coupling`, `inheritance_depth` y `lines_of_code`), porque el resto solo resumen sus métodos y señalarían dos veces el mismo problema.
 - **Puntos críticos**: las entidades con peores valores, que enlazan con su archivo, y las alertas por métrica.
-- **Archivos**: tabla filtrable por estado (todos, con problemas, sin problemas, fallidos) y por ruta, y ordenable por nombre, SLOC, entidades, complejidad máxima y alertas. Cada archivo se despliega con el detalle de sus clases, métodos y funciones; los valores en nivel alto o muy alto se marcan en la propia celda.
+- **Archivos**: tabla filtrable por estado (todos, con problemas, sin problemas, fallidos) y por ruta, y ordenable por nombre, SLOC, entidades, complejidad máxima y alertas. Cada archivo se despliega con el detalle de sus clases, métodos y funciones; los valores en nivel alto o muy alto se marcan en la propia celda. Los botones *Expandir todo / Contraer todo* actúan sobre el árbol de paquetes y el detalle de archivos, y *Exportar CSV* descarga las filas visibles (filtradas y ordenadas).
 - **Recomendaciones** agrupadas por prioridad.
-- **Metodología**: las 16 métricas por categoría, con su cálculo, los umbrales del perfil activo y ejemplos verificados.
+- **Metodología**: las 17 métricas por categoría, con su cálculo, los umbrales del perfil activo y ejemplos verificados.
 
 El [reporte del propio PyPex](https://apenalba.github.io/pypex) se genera con este formato mediante el workflow `.github/workflows/pages.yml`.
 
@@ -582,6 +647,38 @@ Datos estructurados para procesarlos con otras herramientas (requiere `--output`
 
 Desde Python, `JSONReporter` ofrece además los niveles `summary`, `detailed` y `full` y la salida solo de métricas ([ejemplos](examples/README.md)).
 
+### SARIF (`sarif`)
+
+```bash
+pypex analyze --format sarif --output pypex.sarif ./proyecto
+```
+
+Registro [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) para el *code
+scanning* de GitHub y otros visores SARIF (requiere `--output` o `output_path`). Cada métrica registrada es una
+regla (`pypex/<métrica>`, más `pypex/parse-error`) y cada métrica de una entidad que alcanza el nivel `medium` o
+superior con el perfil activo es un resultado: `very_high` → `error`, `high` → `warning`, `medium` → `note`.
+Las rutas son relativas al directorio de trabajo (`%SRCROOT%`), así que en CI conviene ejecutar PyPex desde la
+raíz del repositorio:
+
+```yaml
+- run: uv run pypex analyze --format sarif --output pypex.sarif ./src
+- uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: pypex.sarif
+```
+
+### Markdown (`markdown`)
+
+```bash
+pypex analyze --format markdown ./proyecto >> "$GITHUB_STEP_SUMMARY"
+pypex analyze --format markdown --output resumen.md ./proyecto
+```
+
+Resumen en Markdown de GitHub para comentarios de *pull request* y resúmenes de jobs de GitHub Actions:
+badge con la puntuación, totales, tabla de puntos críticos y secciones plegables con los archivos con problemas
+y las recomendaciones. Sin `--output` el Markdown se escribe en stdout (los logs y mensajes de estado van a
+stderr), así que se puede añadir directamente a `$GITHUB_STEP_SUMMARY`.
+
 ---
 
 ## Perfiles de umbrales
@@ -602,6 +699,7 @@ Umbrales por defecto (`pypex thresholds`):
 | fan_in_out | 5 | 10 | 20 |
 | generator_complexity | 3 | 6 | 10 |
 | halstead | 500 | 2000 | 8000 |
+| inheritance_depth | 2 | 4 | 6 |
 | lcom4 | 2 | 3 | 4 |
 | lines_of_code | 30 | 75 | 150 |
 | logical_complexity | 2 | 5 | 10 |
@@ -668,17 +766,20 @@ pypex/
 │   ├── complexity/          # Complejidad estructural y específicas de Python, Halstead
 │   ├── coupling/            # fan_in_out, advanced_coupling
 │   ├── cohesion/            # lcom4
-│   ├── design/              # design_complexity
+│   ├── design/              # design_complexity, inheritance_depth
 │   └── size/                # lines_of_code, parameter_count
 │
 ├── reporters/
 │   ├── console_reporter.py  # Salida en consola
 │   ├── json_reporter.py     # Exportación JSON
+│   ├── sarif_reporter.py    # SARIF 2.1.0 (code scanning)
+│   ├── markdown_reporter.py # Resumen en Markdown de GitHub
 │   └── html/                # Informe HTML
 │       ├── html_reporter.py           # Punto de entrada: modelo → página
 │       ├── view_model.py              # Datos ya clasificados para la vista
 │       ├── page_layout.py             # Barra superior, barra lateral y vistas
 │       ├── html_renderer.py, html_formatter.py, icons.py
+│       ├── charts.py                  # Gráficos SVG en línea
 │       ├── package_organizer.py       # Árbol jerárquico de paquetes
 │       ├── metrics_documentation.py   # Vista de metodología
 │       ├── static_assets.py

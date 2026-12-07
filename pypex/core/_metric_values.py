@@ -22,7 +22,9 @@ AGGREGATION_ENTITY_TYPES = {
 # Métricas que miden la clase como un todo (cohesión, acoplamiento, tamaño). El resto solo
 # resume en la clase los valores de sus métodos (máximo, media...): evaluarlas también en
 # la clase señalaría dos veces el mismo problema, en el método y en la clase que lo contiene.
-CLASS_LEVEL_METRICS = frozenset({"lcom4", "advanced_coupling", "lines_of_code"})
+CLASS_LEVEL_METRICS = frozenset(
+    {"lcom4", "advanced_coupling", "inheritance_depth", "lines_of_code"}
+)
 
 # Claves candidatas (por orden de prioridad) para obtener un escalar representativo
 # de una métrica compuesta (dict de componentes).

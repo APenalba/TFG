@@ -1,9 +1,4 @@
-"""Tests de la métrica de profundidad del árbol de herencia (DIT).
-
-La métrica no está entre las registradas por defecto (le faltan la etiqueta y la
-documentación de los reporters): los tests la registran temporalmente para que
-``ThresholdConfig`` encuentre sus umbrales.
-"""
+"""Tests de la métrica de profundidad del árbol de herencia (DIT)."""
 
 import textwrap
 
@@ -82,18 +77,12 @@ def _class(name: str) -> Class:
     return next(cls for cls in _module().classes if cls.name == name)
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def registered_metric():
-    """Registra la métrica en el registro global durante el test y lo restaura después."""
-    registry = get_registry()
-    saved = dict(registry._metrics)
-    metric = InheritanceDepthMetric()
-    registry.register_metric(metric)
-    try:
-        yield metric
-    finally:
-        registry._metrics.clear()
-        registry._metrics.update(saved)
+    """Instancia registrada por defecto en el registro global (con sus umbrales)."""
+    metric = get_registry().get_metric("inheritance_depth")
+    assert isinstance(metric, InheritanceDepthMetric)
+    return metric
 
 
 def _chain_source(depth: int) -> str:
@@ -113,10 +102,10 @@ class TestInheritanceDepthBasics:
         assert "herencia" in self.metric.description.lower()
         assert self.metric.get_default_thresholds() == {"low": 2.0, "medium": 4.0, "high": 6.0}
 
-    def test_not_registered_by_default(self):
+    def test_registered_by_default(self):
         from pypex.metrics.registry import _default_metric_classes
 
-        assert InheritanceDepthMetric not in _default_metric_classes()
+        assert InheritanceDepthMetric in _default_metric_classes()
 
     def test_engine_applies_it_when_registered_explicitly(self):
         engine = MetricsEngine(specific_metrics=[InheritanceDepthMetric()])

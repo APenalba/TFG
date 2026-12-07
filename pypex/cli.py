@@ -5,8 +5,8 @@ PyPex es un analizador estático de código Python que calcula métricas de comp
 y genera reportes detallados sobre la calidad y mantenibilidad del código.
 
 Características principales:
-- 16 métricas de complejidad diferentes
-- Múltiples formatos de reporte (HTML, JSON y consola)
+- 17 métricas de complejidad diferentes
+- Múltiples formatos de reporte (HTML, JSON, SARIF, Markdown y consola)
 - Análisis a nivel de función, clase, módulo y proyecto
 - Configuración flexible con perfiles de umbrales
 - Filtros y exclusiones personalizables
@@ -24,6 +24,10 @@ Ejemplos de uso:
 
     # Puertas de calidad para CI/CD (código de salida 1 si no se cumplen)
     pypex analyze --fail-on high --min-score 80 --strict-parse ./src
+
+    # Code scanning (SARIF) y resumen de GitHub Actions (Markdown por stdout)
+    pypex analyze -f sarif -o pypex.sarif ./src
+    pypex analyze -f markdown ./src >> "$GITHUB_STEP_SUMMARY"
 
     # Ver umbrales configurados
     pypex thresholds
@@ -64,7 +68,9 @@ from pypex.services.logging_service import (
 
 logger = get_logger(__name__)
 
-_FORMATS = ("html", "json", "console")
+_FORMATS = ("html", "json", "console", "sarif", "markdown")
+# Formatos que se escriben a stdout si no se indica ``--output``; el resto lo exige
+_STDOUT_FORMATS = ("console", "markdown")
 _THRESHOLD_PROFILES = ("strict", "normal", "permissive")
 _VERBOSITY_LEVELS = ("quiet", "normal", "verbose", "debug")
 
@@ -305,10 +311,11 @@ def main(verbose: bool, log_file: str | None = None):
 
     \b
     🎯 CARACTERÍSTICAS PRINCIPALES:
-    • 16 métricas de complejidad diferentes (ciclomática, cognitiva, etc.)
+    • 17 métricas de complejidad diferentes (ciclomática, cognitiva, etc.)
     • Análisis multi-nivel: función, clase, módulo y proyecto
-    • Múltiples formatos de salida: HTML, JSON y consola
-    • Configuración flexible con archivos YAML/JSON
+    • Múltiples formatos de salida: HTML, JSON, SARIF, Markdown y consola
+    • Configuración flexible con archivos YAML/JSON o pyproject.toml ([tool.pypex])
+    • Puertas de calidad para CI/CD (--fail-on, --min-score, --strict-parse)
     • Perfiles de umbrales personalizables (strict/normal/permissive)
     • Filtros y exclusiones avanzadas
     • Interfaz rica con colores y tablas (Rich) o texto plano
@@ -488,11 +495,16 @@ def _resolve_settings(ctx: click.Context, file_config: dict[str, Any]) -> _Analy
 
 def _require_output_destination(settings: _AnalysisSettings) -> None:
     """Falla antes de analizar si el formato necesita un archivo y no hay ``--output``."""
-    if settings.output_format != "console" and not settings.output:
+    if settings.output_format not in _STDOUT_FORMATS and not settings.output:
         raise click.ClickException(
             f"Formato '{settings.output_format}' requiere especificar --output/-o "
             "para el archivo de destino"
         )
+
+
+def _writes_to_stdout(settings: _AnalysisSettings) -> bool:
+    """El reporte se escribe en la salida estándar en lugar de en un archivo."""
+    return settings.output_format in _STDOUT_FORMATS and not settings.output
 
 
 @dataclass(frozen=True)
@@ -516,15 +528,16 @@ def _analysis_console_level(
 ) -> int | str | None:
     """Nivel de consola: ``--verbose`` > archivo de configuración > valor por defecto.
 
-    Por defecto, con el formato ``console`` se suben a WARNING para que los logs INFO
-    no se intercalen con el reporte; con el resto de formatos se mantiene el actual.
+    Por defecto, cuando el reporte sale por la terminal (``console``, o ``markdown``
+    sin ``--output``) se suben a WARNING para que los logs INFO no se intercalen con
+    el reporte; con el resto de formatos se mantiene el actual.
     """
     if verbose:
         return logging.DEBUG
     configured: str | None = logging_section.get("console_level")
     if configured is not None:
         return configured
-    return logging.WARNING if settings.output_format == "console" else None
+    return logging.WARNING if _writes_to_stdout(settings) else None
 
 
 def _configure_analysis_logging(
@@ -710,14 +723,31 @@ def _show_console_report(results: ProjectAnalysisResult, verbosity: str) -> None
         raise click.ClickException(f"Error al mostrar resultados en consola: {e}") from e
 
 
+def _print_markdown_report(results: ProjectAnalysisResult) -> None:
+    """Escribe el reporte Markdown en stdout (p. ej. para ``$GITHUB_STEP_SUMMARY``).
+
+    Solo sale el Markdown: los mensajes de progreso y los logs van a stderr.
+    """
+    from pypex.reporters.markdown_reporter import MarkdownReporter
+
+    try:
+        content = MarkdownReporter().build_markdown(results)
+    except Exception as e:
+        logger.error(f"Error al generar reporte markdown: {e}")
+        raise click.ClickException(f"Error al generar reporte markdown: {e}") from e
+    click.echo(content, nl=not content.endswith("\n"))
+
+
 def _emit_report(results: ProjectAnalysisResult, settings: _AnalysisSettings) -> None:
-    """Envía el reporte a un archivo o a la consola según las opciones.
+    """Envía el reporte a un archivo o a la salida estándar según las opciones.
 
     ``_require_output_destination`` ya garantiza que los formatos de archivo tienen
     ``output``.
     """
     if settings.output:
         _save_report(results, settings, settings.output)
+    elif settings.output_format == "markdown":
+        _print_markdown_report(results)
     else:
         _show_console_report(results, settings.verbosity)
 
@@ -915,9 +945,9 @@ def _analyze_path(ctx: click.Context, path: str) -> list[str]:
     "-o",
     default=None,
     help=(
-        "Archivo de salida del reporte. Obligatorio con los formatos html y json; con "
-        "console guarda el reporte (sin colores) en el archivo en lugar de mostrarlo "
-        "en la terminal."
+        "Archivo de salida del reporte. Obligatorio con los formatos html, json y sarif; "
+        "con console (sin colores) y markdown guarda el reporte en el archivo en lugar "
+        "de escribirlo en la salida estándar."
     ),
     metavar="ARCHIVO",
 )
@@ -1034,6 +1064,11 @@ def analyze(ctx: click.Context, path: str, **_options: Any):
       pypex analyze --format html --output reporte.html ./src
 
     \b
+    SARIF para code scanning y Markdown para el resumen de GitHub Actions:
+      pypex analyze -f sarif -o pypex.sarif ./src
+      pypex analyze -f markdown ./src >> "$GITHUB_STEP_SUMMARY"
+
+    \b
     Análisis con métricas específicas:
       pypex analyze -m cyclomatic_complexity -m cognitive_complexity ./proyecto
 
@@ -1053,6 +1088,8 @@ def analyze(ctx: click.Context, path: str, **_options: Any):
     📁 FORMATOS DE SALIDA:
     • html: Reporte web interactivo con gráficos y navegación (requiere --output)
     • json: Datos estructurados para procesamiento automático (requiere --output)
+    • sarif: SARIF 2.1.0 para GitHub code scanning y otros visores (requiere --output)
+    • markdown: Resumen GFM para PRs y $GITHUB_STEP_SUMMARY (stdout sin --output)
     • console: Reporte formateado en la terminal con colores e iconos (por defecto)
 
     \b

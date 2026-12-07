@@ -17,6 +17,7 @@ METRIC_ABBREVIATIONS: dict[str, str] = {
     "lines_of_code": "SLOC",
     "parameter_count": "Parám.",
     "lcom4": "LCOM4",
+    "inheritance_depth": "DIT",
 }
 
 # Siglas que se muestran en mayúsculas al humanizar nombres de componentes

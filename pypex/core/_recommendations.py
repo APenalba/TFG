@@ -14,6 +14,7 @@ METRIC_LABELS = {
     "fan_in_out": "Fan-in / Fan-out",
     "generator_complexity": "Complejidad de generadores",
     "halstead": "Halstead",
+    "inheritance_depth": "Profundidad de herencia (DIT)",
     "lcom4": "Cohesión (LCOM4)",
     "lines_of_code": "Líneas de código",
     "logical_complexity": "Complejidad lógica",
@@ -56,7 +57,8 @@ _METRIC_RECOMMENDATIONS = {
     },
 }
 
-# A partir de cuántas entidades problemáticas se añade la recomendación general
+# A partir de cuántas entidades problemáticas (o incidencias, si solo hay conteos) se
+# añade la recomendación general
 _GENERAL_RECOMMENDATION_MIN_ISSUES = 10
 
 
@@ -101,6 +103,33 @@ def _recommendation(metric_name: str, count: int) -> str:
     )
 
 
+def _general_issue_summary(
+    problematic: dict[str, list[Any]] | dict[str, int], counts: dict[str, int]
+) -> str | None:
+    """Tamaño del problema para la recomendación general y cómo describirlo.
+
+    Una entidad puede superar el umbral en varias métricas, así que sumar los conteos
+    por métrica la contaría varias veces. Con listas de entidades se cuentan las
+    entidades distintas (por identidad); con solo conteos no se puede saber cuántas
+    son distintas y se habla de incidencias (pares entidad-métrica), no de entidades.
+
+    Returns:
+        La descripción (p. ej. ``"12 entidades problemáticas distintas"``), o None si
+        no supera el mínimo para recomendar.
+    """
+    entity_lists = [entities for entities in problematic.values() if isinstance(entities, list)]
+    if entity_lists and len(entity_lists) == len(problematic):
+        total = len({id(entity) for entities in entity_lists for entity in entities})
+        description = f"{total} entidades problemáticas distintas"
+    else:
+        total = sum(counts.values())
+        affected = sum(1 for count in counts.values() if count)
+        description = f"{total} incidencias en {affected} métricas"
+    if total <= _GENERAL_RECOMMENDATION_MIN_ISSUES:
+        return None
+    return description
+
+
 def generate_recommendations(
     problematic: dict[str, list[Any]] | dict[str, int],
 ) -> list[str]:
@@ -114,10 +143,10 @@ def generate_recommendations(
         _recommendation(metric_name, count) for metric_name, count in counts.items() if count
     ]
 
-    total_issues = sum(counts.values())
-    if total_issues > _GENERAL_RECOMMENDATION_MIN_ISSUES:
+    summary = _general_issue_summary(problematic, counts)
+    if summary is not None:
         recommendations.append(
-            f"📋 Recomendación General: Con {total_issues} entidades problemáticas, "
+            f"📋 Recomendación General: Con {summary}, "
             f"considere implementar un proceso de revisión de código más estricto "
             f"y establecer límites de complejidad en su pipeline de CI/CD."
         )

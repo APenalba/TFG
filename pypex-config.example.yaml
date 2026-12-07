@@ -30,7 +30,7 @@
 # General
 # ──────────────────────────────────────────────────────────────────────────────
 
-# Formato del reporte: console, html, json (equivale a --format)
+# Formato del reporte: console, html, json, sarif, markdown (equivale a --format)
 output_format: "console"
 
 # Detalle de la salida en consola: quiet, normal, verbose, debug
@@ -40,8 +40,9 @@ verbosity: "normal"
 # Tamaño máximo de archivo a analizar, en bytes (equivale a --max-file-size)
 max_file_size: 1048576  # 1 MiB
 
-# Ruta del reporte (equivale a --output). Obligatoria con output_format "html"
-# y "json"; opcional con "console" (sin ella, la consola imprime por stdout).
+# Ruta del reporte (equivale a --output). Obligatoria con output_format "html",
+# "json" y "sarif"; opcional con "console" y "markdown" (sin ella, el reporte se
+# escribe en stdout; p. ej. `pypex analyze -f markdown . >> $GITHUB_STEP_SUMMARY`).
 # output_path: "reporte.html"
 
 # Perfil de umbrales: strict, normal, permissive (equivale a --thresholds-profile)
@@ -73,7 +74,7 @@ strict_parse: false
 # ──────────────────────────────────────────────────────────────────────────────
 # Métricas
 # ──────────────────────────────────────────────────────────────────────────────
-# Sin `metrics` se calculan las 16 métricas disponibles. Descomenta para
+# Sin `metrics` se calculan las 17 métricas disponibles. Descomenta para
 # restringir el análisis; `exclude_metrics` se resta del resultado.
 #
 # Métricas disponibles:
@@ -82,9 +83,10 @@ strict_parse: false
 #   design_complexity            essential_complexity
 #   exception_handling_complexity fan_in_out
 #   generator_complexity         halstead
-#   lcom4                        lines_of_code
-#   logical_complexity           nested_comprehension_depth
-#   nesting_depth                parameter_count
+#   inheritance_depth            lcom4
+#   lines_of_code                logical_complexity
+#   nested_comprehension_depth   nesting_depth
+#   parameter_count
 
 # metrics:
 #   - "cyclomatic_complexity"
@@ -143,6 +145,7 @@ thresholds:
   exception_handling_complexity: {low: 3,   medium: 6,    high: 9}
   generator_complexity:          {low: 3,   medium: 6,    high: 10}
   design_complexity:             {low: 5,   medium: 10,   high: 20}
+  inheritance_depth:             {low: 2,   medium: 4,    high: 6}
   lines_of_code:                 {low: 30,  medium: 75,   high: 150}
   parameter_count:               {low: 3,   medium: 5,    high: 7}
   fan_in_out:                    {low: 5,   medium: 10,   high: 20}

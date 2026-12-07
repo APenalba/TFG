@@ -215,7 +215,7 @@ def test_default_metrics_declare_their_own_thresholds():
     names = [metric_class.NAME for metric_class in classes]
 
     assert all(issubclass(metric_class, BaseMetric) for metric_class in classes)
-    assert len(set(names)) == len(names) == 16
+    assert len(set(names)) == len(names) == 17
     assert all(metric_class.DEFAULT_THRESHOLDS for metric_class in classes)
 
 

@@ -657,6 +657,45 @@ class TestResultsProcessor:
         # Total issues = 11 > 10, debe incluir recomendación general
         assert any("11" in rec and "proceso de revisión" in rec.lower() for rec in recommendations)
 
+    def test_general_recommendation_counts_distinct_entities_not_metric_hits(self):
+        """4 entidades que fallan 3 métricas cada una son 4 entidades, no 12."""
+        entities = [Mock() for _ in range(4)]
+        problematic = {
+            "cyclomatic_complexity": list(entities),
+            "cognitive_complexity": list(entities),
+            "nesting_depth": list(entities),
+        }
+
+        recommendations = generate_recommendations(problematic)
+
+        assert len(recommendations) == 3  # Solo las de cada métrica: 4 <= 10
+        assert not any("Recomendación General" in rec for rec in recommendations)
+
+    def test_general_recommendation_reports_distinct_entity_count(self):
+        """Con listas, el total de la recomendación general son entidades distintas."""
+        shared = [Mock() for _ in range(6)]
+        problematic = {
+            "cyclomatic_complexity": shared + [Mock() for _ in range(5)],
+            "cognitive_complexity": list(shared),
+        }
+
+        general = generate_recommendations(problematic)[-1]
+
+        assert general.startswith(
+            "📋 Recomendación General: Con 11 entidades problemáticas distintas, "
+        )
+
+    def test_general_recommendation_with_counts_talks_about_incidences(self):
+        """Con solo conteos no se pueden deduplicar entidades: se habla de incidencias."""
+        recommendations = generate_recommendations(
+            {"cyclomatic_complexity": 4, "cognitive_complexity": 4, "nesting_depth": 4}
+        )
+
+        assert recommendations[-1].startswith(
+            "📋 Recomendación General: Con 12 incidencias en 3 métricas, "
+        )
+        assert not any("entidades problemáticas" in rec for rec in recommendations)
+
     @patch("pypex.core.results_processor.get_config")
     def test_create_performance_report(
         self, mock_get_config, mock_config, mock_project_result, mock_file_result

@@ -50,6 +50,12 @@
       "project_volume_distribution": 32.514726,
       "total_entities": 47.0
     },
+    "inheritance_depth": {
+      "avg_dit": 1.333333,
+      "class_count": 6.0,
+      "deep_classes": 0.0,
+      "max_dit": 3.0
+    },
     "lines_of_code": {
       "avg_entity_sloc": 5.243243,
       "avg_module_sloc": 33.5,
