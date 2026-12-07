@@ -22,9 +22,12 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 - **Seguridad del reporte HTML**: se escapan los datos no confiables y se elimina un XSS
   en la búsqueda.
 - **Reporters de consola y JSON**: salida coherente entre reporters y manejadores de registro corregidos.
+- **Barras de progreso**: se escriben en `stderr`, así que ya no contaminan el reporte al
+  redirigir `stdout`.
 
 ### Cambiado
 
+- **Reporte de consola**: todos los textos están en español, como el resto de PyPex.
 - **Experiencia de usuario de los reporters**: mejoras de UX en el reporte HTML, incluida la
   barra lateral en móvil, y uso seguro del almacenamiento del navegador.
 - **Iconos SVG**: `SVGIconManager` carga los iconos desde el paquete `pypex.assets` con
