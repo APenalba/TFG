@@ -7,63 +7,63 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-07
+
 ### Corregido
 
-- **Orden de las métricas**: los reportes listan las métricas en el orden del registro; antes
-  cambiaba entre ejecuciones según `PYTHONHASHSEED`.
-- **Puntuación de calidad avanzada**: cuenta cada entidad una vez, ponderada por su peor nivel
-  (1 en `high`, 0.5 en `medium`), en lugar de `100 - 30 * pares (entidad, métrica) / entidades`.
-  Es coherente con la puntuación básica y no depende del número de métricas activas.
-- **Evaluación de clases**: las clases solo se evalúan con métricas de clase (`lcom4`,
-  `advanced_coupling`, `lines_of_code`); un método complejo ya no señala también a su clase.
+- **Acoplamiento entre módulos**: `Ca` y Fan-In cuentan las dependencias y llamadas entre módulos,
+  incluidos los imports relativos y de submódulos. CBO, RFC y MPC ya no cuentan las llamadas a
+  la propia clase; CBO ignora la biblioteca estándar y MPC, los builtins.
+- **Métricas**: se corrigen la agregación y las escalas de umbrales por tipo de entidad, y varios
+  casos límite de `design_complexity` (`else` de un `try`) y `nesting_depth` (cabeceras de `for`,
+  `while`, `with` y `match`).
+- **Patrones glob y ficheros**: los patrones respetan los segmentos de ruta (`**/venv/**` ya no
+  excluye `setup_venv.py`), `--ignore` y `--max-file-size` se aplican también a un único archivo y
+  los archivos con errores de sintaxis cuentan como fallidos.
+- **Parser**: lectura según PEP 263, también en `Project.parse_file`; `except*`, `global`/`nonlocal`
+  e `ImportFrom.level` nulo se tratan correctamente.
+- **Puntuación de calidad**: las dos puntuaciones cuentan cada entidad una vez. La básica es el
+  porcentaje de entidades sin ninguna métrica alta; la avanzada las pondera por su peor nivel
+  (1 en `high`, 0.5 en `medium`). Las métricas compuestas se evalúan con su componente principal.
+- **Evaluación de clases**: solo se usan las métricas de clase (`lcom4`, `advanced_coupling`,
+  `lines_of_code`); un método complejo ya no señala también a su clase.
 - **LCOM4 en interfaces**: los métodos abstractos y los stubs de `ABC` y `Protocol` ya no forman
   componentes propios; una interfaz sin métodos concretos tiene LCOM4 = 0.
-- **Acoplamiento entre módulos**: las métricas de acoplamiento (CBO, RFC, MPC) ya no cuentan
-  las llamadas a métodos de la propia clase, y el Fan-In se calcula desde un grafo de llamadas
-  sin estado.
-- **Codificaciones del parser**: corrección en la lectura de ficheros con distintas codificaciones
-  y en la gestión de errores del parser.
-- **Coincidencia de patrones glob**: corrección del matching de patrones de archivos y del
-  recuento de ficheros fallidos.
-- **Imports**: el parser gestiona correctamente `ImportFrom.level` nulo.
-- **Umbrales personalizados**: los umbrales personalizados y sin tipo se respetan en la
-  clasificación de métricas.
-- **Seguridad del reporte HTML**: se escapan los datos no confiables y se elimina un XSS
-  en la búsqueda.
-- **Reporters de consola y JSON**: salida coherente entre reporters y manejadores de registro corregidos.
-- **Barras de progreso**: se escriben en `stderr`, así que ya no contaminan el reporte al
-  redirigir `stdout`.
-- **Reporte HTML en móvil**: la página ya no se ensancha más que la pantalla, las tablas de
-  métricas no quedan recortadas y un sidebar colapsado en escritorio no deja el contenido sin
-  ancho. Los saltos a una sección ya no la dejan bajo la cabecera.
-- **Perfil `permissive`**: el README y la ayuda del reporte HTML decían que usaba umbrales
-  `low`; usa `medium` escalado por 1.5.
+- **Umbrales y perfiles**: se respetan el perfil activo y los umbrales personalizados, y
+  `permissive` ya no es más estricto que `normal`. La documentación describe `permissive` como se
+  calcula: umbrales `medium` escalados por 1.5.
+- **Orden de las métricas**: es el del registro; antes cambiaba entre ejecuciones según
+  `PYTHONHASHSEED`.
+- **Consola y logging**: las barras de progreso van a `stderr`, se respetan `NO_COLOR`,
+  `FORCE_COLOR` y la salida sin TTY, y los mensajes de registro ya no ensucian el reporte.
+- **Reporte HTML en móvil** (verificado en Chromium): la página ya no desborda la pantalla, las
+  tablas y rutas largas no quedan recortadas y los saltos a una sección no la dejan bajo la cabecera.
 
 ### Cambiado
 
-- **Umbrales de `design_complexity`**: pasan de 2/5/10 a 5/10/20, la escala de McCabe para v(G)
-  (límite 10 por función). Con `medium = 5` se marcaba en torno al 23 % de las funciones normales.
-- **Reporte de consola**: todos los textos están en español, como el resto de PyPex.
-- **Experiencia de usuario de los reporters**: mejoras de UX en el reporte HTML, incluida la
-  barra lateral en móvil, y uso seguro del almacenamiento del navegador.
-- **Iconos SVG**: `SVGIconManager` carga los iconos desde el paquete `pypex.assets` con
-  `importlib.resources` en lugar de rutas relativas a `__file__`, de modo que funciona igual
-  desde el árbol de fuentes y desde un wheel instalado.
-- **Documentación**: el README, la configuración de ejemplo y la documentación de métricas
-  se alinean con el comportamiento real del CLI y de los reporters.
-- **Metadatos del paquete**: se añaden las URL de página principal y de incidencias.
-- **Hook de pre-commit**: `ruff-pre-commit` usa la misma versión (`v0.17.3`) que el entorno de desarrollo.
+- **Umbrales de `design_complexity`**: pasan de 2/5/10 a 5/10/20, la escala de McCabe para v(G).
+- **Idioma**: el reporte de consola y las recomendaciones están en español.
+- **Hot spots**: una entrada por entidad con todas sus métricas destacadas.
+- **Rendimiento**: cada archivo se lee una sola vez y el cuerpo de cada función se recorre una vez.
+- **Complejidad interna**: se dividen las funciones más complejas de PyPex; ninguna alcanza ya el
+  nivel alto de complejidad ciclomática ni cognitiva en su propio análisis.
+- **Iconos SVG**: se cargan con `importlib.resources`, también desde un wheel instalado.
+- **Documentación y metadatos**: README y configuración de ejemplo alineados con el comportamiento
+  real; el paquete declara las URL de página principal e incidencias.
 
 ### Eliminado
 
-- Código muerto: el método `ResultsProcessor._generate_advanced_recommendations`, sin uso.
+- Código muerto, como `ResultsProcessor._generate_advanced_recommendations`.
 
 ### CI
 
-- Nuevo job `Build & Wheel Smoke Test`: construye el wheel, comprueba que incluye los
-  recursos estáticos (`scripts.js`, `styles.css` e iconos SVG), lo instala en un entorno
-  aislado y ejecuta `pypex --version` y un análisis HTML de prueba.
-- El workflow de GitHub Pages crea `.nojekyll` para que se sirva el `index.html` generado.
+- La cobertura de tests sube al 96 %.
+- Nuevo job `Build & Wheel Smoke Test`: construye el wheel, comprueba sus recursos estáticos, lo
+  instala en un entorno aislado y ejecuta un análisis de prueba.
+- Nuevo workflow de release: al publicar una etiqueta `v*`, valida el proyecto y crea la release
+  de GitHub con el wheel y el sdist.
+- El workflow de GitHub Pages crea `.nojekyll`; `ruff-pre-commit` usa la misma versión de Ruff que
+  el entorno de desarrollo.
 
 ## [1.0.0] - Versión inicial
 
@@ -76,3 +76,7 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
   con navegación por árbol de paquetes, búsqueda y documentación integrada de métricas.
 - Configuración mediante fichero YAML o JSON.
 - Suite de tests unitarios, de integración y de referencia (golden).
+
+[Unreleased]: https://github.com/APenalba/TFG/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/APenalba/TFG/compare/9dd7a48...v1.1.0
+[1.0.0]: https://github.com/APenalba/TFG/tree/9dd7a48
