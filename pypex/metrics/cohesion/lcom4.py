@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-from pypex.metrics._ast_utils import is_staticmethod
+from pypex.metrics._ast_utils import is_abstractmethod, is_staticmethod, is_stub_function
 from pypex.metrics.base import BaseMetric
 from pypex.parser.code_entities import Class, Function, Module, Project
 from pypex.services.logging_service import get_logger
@@ -28,6 +28,16 @@ class LCOM4(BaseMetric):
       * **Llamadas directas**: Un método llama directamente a otro método de la misma clase
 
     Una vez construido el grafo, LCOM4 cuenta el número de **componentes conectados**.
+
+    ### Métodos abstractos e interfaces:
+    Un método abstracto (``@abstractmethod``) solo declara un contrato: no accede a
+    atributos y, si contara como nodo, cada uno sería un componente aislado que
+    penalizaría a toda interfaz. Por eso los métodos abstractos (y, en clases abstractas
+    o ``Protocol``, los métodos cuyo cuerpo es solo ``...``, ``pass``, docstring o
+    ``raise NotImplementedError``) se mantienen en el grafo para conectar a los métodos
+    concretos que los llaman (patrón *template method*), pero solo se cuentan los
+    componentes que contienen algún método concreto. Una interfaz sin métodos concretos
+    tiene LCOM4 = 0, igual que una clase sin métodos.
 
     ### Algoritmo paso a paso:
     1. Crear un nodo para cada método de la clase
@@ -150,10 +160,11 @@ class LCOM4(BaseMetric):
 
         # Definiciones con el mismo nombre representan un único método en ejecución.
         cohesion_methods = self._cohesion_methods(cls)
-        method_names = {method.name for method in cohesion_methods}
+        concrete_names = self._concrete_method_names(cls, cohesion_methods)
 
-        # Si no hay métodos, LCOM4 = 0 (sin cohesión porque no hay métodos)
-        if len(method_names) == 0:
+        # Si no hay métodos concretos, LCOM4 = 0 (sin cohesión porque no hay métodos;
+        # incluye las interfaces con solo métodos abstractos)
+        if len(concrete_names) == 0:
             return {
                 "lcom4": 0.0,
                 "total_methods": 0,
@@ -164,7 +175,7 @@ class LCOM4(BaseMetric):
             }
 
         # Si hay un solo método, la cohesión es perfecta
-        if len(method_names) == 1:
+        if len(concrete_names) == 1:
             return {
                 "lcom4": 1.0,
                 "total_methods": 1,
@@ -177,11 +188,11 @@ class LCOM4(BaseMetric):
         # Construir grafo de conexiones entre métodos
         method_graph = self._build_method_connection_graph(cls)
 
-        # Contar componentes conectados
-        components_count = self._count_connected_components(method_graph)
+        # Contar componentes conectados con algún método concreto
+        components_count = self._count_connected_components(method_graph, concrete_names)
 
         # Calcular estadísticas adicionales
-        total_methods = len(method_names)
+        total_methods = len(concrete_names)
         method_connections = self._count_method_call_connections(cls, cohesion_methods)
         attribute_connections = self._count_attribute_connections(cls, cohesion_methods)
 
@@ -272,6 +283,28 @@ class LCOM4(BaseMetric):
     def _cohesion_methods(self, cls: Class) -> list[Function]:
         """Métodos que participan en la cohesión (excluye los @staticmethod)."""
         return [m for m in cls.methods if not is_staticmethod(m)]
+
+    def _concrete_method_names(self, cls: Class, cohesion_methods: list[Function]) -> set[str]:
+        """Nombres de método con alguna definición concreta (no abstracta).
+
+        Es abstracta una definición con ``@abstractmethod`` y, si la clase es abstracta o
+        un ``Protocol``, también una cuyo cuerpo es solo una declaración (``...``,
+        ``pass``, docstring o ``raise NotImplementedError``).
+        """
+        interface = self._is_interface(cls)
+        return {
+            method.name
+            for method in cohesion_methods
+            if not (is_abstractmethod(method) or (interface and is_stub_function(method)))
+        }
+
+    @staticmethod
+    def _is_interface(cls: Class) -> bool:
+        """Clase abstracta (``ABC`` o con métodos abstractos) o ``Protocol`` explícito."""
+        if getattr(cls, "is_abstract_class", False):
+            return True
+        bases = getattr(cls, "base_classes", None) or []
+        return any(str(base).rsplit(".", 1)[-1] == "Protocol" for base in bases)
 
     def _add_attribute_connections(
         self,
@@ -450,11 +483,15 @@ class LCOM4(BaseMetric):
 
         return name if prefix in receivers else None
 
-    def _count_connected_components(self, graph: dict[str, set[str]]) -> int:
+    def _count_connected_components(
+        self, graph: dict[str, set[str]], counted: set[str] | None = None
+    ) -> int:
         """Cuenta el número de componentes conectados en el grafo.
 
         Args:
             graph: Grafo de conexiones entre métodos.
+            counted: Si se indica, solo cuentan los componentes con algún nodo de este
+                conjunto (los métodos concretos); el resto de nodos solo conectan.
 
         Returns:
             int: Número de componentes conectados.
@@ -463,6 +500,8 @@ class LCOM4(BaseMetric):
         components = 0
 
         for node in graph:
+            if counted is not None and node not in counted:
+                continue
             if node not in visited:
                 self._dfs(graph, node, visited)
                 components += 1

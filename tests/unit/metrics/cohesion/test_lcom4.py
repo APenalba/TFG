@@ -9,7 +9,7 @@ import textwrap
 import astroid
 import pytest
 
-from pypex.metrics._ast_utils import is_staticmethod
+from pypex.metrics._ast_utils import is_abstractmethod, is_staticmethod, is_stub_function
 from pypex.metrics.cohesion.lcom4 import LCOM4
 from pypex.parser.astroid_visitor import AstroidNodeVisitor
 from pypex.parser.code_entities import Class, DecoratorEntity, Function, Module
@@ -1464,6 +1464,192 @@ class TestLCOM4RealAstroid:
         result = self.metric.calculate_class(cls)
         assert result["attribute_connections"] == 1.0
         assert result["total_methods"] == 2
+
+
+class TestLCOM4AbstractMethods:
+    """Métodos abstractos e interfaces (ABC, Protocol) no forman componentes propios."""
+
+    def setup_method(self):
+        self.metric = LCOM4()
+
+    def test_abc_with_only_abstract_methods_is_zero(self):
+        cls = _parse_class(
+            """
+            from abc import ABC, abstractmethod
+
+            class IRepo(ABC):
+                @abstractmethod
+                def load(self): ...
+                @abstractmethod
+                def save(self, item):
+                    raise NotImplementedError
+                @property
+                @abstractmethod
+                def name(self):
+                    \"\"\"Nombre del repositorio.\"\"\"
+            """,
+            "IRepo",
+        )
+        result = self.metric.calculate_class(cls)
+        assert result["lcom4"] == 0.0
+        assert result["total_methods"] == 0
+
+    def test_protocol_with_stub_methods_is_zero(self):
+        cls = _parse_class(
+            """
+            from typing import Protocol
+
+            class Printer(Protocol):
+                def info(self, msg: str) -> None:
+                    \"\"\"Imprime info.\"\"\"
+                    ...
+                def error(self, msg: str) -> None:
+                    pass
+            """,
+            "Printer",
+        )
+        assert self.metric.calculate_class(cls)["lcom4"] == 0.0
+
+    def test_generic_protocol_is_detected(self):
+        cls = _parse_class(
+            """
+            from typing import Protocol, TypeVar
+
+            T = TypeVar("T")
+
+            class Source(Protocol[T]):
+                def read(self) -> T: ...
+                def close(self) -> None: ...
+            """,
+            "Source",
+        )
+        assert self.metric.calculate_class(cls)["lcom4"] == 0.0
+
+    def test_abstract_methods_do_not_add_components(self):
+        cls = _parse_class(
+            """
+            from abc import ABC, abstractmethod
+
+            class Base(ABC):
+                def __init__(self, name):
+                    self.name = name
+                def describe(self):
+                    return self.name
+                @abstractmethod
+                def a(self): ...
+                @abstractmethod
+                def b(self): ...
+                @abstractmethod
+                def c(self): ...
+            """,
+            "Base",
+        )
+        result = self.metric.calculate_class(cls)
+        # Antes: {__init__, describe}, {a}, {b}, {c} -> 4
+        assert result["lcom4"] == 1.0
+        assert result["total_methods"] == 2
+
+    def test_abstract_hook_still_connects_template_methods(self):
+        cls = _parse_class(
+            """
+            from abc import ABC, abstractmethod
+
+            class Job(ABC):
+                @abstractmethod
+                def step(self): ...
+                def run(self):
+                    return self.step()
+                def retry(self):
+                    return self.step()
+                def other(self):
+                    return 1
+            """,
+            "Job",
+        )
+        result = self.metric.calculate_class(cls)
+        # {run, retry} (unidos por el hook abstracto), {other}
+        assert result["lcom4"] == 2.0
+        assert result["total_methods"] == 3
+
+    def test_stub_methods_count_in_concrete_classes(self):
+        cls = _parse_class(
+            """
+            class Hooks:
+                def on_start(self):
+                    pass
+                def on_stop(self):
+                    pass
+            """,
+            "Hooks",
+        )
+        # Sin ABC ni Protocol un cuerpo vacío es una implementación (no-op), no un contrato
+        assert self.metric.calculate_class(cls)["lcom4"] == 2.0
+
+    def test_concrete_override_of_abstract_name_counts(self):
+        cls = _parse_class(
+            """
+            from abc import ABC, abstractmethod
+
+            class Base(ABC):
+                @abstractmethod
+                def a(self): ...
+
+            class Impl(Base):
+                def a(self):
+                    return self.x
+                def b(self):
+                    return self.y
+            """,
+            "Impl",
+        )
+        assert self.metric.calculate_class(cls)["lcom4"] == 2.0
+
+
+class TestAbstractMethodHelpers:
+    """is_abstractmethod e is_stub_function de _ast_utils."""
+
+    def _methods(self, source):
+        cls = _parse_class(source, "C")
+        return {method.name: method for method in cls.methods}
+
+    def test_is_abstractmethod_variants(self):
+        methods = self._methods(
+            """
+            import abc
+
+            class C(abc.ABC):
+                @abc.abstractmethod
+                def a(self): ...
+                @property
+                @abc.abstractmethod
+                def b(self): ...
+                @abc.abstractclassmethod
+                def c(cls): ...
+                def d(self): ...
+            """
+        )
+        assert [name for name, m in methods.items() if is_abstractmethod(m)] == ["a", "b", "c"]
+
+    @pytest.mark.parametrize(
+        "body,expected",
+        [
+            ("...", True),
+            ("pass", True),
+            ('"""Doc."""', True),
+            ('"""Doc."""\n    ...', True),
+            ("raise NotImplementedError", True),
+            ('raise NotImplementedError("todo")', True),
+            ("raise ValueError()", False),
+            ("return None", False),
+            ("self.x = 1", False),
+        ],
+    )
+    def test_is_stub_function(self, body, expected):
+        methods = self._methods(f"class C:\n  def m(self):\n    {body}\n")
+        assert is_stub_function(methods["m"]) is expected
+
+    def test_is_stub_function_without_ast(self):
+        assert is_stub_function(Function(name="f")) is False
 
 
 if __name__ == "__main__":
