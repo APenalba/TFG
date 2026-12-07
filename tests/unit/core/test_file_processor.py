@@ -724,3 +724,92 @@ class TestIgnorePatternsDefaults:
         first.ignore_patterns.append("**/extra/**")
 
         assert len(FileProcessor().ignore_patterns) == 9
+
+
+class TestInvalidIgnorePatterns:
+    def test_invalid_regex_raises_descriptive_value_error(self):
+        with pytest.raises(ValueError, match=r"Patrón de exclusión inválido '\[z-a\]\.py'"):
+            FileProcessor(ignore_patterns=["ok/**", "[z-a].py"])
+
+    def test_value_error_chains_original_re_error(self):
+        with pytest.raises(ValueError) as exc_info:
+            FileProcessor(ignore_patterns=["[z-a]"])
+
+        assert isinstance(exc_info.value.__cause__, re.error)
+
+
+class TestGlobToRegexDoubleStar:
+    def test_bare_double_star_uses_dedicated_branch(self):
+        assert glob_to_regex("**") == "^.*$"
+        assert glob_to_regex("./**/") == "^.*$"
+
+    def test_bare_double_star_ignores_everything(self, tmp_path):
+        _touch(tmp_path / "a.py")
+        _touch(tmp_path / "pkg" / "b.py")
+
+        assert FileProcessor(ignore_patterns=["**"]).find_python_files(tmp_path) == []
+
+
+class TestDirOnlyPatterns:
+    def test_dir_only_pattern_does_not_ignore_file_with_same_name(self, tmp_path):
+        _touch(tmp_path / "build.py")
+        _touch(tmp_path / "pkg" / "build.py")
+
+        files = FileProcessor(ignore_patterns=["build.py/"]).find_python_files(tmp_path)
+
+        assert sorted(p.relative_to(tmp_path).as_posix() for p in files) == [
+            "build.py",
+            "pkg/build.py",
+        ]
+
+    def test_dir_only_pattern_ignores_directory_with_that_name(self, tmp_path):
+        _touch(tmp_path / "keep.py")
+        _touch(tmp_path / "gen.py" / "inner.py")
+
+        files = FileProcessor(ignore_patterns=["gen.py/"]).find_python_files(tmp_path)
+
+        assert [p.relative_to(tmp_path).as_posix() for p in files] == ["keep.py"]
+
+    def test_should_ignore_dir_only_pattern_checks_files_by_parent(self, tmp_path):
+        _touch(tmp_path / "build" / "a.py")
+        _touch(tmp_path / "src" / "build")  # archivo regular llamado "build"
+        processor = FileProcessor(ignore_patterns=["build/"])
+
+        assert processor.should_ignore(tmp_path / "build", tmp_path) is True
+        assert processor.should_ignore(tmp_path / "build" / "a.py", tmp_path) is True
+        assert processor.should_ignore(tmp_path / "src" / "build", tmp_path) is False
+
+    def test_anchored_dir_only_pattern_does_not_ignore_regular_file(self, tmp_path):
+        _touch(tmp_path / "build" / "out")  # archivo regular, no directorio
+        _touch(tmp_path / "build" / "keep.py")
+        processor = FileProcessor(ignore_patterns=["build/out/"])
+
+        assert processor.should_ignore(tmp_path / "build" / "out", tmp_path) is False
+        assert processor.find_python_files(tmp_path) == [tmp_path / "build" / "keep.py"]
+
+    def test_file_pattern_without_trailing_slash_still_matches_files(self, tmp_path):
+        _touch(tmp_path / "build.py")
+
+        processor = FileProcessor(ignore_patterns=["build.py"])
+
+        assert processor.should_ignore(tmp_path / "build.py", tmp_path) is True
+
+
+class TestBrokenSymlinks:
+    @pytest.mark.skipif(os.name == "nt", reason="los enlaces simbólicos requieren privilegios")
+    def test_broken_python_symlink_is_skipped(self, tmp_path):
+        _touch(tmp_path / "real.py")
+        (tmp_path / "dangling.py").symlink_to(tmp_path / "missing.py")
+
+        files = FileProcessor(ignore_patterns=[]).find_python_files(tmp_path)
+
+        assert files == [tmp_path / "real.py"]
+
+    @pytest.mark.skipif(os.name == "nt", reason="los enlaces simbólicos requieren privilegios")
+    def test_valid_python_symlink_is_kept(self, tmp_path):
+        _touch(tmp_path / "target" / "real.py")
+        (tmp_path / "link.py").symlink_to(tmp_path / "target" / "real.py")
+
+        files = FileProcessor(ignore_patterns=["target/"]).find_python_files(tmp_path)
+
+        assert files == [tmp_path / "link.py"]

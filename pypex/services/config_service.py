@@ -16,6 +16,11 @@ def _parse_config_file(path: Path) -> Any:
         return yaml.safe_load(f)
 
 
+def _detached(value: Any) -> Any:
+    """Copia profunda de ``value`` si es un contenedor mutable; si no, el propio valor."""
+    return copy.deepcopy(value) if isinstance(value, dict | list | set) else value
+
+
 # Singleton para el servicio de configuración
 class ConfigService:
     """Servicio de configuración centralizado con patrón Singleton."""
@@ -44,7 +49,7 @@ class ConfigService:
             # Configuración general
             "verbose": False,
             "log_file": None,
-            "output_format": "text",
+            "output_format": "console",
             # Configuración de análisis
             "max_file_size": 1024 * 1024,  # 1MB exactamente
             "ignore_patterns": [
@@ -110,20 +115,13 @@ class ConfigService:
         Args:
             new_config: Nuevos valores de configuración.
         """
-        for key, value in new_config.items():
-            if (
-                isinstance(value, dict)
-                and key in self._config
-                and isinstance(self._config[key], dict)
-            ):
-                # Si es un diccionario y ya existe, actualizar recursivamente
-                self._update_config_dict(self._config[key], value)
-            else:
-                # Si no es un diccionario o no existe, asignar directamente
-                self._config[key] = value
+        self._update_config_dict(self._config, new_config)
 
     def _update_config_dict(self, target: dict[str, Any], source: dict[str, Any]) -> None:
         """Actualiza un diccionario de configuración de forma recursiva.
+
+        Los valores mutables (listas, diccionarios...) se copian para que modificar
+        después el diccionario de origen no altere la configuración.
 
         Args:
             target: Diccionario destino.
@@ -133,7 +131,7 @@ class ConfigService:
             if isinstance(value, dict) and key in target and isinstance(target[key], dict):
                 self._update_config_dict(target[key], value)
             else:
-                target[key] = value
+                target[key] = copy.deepcopy(value)
 
     def get(self, key: str, default: Any = None) -> Any:
         """Obtiene un valor de configuración.
@@ -143,26 +141,24 @@ class ConfigService:
             default: Valor por defecto si la clave no existe.
 
         Returns:
-            Any: Valor de configuración o default si no existe.
+            Any: Valor de configuración o default si no existe. Los contenedores
+                mutables (listas, diccionarios, conjuntos) se devuelven como copia: para
+                cambiar la configuración hay que usar ``set()``.
         """
         # Soporte para notación con puntos (ej: "thresholds.cyclomatic_complexity.high")
-        if "." in key:
-            parts = key.split(".")
-            value: Any = self._config
-            for part in parts:
-                if not isinstance(value, dict) or part not in value:
-                    return default
-                value = value[part]
-            return value
-
-        return self._config.get(key, default)
+        value: Any = self._config
+        for part in key.split(".") if "." in key else (key,):
+            if not isinstance(value, dict) or part not in value:
+                return default
+            value = value[part]
+        return _detached(value)
 
     def set(self, key: str, value: Any) -> None:
         """Establece un valor de configuración.
 
         Args:
             key: Clave de configuración (puede usar notación con puntos).
-            value: Valor a establecer.
+            value: Valor a establecer (los contenedores mutables se guardan como copia).
         """
         # Soporte para notación con puntos
         if "." in key:
@@ -176,9 +172,9 @@ class ConfigService:
                 config = config[part]
 
             # Establecer el valor en el último nivel
-            config[parts[-1]] = value
+            config[parts[-1]] = _detached(value)
         else:
-            self._config[key] = value
+            self._config[key] = _detached(value)
 
     def get_all(self) -> dict[str, Any]:
         """Obtiene toda la configuración.

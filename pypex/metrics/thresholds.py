@@ -129,6 +129,11 @@ class ThresholdConfig:
 
         self._active_profile = "normal"
 
+    @property
+    def active_profile(self) -> str:
+        """Perfil de umbrales activo (``strict``, ``normal`` o ``permissive``)."""
+        return self._active_profile
+
     def _get_config_service(self):
         """Obtiene el servicio de configuración de forma lazy."""
         if self._config_service is None:
