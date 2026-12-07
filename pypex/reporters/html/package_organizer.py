@@ -44,6 +44,19 @@ class PackageOrganizer:
             self.base_dir = "."
             self.project_path = Path(".").resolve()
 
+    def matches_root(self, project_root: str | Path | None) -> bool:
+        """Indica si este organizador trabaja con la raíz ``project_root``."""
+        other = Path(project_root).resolve() if project_root else Path(".").resolve()
+        return other == self.project_path
+
+    def display_path(self, file_path: str) -> str:
+        """Ruta que identifica un archivo en el reporte.
+
+        La relativa a la raíz si está dentro del proyecto; si no, la ruta completa con
+        ``/`` (dos archivos externos con el mismo nombre no se confunden).
+        """
+        return self._get_relative_path(file_path) or Path(file_path).as_posix()
+
     def organize_files_hierarchically(self, files: dict[str, FileAnalysisResult]) -> PackageNode:
         """
         Organiza los archivos en una estructura jerárquica de packages.

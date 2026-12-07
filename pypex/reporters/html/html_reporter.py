@@ -87,7 +87,9 @@ class HTMLReporter:
         Returns:
             Diccionario con estadísticas de packages
         """
-        if not self.organizer:
+        # Siempre con la raíz de ``results``: un organizador guardado de un reporte
+        # anterior (otro proyecto) daría rutas relativas a la raíz equivocada
+        if self.organizer is None or not self.organizer.matches_root(results.root_path):
             self.organizer = PackageOrganizer(results.root_path)
 
         root = self.organizer.organize_files_hierarchically(results.files)

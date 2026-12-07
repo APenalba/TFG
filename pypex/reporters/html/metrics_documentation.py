@@ -6,7 +6,10 @@ from typing import Any
 
 from pypex.metrics import get_registry
 from pypex.metrics.thresholds import get_threshold_config
+from pypex.reporters._labels import metric_display_name
 from pypex.services.config_service import get_config
+
+from .html_formatter import HTMLFormatter
 
 # Prefijos de encabezado de docstring (``## ...?``) que se renderizan en la documentación
 _WHAT_IS_PREFIXES = ("¿Qué es", "¿Qué son")
@@ -17,6 +20,8 @@ _WHEN_PREFIXES = ("¿Cuándo se aplica",)
 _EMOJI_RE = re.compile("[\u2600-\u27bf\U0001f300-\U0001faff\ufe0f]\\s*")
 # Negrita ``**texto**`` dentro de una línea (``**kwargs`` o el operador ``**`` no lo son)
 _BOLD_RE = re.compile(r"\*\*(\S(?:[^*]*\S)?)\*\*")
+# Código en línea `` `texto` ``: su contenido es literal (sin negrita ni otro formato)
+_CODE_RE = re.compile(r"`([^`]+)`")
 # Pasos numerados (``1. Calcular...``): un párrafo por paso
 _STEP_RE = re.compile(r"^\d+\.\s")
 # Patrón con el que empieza cada tipo de línea; el resto es texto
@@ -58,7 +63,16 @@ CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Acoplamiento", ("coupling", "fan_in_out")),
     ("Tamaño", ("lines_of_code", "parameter_count")),
 )
-CATEGORY_ORDER = ("Complejidad", "Cohesión", "Acoplamiento", "Diseño", "Tamaño")
+# Categoría de las métricas cuyo nombre no encaja en ninguna otra (p. ej. personalizadas)
+FALLBACK_CATEGORY = "Otras"
+CATEGORY_ORDER = (
+    "Complejidad",
+    "Cohesión",
+    "Acoplamiento",
+    "Diseño",
+    "Tamaño",
+    FALLBACK_CATEGORY,
+)
 
 CATEGORY_DESCRIPTIONS = {
     "Complejidad": (
@@ -78,25 +92,10 @@ CATEGORY_DESCRIPTIONS = {
         "Miden la magnitud del código en líneas y parámetros. Son indicadores básicos pero "
         "fundamentales de su escala."
     ),
-}
-
-DISPLAY_NAMES = {
-    "cyclomatic_complexity": "Complejidad ciclomática",
-    "cognitive_complexity": "Complejidad cognitiva",
-    "halstead": "Métricas de Halstead",
-    "logical_complexity": "Complejidad lógica",
-    "essential_complexity": "Complejidad esencial",
-    "nesting_depth": "Profundidad de anidamiento",
-    "generator_complexity": "Complejidad de generadores",
-    "exception_handling_complexity": "Complejidad de manejo de excepciones",
-    "comprehension_complexity": "Complejidad de comprensiones",
-    "nested_comprehension_depth": "Profundidad de comprensiones anidadas",
-    "lines_of_code": "Líneas de código",
-    "parameter_count": "Número de parámetros",
-    "fan_in_out": "Fan-in / Fan-out",
-    "advanced_coupling": "Acoplamiento avanzado",
-    "lcom4": "LCOM4",
-    "design_complexity": "Complejidad de diseño",
+    FALLBACK_CATEGORY: (
+        "Métricas registradas que no pertenecen a ninguna de las categorías anteriores, "
+        "como las métricas personalizadas."
+    ),
 }
 
 _LEVEL_ROWS = (
@@ -119,9 +118,25 @@ def _format_threshold(value: float) -> str:
 
 
 def _inline(text: str) -> str:
-    """Negrita y código en línea de un bloque ya escapado."""
-    text = _BOLD_RE.sub(r"<strong>\1</strong>", text)
-    return re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
+    """Negrita y código en línea de un bloque ya escapado.
+
+    Los fragmentos de código se separan antes de buscar la negrita: un ``**`` dentro
+    de `` `f(**kwargs)` `` es parte del código, no el inicio de una negrita.
+    """
+    spans: list[str] = []
+
+    def protect(match: re.Match[str]) -> str:
+        spans.append(match.group(1))
+        return f"\x00{len(spans) - 1}\x00"
+
+    # El texto ya está escapado, así que no contiene NUL: los marcadores no chocan
+    text = _BOLD_RE.sub(r"<strong>\1</strong>", _CODE_RE.sub(protect, text))
+    return re.sub("\x00(\\d+)\x00", lambda m: f"<code>{spans[int(m.group(1))]}</code>", text)
+
+
+def metric_anchor(metric_name: Any) -> str:
+    """ID HTML de la documentación de una métrica (seguro para cualquier nombre)."""
+    return f"metric-{HTMLFormatter.safe_id(str(metric_name))}"
 
 
 def _line_kind(stripped: str) -> str:
@@ -129,11 +144,12 @@ def _line_kind(stripped: str) -> str:
     return next((kind for kind, pattern in _LINE_KINDS if pattern.match(stripped)), "text")
 
 
-def _category_of(metric_name: str) -> str | None:
+def _category_of(metric_name: str) -> str:
+    """Categoría de una métrica; ``FALLBACK_CATEGORY`` si ninguna encaja."""
     for category, keywords in CATEGORIES:
         if any(keyword in metric_name for keyword in keywords):
             return category
-    return None
+    return FALLBACK_CATEGORY
 
 
 def _category_id(category: str) -> str:
@@ -154,9 +170,7 @@ class MetricsDocumentationGenerator:
         """Métricas registradas agrupadas por categoría, en orden de lectura."""
         categories: dict[str, list[Any]] = {name: [] for name in CATEGORY_ORDER}
         for metric in self.registry.get_all_metrics_instances():
-            category = _category_of(str(metric.name))
-            if category is not None:
-                categories[category].append(metric)
+            categories[_category_of(str(metric.name))].append(metric)
         return {name: metrics for name, metrics in categories.items() if metrics}
 
     def get_navigation(self) -> list[tuple[str, str, list[tuple[str, str]]]]:
@@ -166,7 +180,7 @@ class MetricsDocumentationGenerator:
                 category,
                 _category_id(category),
                 [
-                    (f"metric-{metric.name}", self._get_metric_display_name(metric))
+                    (metric_anchor(metric.name), self._get_metric_display_name(metric))
                     for metric in metrics
                 ],
             )
@@ -218,7 +232,7 @@ solo con las de clase (LCOM4, acoplamiento avanzado y tamaño).</p>
         name = _esc(metric.name)
         description = _esc(getattr(metric, "description", "Sin descripción disponible"))
         return (
-            f'<section class="doc-metric" id="metric-{name}">'
+            f'<section class="doc-metric" id="{metric_anchor(metric.name)}">'
             f"<h3>{_esc(self._get_metric_display_name(metric))} <code>{name}</code></h3>"
             f'<p class="doc-summary">{description}</p>'
             f"{self._extract_metric_documentation(metric)}"
@@ -301,6 +315,9 @@ solo con las de clase (LCOM4, acoplamiento avanzado y tamaño).</p>
 
     # --- Ejemplos y umbrales -------------------------------------------------------------
 
+    # Cada ejemplo se verifica contra el cálculo real en los tests. Claves opcionales:
+    # ``entity`` ("class" para métricas de clase) y ``component``/``components`` para
+    # leer el resultado de una métrica compuesta.
     _METRIC_EXAMPLES: dict[str, dict[str, dict[str, Any]]] = {
         "cyclomatic_complexity": {
             "simple": {
@@ -393,6 +410,240 @@ solo con las de clase (LCOM4, acoplamiento avanzado y tamaño).</p>
                 "explanation": "Más operadores/operandos y recursión = mayor volumen y dificultad",
             },
         },
+        "logical_complexity": {
+            "simple": {
+                "code": """def is_positive(x):
+    return x > 0""",
+                "score": 1,
+                "explanation": "Sin operadores lógicos: solo la base 1",
+            },
+            "complex": {
+                "code": """def can_access(user, resource):
+    if user.is_admin or (user.active and resource.public):
+        return True
+    return False""",
+                "score": 3,
+                "explanation": "Base 1 + un or + un and = 3",
+            },
+        },
+        "essential_complexity": {
+            "simple": {
+                "code": """def add(a, b):
+    return a + b""",
+                "score": 1,
+                "explanation": "Flujo completamente estructurado: sin saltos excepcionales",
+            },
+            "complex": {
+                "code": """def first_negative(values):
+    for value in values:
+        if value < 0:
+            break
+        if value == 0:
+            continue
+    return value""",
+                "score": 3,
+                "explanation": "Base 1 + break + continue (saltos que rompen el bucle) = 3",
+            },
+        },
+        "nesting_depth": {
+            "simple": {
+                "code": """def add(a, b):
+    return a + b""",
+                "score": 0,
+                "explanation": "Sin estructuras de control anidadas",
+            },
+            "complex": {
+                "code": """def process(rows):
+    for row in rows:
+        if row:
+            for cell in row:
+                if cell:
+                    print(cell)""",
+                "score": 4,
+                "explanation": "for > if > for > if: cuatro niveles de anidamiento",
+            },
+        },
+        "generator_complexity": {
+            "simple": {
+                "code": """def evens(numbers):
+    for n in numbers:
+        if n % 2 == 0:
+            yield n""",
+                "score": 1,
+                "explanation": "Un único yield",
+            },
+            "complex": {
+                "code": """def read_chunks(source):
+    for chunk in source:
+        if chunk:
+            yield chunk
+    yield from source.tail()
+    return None""",
+                "score": 2,
+                "explanation": "Un yield + un yield from = 2",
+            },
+        },
+        "exception_handling_complexity": {
+            "simple": {
+                "code": """def parse(text):
+    try:
+        return int(text)
+    except ValueError:
+        return 0""",
+                "score": 2,
+                "explanation": "Un bloque try + un manejador except = 2",
+            },
+            "complex": {
+                "code": """def load(path):
+    try:
+        return open(path).read()
+    except FileNotFoundError:
+        return ""
+    except PermissionError:
+        raise
+    finally:
+        print("done")""",
+                "score": 3,
+                "explanation": "Un try + dos except = 3 (finally no suma)",
+            },
+        },
+        "comprehension_complexity": {
+            "simple": {
+                "code": """def squares(numbers):
+    return [n * n for n in numbers]""",
+                "score": 0,
+                "explanation": "Un único for sin condiciones no añade complejidad",
+            },
+            "complex": {
+                "code": """def pairs(rows):
+    return [(x, y) for row in rows for x in row if x for y in row if y > x]""",
+                "score": 4,
+                "explanation": "Dos for adicionales + dos if de filtro = 4",
+            },
+        },
+        "nested_comprehension_depth": {
+            "simple": {
+                "code": """def squares(numbers):
+    return [n * n for n in numbers]""",
+                "score": 1,
+                "explanation": "Una comprensión sin anidar: profundidad 1",
+            },
+            "complex": {
+                "code": """def flatten(matrix):
+    return [[cell * 2 for cell in row] for row in matrix]""",
+                "score": 2,
+                "explanation": "Una comprensión dentro de otra: profundidad 2",
+            },
+        },
+        "parameter_count": {
+            "simple": {
+                "code": """def create_user(name, email, *, admin=False, **extra):
+    return dict(name=name, email=email, admin=admin, extra=extra)""",
+                "score": 4,
+                "explanation": "name, email, admin y **extra: 4 parámetros",
+            },
+            "complex": {
+                "code": """def connect(host, port, user, password, timeout, retries, ssl):
+    pass""",
+                "score": 7,
+                "explanation": "Siete parámetros: candidato a agruparlos en un objeto",
+            },
+        },
+        "fan_in_out": {
+            "simple": {
+                "code": """def total(values):
+    return sum(values)""",
+                "score": 1,
+                "explanation": "Una única llamada saliente (sum)",
+            },
+            "complex": {
+                "code": """def report(data):
+    cleaned = clean(data)
+    stats = summarize(cleaned)
+    save(stats)
+    return format_output(stats)""",
+                "score": 4,
+                "explanation": "Cuatro funciones distintas llamadas: fan-out 4",
+            },
+        },
+        "design_complexity": {
+            "simple": {
+                "code": """def greet(name):
+    return "Hola " + name""",
+                "score": 1,
+                "explanation": "Sin decisiones que gobiernen llamadas: solo la base 1",
+            },
+            "complex": {
+                "code": """def notify(user, message):
+    if user.email:
+        send_email(user.email, message)
+    if user.phone:
+        send_sms(user.phone, message)
+    log(message)""",
+                "score": 3,
+                "explanation": "Base 1 + dos if que deciden qué se llama = 3",
+            },
+        },
+        "lcom4": {
+            "cohesive": {
+                "entity": "class",
+                "component": "lcom4",
+                "code": """class Counter:
+    def __init__(self):
+        self.value = 0
+
+    def increment(self):
+        self.value += 1
+
+    def reset(self):
+        self.value = 0""",
+                "score": 1,
+                "explanation": "Todos los métodos comparten el atributo value: un solo componente",
+            },
+            "split": {
+                "entity": "class",
+                "component": "lcom4",
+                "code": """class Report:
+    def load(self):
+        self.rows = read_rows()
+
+    def count(self):
+        return len(self.rows)
+
+    def set_title(self, title):
+        self.title = title
+
+    def show_title(self):
+        print(self.title)""",
+                "score": 2,
+                "explanation": "Dos grupos de métodos sin atributos en común: la clase podría dividirse",
+            },
+        },
+        "advanced_coupling": {
+            "simple": {
+                "entity": "class",
+                "components": (("cbo", "CBO"), ("rfc", "RFC")),
+                "code": """class Point:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y""",
+                "score": "CBO=0, RFC=1",
+                "explanation": "No usa otras clases; responde solo con su propio método",
+            },
+            "complex": {
+                "entity": "class",
+                "components": (("cbo", "CBO"), ("rfc", "RFC")),
+                "code": """class OrderService(BaseService):
+    def place(self, data):
+        order = Order(data)
+        repo = OrderRepository()
+        repo.save(order)
+        Mailer().send(order.email)""",
+                "score": "CBO=2, RFC=5",
+                "explanation": "Depende de otras clases del proyecto (la base no cuenta en CBO) "
+                "y su respuesta incluye los métodos que llama",
+            },
+        },
     }
 
     def _generate_metric_examples(self, metric: Any) -> str:
@@ -446,6 +697,5 @@ solo con las de clase (LCOM4, acoplamiento avanzado y tamaño).</p>
         )
 
     def _get_metric_display_name(self, metric: Any) -> str:
-        """Nombre legible de una métrica."""
-        name = str(metric.name)
-        return DISPLAY_NAMES.get(name, name.replace("_", " ").capitalize())
+        """Nombre legible de una métrica (el mismo en consola, JSON y HTML)."""
+        return metric_display_name(metric.name)

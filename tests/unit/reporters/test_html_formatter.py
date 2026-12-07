@@ -70,9 +70,13 @@ class TestFormatNumber:
     def test_numbers(self, value, expected):
         assert format_number(value) == expected
 
-    @pytest.mark.parametrize("value", [True, "texto", None, float("inf")])
+    @pytest.mark.parametrize("value", [True, "texto", None])
     def test_non_numbers_are_stringified(self, value):
         assert format_number(value) == str(value)
+
+    @pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+    def test_non_finite_floats_are_unavailable(self, value):
+        assert format_number(value) == "N/D"
 
 
 class TestHumanize:
