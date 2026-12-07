@@ -1,8 +1,11 @@
 """Módulo para calcular métricas de acoplamiento Fan-In y Fan-Out."""
 
 from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import NamedTuple
 
-from pypex.metrics.base import BaseMetric
+from pypex.metrics._ast_utils import iter_module_functions
+from pypex.metrics.base import BaseMetric, aggregate_with_keys
 from pypex.parser.code_entities import (
     Class,
     CodeEntity,
@@ -13,6 +16,152 @@ from pypex.parser.code_entities import (
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+
+# Componente con el acoplamiento medio de cada tipo de entidad compuesta.
+_AGGREGATE_KEYS_BY_ENTITY: dict[str, tuple[str, ...]] = {
+    "class": ("avg_calls",),
+    "module": ("avg_coupling",),
+    "project": ("avg_coupling",),
+}
+
+
+def _inheritance_coupling(module: Module) -> int:
+    """Número total de clases base de las clases del módulo."""
+    return sum(len(cls.base_classes) for cls in module.classes)
+
+
+class _Entry(NamedTuple):
+    """Función o método del grafo de llamadas, con el contexto para resolver sus llamadas."""
+
+    key: str  # clave canónica ``{módulo}::{qualname}``
+    module_id: str
+    module: Module
+    class_qualname: str | None  # None en las funciones de módulo
+    function: Function
+
+
+def _collect_entries(modules: list[Module]) -> list[_Entry]:
+    """Funciones y métodos (incluidos los de clases anidadas) de ``modules``, en orden."""
+    entries: list[_Entry] = []
+
+    def add_class(module_id: str, module: Module, cls: Class, prefix: str) -> None:
+        class_qualname = f"{prefix}{cls.name}"
+        for method in cls.methods:
+            key = f"{module_id}::{class_qualname}.{method.name}"
+            entries.append(_Entry(key, module_id, module, class_qualname, method))
+        for inner in cls.inner_classes:
+            add_class(module_id, module, inner, f"{class_qualname}.")
+
+    for module in modules:
+        module_id = str(module.path) if module.path else module.name
+        for func in module.functions:
+            entries.append(_Entry(f"{module_id}::{func.name}", module_id, module, None, func))
+        for cls in module.classes:
+            add_class(module_id, module, cls, "")
+
+    return entries
+
+
+def _astroid_qname(function: Function) -> str | None:
+    """qname exacto de Astroid de la entidad, si el nodo está disponible."""
+    node = function.astroid_node
+    if node is None or not hasattr(node, "qname"):
+        return None
+    try:
+        qname = node.qname()
+    except Exception:
+        return None
+    return qname if isinstance(qname, str) else None
+
+
+def _first_parameter(function: Function) -> str | None:
+    """Nombre del primer parámetro (self/cls) de un método."""
+    if not function.parameters:
+        return None
+    first = function.parameters[0]
+    return first if isinstance(first, str) else first.name
+
+
+def _receivers(entry: _Entry) -> set[str]:
+    """Nombres con los que un método se refiere a su propia clase (ninguno en funciones)."""
+    if not entry.class_qualname:
+        return set()
+    first_param = _first_parameter(entry.function)
+    return {"self", first_param} if first_param else {"self"}
+
+
+def _unique(candidates: set[str] | None) -> str | None:
+    """Devuelve el único candidato, o None si no hay o es ambiguo."""
+    return next(iter(candidates)) if candidates and len(candidates) == 1 else None
+
+
+@dataclass
+class _CallGraphIndex:
+    """Índices de las entidades por cada nombre con el que se las puede llamar."""
+
+    by_qname: defaultdict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    by_qualified: defaultdict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    by_bare: defaultdict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    module_functions: defaultdict[str, dict[str, str]] = field(
+        default_factory=lambda: defaultdict(dict)
+    )
+    class_methods: defaultdict[tuple[str, str], dict[str, str]] = field(
+        default_factory=lambda: defaultdict(dict)
+    )
+
+    def add(self, entry: _Entry) -> None:
+        """Indexa una entidad por su qname de Astroid y por sus nombres calificados."""
+        qname = _astroid_qname(entry.function)
+        if qname:
+            self.by_qname[qname].add(entry.key)
+        if entry.class_qualname:
+            self._add_method(entry, entry.class_qualname)
+        else:
+            self._add_function(entry)
+
+    def _add_function(self, entry: _Entry) -> None:
+        """Indexa una función de módulo: ``módulo.función`` y nombre simple."""
+        name = entry.function.name
+        self.by_qualified[f"{entry.module.name}.{name}"].add(entry.key)
+        self.by_bare[name].add(entry.key)
+        self.module_functions[entry.module_id][name] = entry.key
+
+    def _add_method(self, entry: _Entry, class_qualname: str) -> None:
+        """Indexa un método: ``módulo.Clase.método``, ``Clase.método`` y qualname."""
+        name = entry.function.name
+        qualname = f"{class_qualname}.{name}"
+        self.by_qualified[f"{entry.module.name}.{qualname}"].add(entry.key)
+        self.by_qualified[f"{class_qualname.rsplit('.', 1)[-1]}.{name}"].add(entry.key)
+        self.by_qualified[qualname].add(entry.key)
+        self.class_methods[(entry.module_id, class_qualname)][name] = entry.key
+
+    def resolve(self, call: str, caller: _Entry, receivers: set[str]) -> str | None:
+        """Resuelve una llamada de ``caller`` a la clave de la entidad llamada (o None).
+
+        Las estrategias se prueban por prioridad y gana la primera que resuelve:
+
+        1. qname exacto de Astroid.
+        2. ``self.<m>`` / ``cls.<m>`` dentro de la misma clase.
+        3. Nombre calificado: ``Clase.método`` o ``módulo.función``.
+        4. Nombre simple de función (sin punto): primero el módulo propio y después
+           el único homónimo del resto de módulos.
+        """
+        prefix, _, name = call.rpartition(".")
+        own_methods = (
+            self.class_methods.get((caller.module_id, caller.class_qualname or ""), {})
+            if prefix in receivers
+            else {}
+        )
+        is_bare_name = "." not in call
+        candidates = (
+            _unique(self.by_qname.get(call)),
+            own_methods.get(name),
+            _unique(self.by_qualified.get(call)),
+            self.module_functions.get(caller.module_id, {}).get(call) if is_bare_name else None,
+            _unique(self.by_bare.get(call)) if is_bare_name else None,
+        )
+        return next((key for key in candidates if key is not None), None)
 
 
 class FanInOutMetric(BaseMetric):
@@ -196,135 +345,20 @@ class FanInOutMetric(BaseMetric):
         Returns:
             Dict[str, Set[str]]: Para cada entidad, el conjunto de entidades que la llaman.
         """
-        entities = self._collect_entities(modules)
+        entries = _collect_entries(modules)
+        index = _CallGraphIndex()
+        for entry in entries:
+            index.add(entry)
 
-        by_qname: dict[str, set[str]] = defaultdict(set)
-        by_qualified: dict[str, set[str]] = defaultdict(set)
-        by_bare: dict[str, set[str]] = defaultdict(set)
-        module_functions: dict[str, dict[str, str]] = defaultdict(dict)
-        class_methods: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
-
-        for key, module_id, module, class_qualname, entity in entities:
-            qualname = f"{class_qualname}.{entity.name}" if class_qualname else entity.name
-            qname = self._astroid_qname(entity)
-            if qname:
-                by_qname[qname].add(key)
-            by_qualified[f"{module.name}.{qualname}"].add(key)
-            if class_qualname:
-                by_qualified[f"{class_qualname.rsplit('.', 1)[-1]}.{entity.name}"].add(key)
-                by_qualified[qualname].add(key)
-                class_methods[(module_id, class_qualname)][entity.name] = key
-            else:
-                by_bare[entity.name].add(key)
-                module_functions[module_id][entity.name] = key
-
-        call_graph: dict[str, set[str]] = {key: set() for key, *_ in entities}
-
-        for caller_key, module_id, _module, class_qualname, entity in entities:
-            receivers = {"self"}
-            if class_qualname:
-                first_param = self._first_parameter(entity)
-                if first_param:
-                    receivers.add(first_param)
-
-            for call in entity.calls:
-                callee_key = self._resolve_call(
-                    call,
-                    receivers if class_qualname else set(),
-                    class_methods.get((module_id, class_qualname or ""), {}),
-                    by_qname,
-                    by_qualified,
-                    module_functions.get(module_id, {}),
-                    by_bare,
-                )
-                if callee_key is not None and callee_key != caller_key:
-                    call_graph[callee_key].add(caller_key)
+        call_graph: dict[str, set[str]] = {entry.key: set() for entry in entries}
+        for caller in entries:
+            receivers = _receivers(caller)
+            for call in caller.function.calls:
+                callee_key = index.resolve(call, caller, receivers)
+                if callee_key is not None and callee_key != caller.key:
+                    call_graph[callee_key].add(caller.key)
 
         return call_graph
-
-    @staticmethod
-    def _unique(candidates: set[str] | None) -> str | None:
-        """Devuelve el único candidato, o None si no hay o es ambiguo."""
-        if candidates and len(candidates) == 1:
-            return next(iter(candidates))
-        return None
-
-    def _resolve_call(
-        self,
-        call: str,
-        receivers: set[str],
-        own_methods: dict[str, str],
-        by_qname: dict[str, set[str]],
-        by_qualified: dict[str, set[str]],
-        module_functions: dict[str, str],
-        by_bare: dict[str, set[str]],
-    ) -> str | None:
-        """Resuelve una llamada a la clave de la entidad llamada (o None)."""
-        # 1. qname exacto de Astroid
-        resolved = self._unique(by_qname.get(call))
-        if resolved is not None:
-            return resolved
-
-        # 2. self.<m> / cls.<m> dentro de la misma clase
-        prefix, _, name = call.rpartition(".")
-        if prefix in receivers and name in own_methods:
-            return own_methods[name]
-
-        # 3. Nombre calificado: Clase.método o módulo.función
-        resolved = self._unique(by_qualified.get(call))
-        if resolved is not None:
-            return resolved
-
-        # 4. Nombre simple de función (sin punto): primero el módulo propio
-        if "." not in call:
-            if call in module_functions:
-                return module_functions[call]
-            return self._unique(by_bare.get(call))
-
-        return None
-
-    def _collect_entities(
-        self, modules: list[Module]
-    ) -> list[tuple[str, str, Module, str | None, Function]]:
-        """Lista (clave, id de módulo, módulo, qualname de clase, función) de cada entidad."""
-        entities: list[tuple[str, str, Module, str | None, Function]] = []
-
-        def add_class(module_id: str, module: Module, cls: Class, prefix: str) -> None:
-            class_qualname = f"{prefix}{cls.name}"
-            for method in cls.methods:
-                key = f"{module_id}::{class_qualname}.{method.name}"
-                entities.append((key, module_id, module, class_qualname, method))
-            for inner in cls.inner_classes:
-                add_class(module_id, module, inner, f"{class_qualname}.")
-
-        for module in modules:
-            module_id = str(module.path) if module.path else module.name
-            for func in module.functions:
-                entities.append((f"{module_id}::{func.name}", module_id, module, None, func))
-            for cls in module.classes:
-                add_class(module_id, module, cls, "")
-
-        return entities
-
-    @staticmethod
-    def _astroid_qname(entity: Function) -> str | None:
-        """qname exacto de Astroid de la entidad, si el nodo está disponible."""
-        node = entity.astroid_node
-        if node is None or not hasattr(node, "qname"):
-            return None
-        try:
-            qname = node.qname()
-        except Exception:
-            return None
-        return qname if isinstance(qname, str) else None
-
-    @staticmethod
-    def _first_parameter(function: Function) -> str | None:
-        """Nombre del primer parámetro (self/cls) de un método."""
-        if not function.parameters:
-            return None
-        first = function.parameters[0]
-        return first if isinstance(first, str) else first.name
 
     def _fan_in_stats(self, call_graph: dict[str, set[str]]) -> dict[str, float]:
         """Estadísticas de Fan-In a partir del grafo de llamadas."""
@@ -420,44 +454,13 @@ class FanInOutMetric(BaseMetric):
         """
         logger.debug(f"Calculando acoplamiento para módulo: {module.name}")
 
-        function_couplings = []
-        method_couplings = []
-        total_inheritance_coupling = 0
-
-        # Analizar funciones del módulo
-        for func in module.functions:
-            func_coupling = self.calculate_function(func)
-            function_couplings.append(func_coupling)
-
-        # Analizar clases del módulo
-        for cls in module.classes:
-            # Métodos de la clase
-            for method in cls.methods:
-                method_coupling = self.calculate_function(method)
-                method_couplings.append(method_coupling)
-
-            # Herencia de la clase
-            inheritance_coupling = len(cls.base_classes)
-            total_inheritance_coupling += inheritance_coupling
-
-        # Acoplamiento por imports
-        import_coupling = len(module.imports)
-
-        all_couplings = function_couplings + method_couplings
-
-        result = {
-            "avg_coupling": sum(all_couplings) / len(all_couplings) if all_couplings else 0.0,
-            "max_coupling": max(all_couplings) if all_couplings else 0.0,
-            "import_coupling": import_coupling,
-            "inheritance_coupling": total_inheritance_coupling,
-            "entity_count": len(all_couplings),
-            "highly_coupled_entities": self.count_high_values(all_couplings),
-            # Fan-In real: llamadas entre entidades del propio módulo
-            **self._fan_in_stats(self._build_call_graph_for_modules([module])),
-            **self._fan_out_stats(all_couplings),
+        structural = {
+            "import_coupling": len(module.imports),
+            "inheritance_coupling": _inheritance_coupling(module),
         }
-
-        return result
+        # Fan-In real: llamadas entre entidades del propio módulo
+        call_graph = self._build_call_graph_for_modules([module])
+        return self._coupling_summary(self._module_fan_outs(module), structural, call_graph)
 
     def calculate_project(self, project: Project) -> dict[str, float]:
         """Calcula estadísticas de acoplamiento Fan-In/Fan-Out a nivel de proyecto.
@@ -473,47 +476,42 @@ class FanInOutMetric(BaseMetric):
         """
         logger.debug(f"Calculando acoplamiento para proyecto: {project.name}")
 
-        all_couplings = []
-        total_import_coupling = 0
-        total_inheritance_coupling = 0
-        module_count = len(project.modules)
-
-        # Analizar cada módulo
-        for module in project.modules:
-            # Funciones del módulo
-            for func in module.functions:
-                func_coupling = self.calculate_function(func)
-                all_couplings.append(func_coupling)
-
-            # Clases del módulo
-            for cls in module.classes:
-                # Métodos de la clase
-                for method in cls.methods:
-                    method_coupling = self.calculate_function(method)
-                    all_couplings.append(method_coupling)
-
-                # Herencia de la clase
-                inheritance_coupling = len(cls.base_classes)
-                total_inheritance_coupling += inheritance_coupling
-
-            # Imports del módulo
-            import_coupling = len(module.imports)
-            total_import_coupling += import_coupling
-
-        result = {
-            "avg_coupling": sum(all_couplings) / len(all_couplings) if all_couplings else 0.0,
-            "max_coupling": max(all_couplings) if all_couplings else 0.0,
-            "total_import_coupling": total_import_coupling,
-            "total_inheritance_coupling": total_inheritance_coupling,
-            "module_count": module_count,
-            "entity_count": len(all_couplings),
-            "highly_coupled_entities": self.count_high_values(all_couplings),
-            # Fan-In real: llamadas resueltas entre todas las entidades del proyecto
-            **self._fan_in_stats(self._build_call_graph(project)),
-            **self._fan_out_stats(all_couplings),
+        modules = project.modules
+        structural = {
+            "total_import_coupling": sum(len(module.imports) for module in modules),
+            "total_inheritance_coupling": sum(_inheritance_coupling(module) for module in modules),
+            "module_count": len(modules),
         }
+        fan_outs = [fan_out for module in modules for fan_out in self._module_fan_outs(module)]
+        # Fan-In real: llamadas resueltas entre todas las entidades del proyecto
+        return self._coupling_summary(fan_outs, structural, self._build_call_graph(project))
 
-        return result
+    def _module_fan_outs(self, module: Module) -> list[float]:
+        """Fan-Out de las funciones del módulo y después de los métodos de sus clases."""
+        return [self.calculate_function(function) for function in iter_module_functions(module)]
+
+    def _coupling_summary(
+        self,
+        fan_outs: list[float],
+        structural: dict[str, int],
+        call_graph: dict[str, set[str]],
+    ) -> dict[str, float]:
+        """Resultado de módulo o proyecto a partir del Fan-Out de sus entidades.
+
+        Args:
+            fan_outs: Fan-Out de cada función y método.
+            structural: Acoplamiento por imports y herencia (y número de módulos).
+            call_graph: Grafo de llamadas del que se obtiene el Fan-In.
+        """
+        return {
+            "avg_coupling": sum(fan_outs) / len(fan_outs) if fan_outs else 0.0,
+            "max_coupling": max(fan_outs, default=0.0),
+            **structural,
+            "entity_count": len(fan_outs),
+            "highly_coupled_entities": self.count_high_values(fan_outs),
+            **self._fan_in_stats(call_graph),
+            **self._fan_out_stats(fan_outs),
+        }
 
     def calculate(self, entity: CodeEntity) -> float | dict[str, float]:
         """Calcula la métrica para una entidad específica delegando al método apropiado.
@@ -536,39 +534,8 @@ class FanInOutMetric(BaseMetric):
             logger.warning(f"Tipo de entidad no soportado: {type(entity)}")
             return 0.0
 
-    def get_aggregated_value(self, entity: CodeEntity) -> float:
-        """Obtiene un valor agregado para usar con umbrales.
-
-        Args:
-            entity: Entidad de código a analizar.
-
-        Returns:
-            float: Valor agregado de acoplamiento.
-        """
-        result = self.aggregate_result(
-            self.calculate(entity),
-            "class"
-            if isinstance(entity, Class)
-            else "module"
-            if isinstance(entity, Module)
-            else "project"
-            if isinstance(entity, Project)
-            else "function",
-        )
-        return result if result is not None else 0.0
-
+    @staticmethod
     def aggregate_result(
-        self, result: float | dict[str, float] | None, entity_type: str | None = None
+        result: float | dict[str, float] | None, entity_type: str | None = None
     ) -> float | None:
-        if result is None:
-            return None
-        if isinstance(result, (int, float)):
-            return float(result)
-        key = {"class": "avg_calls", "module": "avg_coupling", "project": "avg_coupling"}.get(
-            entity_type or ""
-        )
-        return (
-            float(result[key])
-            if key and key in result
-            else super().aggregate_result(result, entity_type)
-        )
+        return aggregate_with_keys(result, _AGGREGATE_KEYS_BY_ENTITY.get(entity_type or "", ()))
