@@ -14,6 +14,7 @@ from pypex.core.results import (
 )
 from pypex.core.results_processor import METRIC_LABELS, ResultsProcessor
 from pypex.metrics import get_registry
+from pypex.metrics.thresholds import get_threshold_config
 
 
 @pytest.fixture
@@ -1925,6 +1926,52 @@ class TestClassLevelEvaluation:
 
         # 300 >= 150 (umbral high de función) pero < 1000 (umbral high de clase)
         assert [info["entity"].name for info in found] == ["long"]
+
+
+class TestIssueClassifier:
+    """``build_issue_classifier`` usa la misma frontera que los scores."""
+
+    def setup_method(self):
+        self.processor = ResultsProcessor()
+        self.thresholds = get_threshold_config().get_thresholds("cyclomatic_complexity")
+
+    def test_levels_follow_medium_and_high_thresholds(self):
+        classify = self.processor.build_issue_classifier()
+        medium, high = self.thresholds["medium"], self.thresholds["high"]
+
+        below = _scalar_entity("a", {"cyclomatic_complexity": medium - 1}, "function")
+        alta = _scalar_entity("b", {"cyclomatic_complexity": medium}, "function")
+        muy_alta = _scalar_entity("c", {"cyclomatic_complexity": high}, "method")
+
+        assert classify(below) == {}
+        assert classify(alta) == {"cyclomatic_complexity": (medium, "high")}
+        assert classify(muy_alta) == {"cyclomatic_complexity": (high, "very_high")}
+
+    def test_classes_only_use_class_level_metrics(self):
+        classify = self.processor.build_issue_classifier()
+        cls = _scalar_entity(
+            "Service",
+            {"cyclomatic_complexity": {"max": 500.0}, "lcom4": {"lcom4": 50.0, "total": 50.0}},
+            "class",
+        )
+
+        assert set(classify(cls)) == {"lcom4"}
+
+    def test_matches_basic_problematic_entities(self):
+        cls, method = TestClassLevelEvaluation()._class_with_complex_method()
+        project = _project_with_entities_list(cls)
+        classify = self.processor.build_issue_classifier()
+
+        report = self.processor.generate_quality_report(project)
+
+        flagged = sum(1 for entity in (cls, method) if classify(entity))
+        assert flagged == report["unique_problematic_entities"]
+
+    def test_get_metric_scalar_reduces_composite_metrics(self):
+        entity = _scalar_entity("f", {"cyclomatic_complexity": 4.0}, "function")
+
+        assert self.processor.get_metric_scalar(entity, "cyclomatic_complexity") == 4.0
+        assert self.processor.get_metric_scalar(entity, "missing") is None
 
 
 class TestDetailedQualityScore:
