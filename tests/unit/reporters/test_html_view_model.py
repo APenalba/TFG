@@ -12,6 +12,7 @@ from pypex.reporters.html.view_model import (
     FileRow,
     format_timestamp,
     group_recommendations,
+    hot_spot_severity,
     parse_recommendation,
     strip_leading_icon,
 )
@@ -163,3 +164,70 @@ class TestBuilder:
         model = _build(complex_project(tmp_path))
 
         assert model.sloc == sum(row.sloc for row in model.files)
+
+
+class TestLevelDistribution:
+    def test_overall_level_prefers_alerts_over_base_level(self):
+        assert _entity({}).overall_level == "low"
+        assert EntityRow("f", "function", 1, 0, {}, {}, "medium").overall_level == "medium"
+        assert _entity({"a": (1.0, "very_high")}).overall_level == "very_high"
+
+    def test_distribution_counts_every_entity_once(self, tmp_path):
+        model = _build(complex_project(tmp_path))
+
+        counts = model.level_distribution()
+        assert list(counts) == ["low", "medium", "high", "very_high"]
+        assert sum(counts.values()) == sum(len(row.entities) for row in model.files)
+        assert counts["very_high"] == 1
+
+    def test_distribution_matches_issue_counts(self):
+        model = _build(_project_with_entities())
+
+        counts = model.level_distribution()
+        high, very_high = model.issue_counts()
+        assert (counts["high"], counts["very_high"]) == (high, very_high)
+
+    def test_medium_values_without_alerts_are_medium(self):
+        thresholds = get_threshold_config().get_thresholds("cyclomatic_complexity")
+        builder = ReportModelBuilder(ResultsProcessor(), HTMLFormatter())
+        medium = (thresholds["low"] + thresholds["medium"]) / 2
+
+        assert builder._base_level({"cyclomatic_complexity": medium}, "function") == "medium"
+        assert builder._base_level({"cyclomatic_complexity": 1.0}, "function") == "low"
+        assert builder._base_level({"cyclomatic_complexity": None}, "function") == "low"
+        assert builder._base_level({}, "class") == "low"
+
+    def test_empty_project_has_all_zero_distribution(self, tmp_path):
+        model = _build(ProjectAnalysisResult("p", tmp_path, "2026-01-01T00:00:00"))
+
+        assert model.level_distribution() == dict.fromkeys(
+            ("low", "medium", "high", "very_high"), 0
+        )
+
+
+class TestHotSpotSeverity:
+    def test_severity_is_value_over_high_threshold(self):
+        high = get_threshold_config().get_thresholds("cyclomatic_complexity")["high"]
+
+        assert hot_spot_severity("cyclomatic_complexity", high) == pytest.approx(1.0)
+        assert hot_spot_severity("cyclomatic_complexity", high * 2) == pytest.approx(2.0)
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), None, "x", True])
+    def test_invalid_values_have_zero_severity(self, value):
+        assert hot_spot_severity("cyclomatic_complexity", value) == 0.0
+
+    def test_threshold_errors_fall_back_to_default_high(self, monkeypatch):
+        def broken():
+            raise RuntimeError("sin configuración")
+
+        monkeypatch.setattr("pypex.reporters.html.view_model.get_threshold_config", broken)
+
+        assert hot_spot_severity("cyclomatic_complexity", 10) == pytest.approx(0.5)
+
+    def test_model_hot_spots_carry_their_severity(self, tmp_path):
+        model = _build(complex_project(tmp_path))
+
+        (spot,) = model.hot_spots
+        metric, value = next(iter(spot.metrics.items()))
+        assert spot.severity == pytest.approx(hot_spot_severity(metric, value))
+        assert spot.severity > 1.0

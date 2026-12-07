@@ -6,7 +6,7 @@ from pypex import __version__
 from pypex.reporters._quality import format_score
 
 from .html_formatter import HTMLFormatter, esc
-from .html_renderer import STATUS_LABELS
+from .html_renderer import STATUS_LABELS, toggle_all_controls
 from .html_scripts import HTMLScripts
 from .html_styles import HTMLStyles
 from .icons import icon
@@ -132,7 +132,8 @@ class PageLayout:
         files_by_path = {row.rel_path: row for row in model.files if row.in_tree}
         tree = self._tree_items(model.tree, files_by_path, 0)
         return (
-            '<div class="side-section"><p class="side-label">Explorador</p>'
+            '<div class="side-section"><div class="side-head"><p class="side-label">Explorador</p>'
+            f"{toggle_all_controls('#file-tree details', 'carpetas del explorador')}</div>"
             f'<label class="search-field tree-search">{icon("search", 16)}'
             '<span class="visually-hidden">Buscar archivos</span>'
             '<input type="search" id="tree-search" placeholder="Buscar archivos" '
