@@ -225,12 +225,22 @@ class TestDocumentedExamplesMatchActualMetrics:
 
         astroid_module = ASTParser().parse_with_astroid(snippet_file)
         module_entity = AstroidNodeVisitor(astroid_module, str(snippet_file)).analyze()
-        assert len(module_entity.functions) == 1
-
         metric = _metric(metric_name)
-        calculated = metric.calculate_function(module_entity.functions[0])
+        if example.get("entity") == "class":
+            assert len(module_entity.classes) == 1
+            calculated = metric.calculate_class(module_entity.classes[0])
+        else:
+            assert len(module_entity.functions) == 1
+            calculated = metric.calculate_function(module_entity.functions[0])
 
-        if metric_name == "halstead":
+        if "components" in example:
+            expected_score = ", ".join(
+                f"{label}={calculated[key]:g}" for key, label in example["components"]
+            )
+            assert example["score"] == expected_score
+        elif "component" in example:
+            assert float(example["score"]) == float(calculated[example["component"]])
+        elif metric_name == "halstead":
             assert isinstance(calculated, dict)
             expected_score = (
                 f"V={calculated['volume']:.1f}, "

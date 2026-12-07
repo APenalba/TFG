@@ -408,6 +408,8 @@ th[aria-sort="ascending"], th[aria-sort="descending"] { color: var(--text); }
 .table-status { margin-top: 8px; color: var(--text-3); font-size: 12px; }
 
 .entity-table tbody th { position: sticky; left: 0; z-index: 1; background: var(--bg); }
+/* La cabecera de la primera columna se fija igual que sus celdas y queda por encima */
+.entity-table thead th:first-child { position: sticky; left: 0; z-index: 2; background: var(--bg-subtle); }
 .entity-table .depth-1 th { padding-left: 28px; font-weight: 400; }
 .data-table .alerts-cell { min-width: 24ch; color: var(--text-2); font-size: 12px; white-space: normal; }
 .cell-high { color: var(--warn-text); background: var(--warn-bg); font-weight: 600; }
@@ -547,8 +549,55 @@ th[aria-sort="ascending"], th[aria-sort="descending"] { color: var(--text); }
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
 
+/* Alto contraste (Windows): box-shadow desaparece, así que el foco usa outline */
+@media (forced-colors: active) {
+  :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  .search-field input:focus { outline: 2px solid Highlight; outline-offset: 1px; }
+  .side-link[aria-current], .segment[aria-pressed="true"], .view-tab[aria-selected="true"] { outline: 1px solid Highlight; }
+}
+
 @media print {
+  /* Se imprime siempre con el tema claro, aunque la pantalla use el oscuro */
+  :root, :root[data-theme="dark"] {
+    color-scheme: light;
+    --bg: #ffffff;
+    --bg-subtle: #fafafa;
+    --bg-sidebar: #f6f7f9;
+    --bg-hover: #f1f3f5;
+    --border: #e5e7eb;
+    --border-strong: #d1d5db;
+    --text: #111827;
+    --text-2: #4b5563;
+    --text-3: #6b7280;
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --selection: rgba(37, 99, 235, 0.18);
+    --scrollbar: #cfd4dc;
+    --backdrop: rgba(17, 24, 39, 0.32);
+    --ok-text: #166534;
+    --ok-bg: #f0fdf4;
+    --ok-border: #bbf7d0;
+    --info-text: #1e40af;
+    --info-bg: #eff6ff;
+    --info-border: #bfdbfe;
+    --warn-text: #92400e;
+    --warn-bg: #fffbeb;
+    --warn-border: #fde68a;
+    --orange-text: #9a3412;
+    --orange-bg: #fff7ed;
+    --orange-border: #fed7aa;
+    --danger-text: #991b1b;
+    --danger-bg: #fef2f2;
+    --danger-border: #fecaca;
+    --neutral-text: #374151;
+    --neutral-bg: #f3f4f6;
+    --neutral-border: #e5e7eb;
+  }
   .topbar, .sidebar, .backdrop, .toolbar, .skip-link { display: none !important; }
   .shell { display: block; }
   .main { padding: 0; }
+  /* Sin desplazamiento horizontal en papel: las tablas se ajustan al ancho */
+  .table-wrap { overflow: visible; overflow-x: visible; border: 0; }
+  .data-table th, .data-table td { white-space: normal; }
+  .entity-table tbody th, .entity-table thead th:first-child { position: static; }
 }

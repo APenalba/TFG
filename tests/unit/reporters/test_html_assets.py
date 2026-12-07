@@ -64,7 +64,7 @@ class TestStaticAssetFiles:
         assert "<style>" not in _css()
         assert "<script>" not in _js()
 
-    @pytest.mark.parametrize(("name", "limit"), [("styles.css", 700), ("scripts.js", 400)])
+    @pytest.mark.parametrize(("name", "limit"), [("styles.css", 700), ("scripts.js", 450)])
     def test_assets_stay_small(self, name, limit):
         assert len(load_static_asset(name).splitlines()) <= limit
 
@@ -127,11 +127,15 @@ class TestThemeScript:
 
     def test_theme_applies_before_dom_ready(self):
         source = _js()
-        first_apply = source.index("applyTheme(safeStorageGet(THEME_KEY)")
+        first_apply = source.index("applyTheme(preferredTheme());")
 
         assert first_apply < source.index("document.addEventListener('DOMContentLoaded'")
-        # Claro por defecto: solo un 'dark' guardado activa el tema oscuro
-        assert "safeStorageGet(THEME_KEY) === 'dark' ? 'dark' : 'light'" in source
+        # Una preferencia guardada manda; sin ella se sigue la del sistema
+        assert "stored === 'dark' || stored === 'light' ? stored : null" in _js_function(
+            "storedTheme"
+        )
+        assert "DARK_QUERY.matches ? 'dark' : 'light'" in _js_function("preferredTheme")
+        assert "window.matchMedia('(prefers-color-scheme: dark)')" in source
 
     def test_apply_theme_updates_attribute_meta_and_toggle(self):
         apply = _js_function("applyTheme")
@@ -218,11 +222,51 @@ class TestBehaviourScript:
         assert "'#metric-'" in _js() and "'#category-'" in _js()
         assert "node.open = true" in _js_function("revealTarget")
 
-    def test_tabs_support_arrow_keys(self):
-        tabs = _js_function("initViewTabs")
+    def test_tabs_support_arrow_home_and_end_keys(self):
+        keys = _js_function("tabKeyTarget")
 
-        assert "ArrowRight" in tabs and "ArrowLeft" in tabs
+        for key in ("ArrowRight", "ArrowLeft", "Home", "End"):
+            assert f"key === '{key}'" in keys
+        assert "tabKeyTarget(e.key, index, tabs.length)" in _js_function("initViewTabs")
         assert "tab.tabIndex = active ? 0 : -1" in _js_function("setView")
+
+    def test_history_calls_are_wrapped_in_try_catch(self):
+        source = _js()
+        safe = _js_function("safeHistory")
+
+        assert "try {" in safe and "catch (e)" in safe
+        stripped = source.replace(safe, "")
+        assert "history.pushState(" not in stripped
+        assert "history.replaceState(" not in stripped
+        assert "safeHistory('pushState', hash)" in _js_function("navigateTo")
+        assert "safeHistory('replaceState'" in _js_function("switchView")
+
+    def test_scroll_spy_guards_missing_links_and_handles_page_bottom(self):
+        spy = _js_function("initScrollSpy")
+
+        assert "byId.get(entry.target.id).setAttribute" not in spy
+        assert "if (!current) return;" in spy
+        assert "window.innerHeight + window.scrollY" in spy
+        assert "passive: true" in spy
+
+    def test_slash_shortcut_syncs_url_when_switching_view(self):
+        shortcuts = _js_function("initKeyboardShortcuts")
+
+        assert "if (activeView() !== 'analysis') switchView('analysis');" in shortcuts
+
+    def test_search_inputs_are_debounced(self):
+        assert "const SEARCH_DELAY_MS = 120;" in _js()
+        assert "debounce(() => filterTree(input.value), SEARCH_DELAY_MS)" in _js_function(
+            "initTreeSearch"
+        )
+        assert "SEARCH_DELAY_MS" in _js_function("initFilesTable")
+
+    def test_files_table_sorts_on_init_to_match_aria_sort(self):
+        table = _js_function("initFilesTable")
+
+        assert "state = { filter: 'all', query: '', key: 'path', dir: 'asc' }" in table
+        assert table.rindex("applySort();") > table.index("function applySort()")
+        assert "plural(rows.length, 'archivo', 'archivos')" in table
 
 
 class TestStyles:
@@ -319,3 +363,234 @@ def test_scripts_syntax_is_valid():
     )
 
     assert result.returncode == 0, result.stderr
+
+
+# --- Comportamiento real de scripts.js en Node (DOM mínimo simulado) ------------------
+
+_NODE_HARNESS = r"""
+const fs = require('fs');
+const vm = require('vm');
+const [scriptPath, scenario] = process.argv.slice(2);
+const opts = JSON.parse(scenario);
+
+function makeElement(id, extra) {
+  const attrs = {};
+  const listeners = {};
+  return Object.assign({
+    id,
+    dataset: {},
+    hidden: false,
+    parentElement: null,
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return k in attrs ? attrs[k] : null; },
+    removeAttribute(k) { delete attrs[k]; },
+    hasAttribute(k) { return k in attrs; },
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    dispatch(type, event) { (listeners[type] || []).forEach((fn) => fn(event)); },
+    closest() { return null; },
+    scrollIntoView() {},
+    focus() {},
+    select() {},
+    attrs,
+  }, extra || {});
+}
+
+const elements = {};
+const docListeners = {};
+const winListeners = {};
+const docEl = makeElement('html', { scrollHeight: 1000 });
+const document = {
+  documentElement: docEl,
+  body: { classList: { contains: () => false, toggle() {} } },
+  getElementById: (id) => elements[id] || null,
+  querySelector: (sel) => opts.query && opts.query[sel] ? elements[opts.query[sel]] : null,
+  querySelectorAll: () => [],
+  addEventListener(type, fn) { (docListeners[type] = docListeners[type] || []).push(fn); },
+  createDocumentFragment() { return { appendChild() {} }; },
+};
+const historyCalls = [];
+const history = {
+  pushState(state, title, url) {
+    if (opts.historyThrows) throw new Error('SecurityError');
+    historyCalls.push(['push', url]);
+  },
+  replaceState(state, title, url) {
+    if (opts.historyThrows) throw new Error('SecurityError');
+    historyCalls.push(['replace', url]);
+  },
+};
+const storage = {
+  getItem(k) {
+    if (opts.storageThrows) throw new Error('denied');
+    return opts.stored === undefined ? null : opts.stored;
+  },
+  setItem() {},
+};
+const context = {
+  console,
+  document,
+  history,
+  location: { hash: '', pathname: '/r.html', search: '' },
+  Intl,
+  setTimeout,
+  clearTimeout,
+  innerHeight: 800,
+  scrollY: 0,
+  matchMedia: (q) => ({
+    matches: q.includes('prefers-color-scheme: dark') ? Boolean(opts.prefersDark) : false,
+    addEventListener() {},
+  }),
+  addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); },
+  scrollTo() {},
+  getSelection: () => '',
+};
+Object.defineProperty(context, 'localStorage', { get: () => storage });
+context.window = context;
+vm.createContext(context);
+vm.runInContext(fs.readFileSync(scriptPath, 'utf8'), context);
+
+const run = (code) => vm.runInContext(code, context);
+const result = { theme: docEl.getAttribute('data-theme') };
+
+result.plural = [run("plural(1, 'archivo', 'archivos')"), run("plural(0, 'archivo', 'archivos')"),
+  run("plural(1, 'entidad', 'entidades')"), run("plural(2, 'entidad', 'entidades')")];
+result.tabKeys = ['Home', 'End', 'ArrowRight', 'ArrowLeft', 'a'].map(
+  (key) => run(`tabKeyTarget(${JSON.stringify(key)}, 1, 3)`));
+
+let historyError = null;
+try { run("safeHistory('pushState', '#x'); safeHistory('replaceState', '/r.html');"); }
+catch (e) { historyError = String(e); }
+result.historyError = historyError;
+
+// navigateTo con un destino real no debe lanzar aunque history falle
+elements.target = makeElement('target');
+let navError = null;
+try { result.navigated = run("navigateTo('#target', false)"); }
+catch (e) { navError = String(e); }
+result.navError = navError;
+result.historyCalls = historyCalls.slice();
+
+// ScrollSpy: secciones sin enlace no rompen el observador
+let observerCallback = null;
+context.IntersectionObserver = function (cb) { observerCallback = cb; this.observe = () => {}; };
+let spyError = null;
+try {
+  run('initScrollSpy()');
+  observerCallback([{ isIntersecting: true, target: { id: 'no-link-for-this' } }]);
+} catch (e) { spyError = String(e); }
+result.spyError = spyError;
+
+// Debounce: tres llamadas seguidas producen una sola ejecución pasados 120 ms
+context.__calls = 0;
+run('globalThis.__debounced = debounce(() => { __calls += 1; }, SEARCH_DELAY_MS);');
+run('__debounced(); __debounced(); __debounced();');
+setTimeout(() => {
+  result.debounceEarly = context.__calls;
+  setTimeout(() => {
+    result.debounceCalls = context.__calls;
+    process.stdout.write(JSON.stringify(result));
+  }, 120);
+}, 60);
+"""
+
+
+def _run_scripts(tmp_path, **scenario):
+    import json
+
+    harness = tmp_path / "harness.js"
+    harness.write_text(_NODE_HARNESS, encoding="utf-8")
+    result = subprocess.run(
+        ["node", str(harness), str(STATIC_DIR / "scripts.js"), json.dumps(scenario)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node no está instalado")
+class TestScriptsBehaviourInNode:
+    """Ejecuta scripts.js en Node con un DOM mínimo para comprobar su comportamiento."""
+
+    @pytest.mark.parametrize(
+        ("scenario", "theme"),
+        [
+            ({"prefersDark": True}, "dark"),
+            ({"prefersDark": False}, "light"),
+            ({"prefersDark": True, "stored": "light"}, "light"),
+            ({"prefersDark": False, "stored": "dark"}, "dark"),
+            ({"prefersDark": True, "stored": "bogus"}, "dark"),
+            ({"prefersDark": True, "storageThrows": True}, "dark"),
+        ],
+    )
+    def test_initial_theme_respects_storage_then_system_preference(self, tmp_path, scenario, theme):
+        assert _run_scripts(tmp_path, **scenario)["theme"] == theme
+
+    def test_history_security_errors_are_swallowed(self, tmp_path):
+        result = _run_scripts(tmp_path, historyThrows=True)
+
+        assert result["historyError"] is None
+        assert result["navError"] is None
+        assert result["navigated"] is True
+        assert result["historyCalls"] == []
+
+    def test_history_is_updated_when_allowed(self, tmp_path):
+        result = _run_scripts(tmp_path)
+
+        assert ["push", "#x"] in result["historyCalls"]
+        assert ["replace", "/r.html"] in result["historyCalls"]
+        assert ["push", "#target"] in result["historyCalls"]
+
+    def test_singular_and_plural_texts(self, tmp_path):
+        assert _run_scripts(tmp_path)["plural"] == [
+            "1 archivo",
+            "0 archivos",
+            "1 entidad",
+            "2 entidades",
+        ]
+
+    def test_tab_keyboard_targets(self, tmp_path):
+        # Home -> primera, End -> última, flechas con vuelta, otras teclas se ignoran
+        assert _run_scripts(tmp_path)["tabKeys"] == [0, 2, 2, 0, -1]
+
+    def test_scroll_spy_ignores_sections_without_link(self, tmp_path):
+        assert _run_scripts(tmp_path)["spyError"] is None
+
+    def test_search_debounce_runs_once_after_delay(self, tmp_path):
+        result = _run_scripts(tmp_path)
+
+        assert result["debounceEarly"] == 0
+        assert result["debounceCalls"] == 1
+
+
+class TestStylesFixes:
+    """Columna fija, impresión en tema claro y foco visible en alto contraste."""
+
+    def test_entity_table_first_header_is_sticky_like_row_headers(self):
+        css = _css()
+
+        assert re.search(
+            r"\.entity-table thead th:first-child\s*\{[^}]*position: sticky;[^}]*left: 0;", css
+        )
+        assert re.search(r"\.entity-table tbody th\s*\{[^}]*position: sticky;", css)
+
+    def test_print_forces_light_tokens_and_no_horizontal_scroll(self):
+        css = _css()
+        printing = _media_block(css, "@media print")
+        light = _media_block(css, ":root")
+
+        assert ':root, :root[data-theme="dark"]' in printing
+        assert "color-scheme: light;" in printing
+        for name, value in re.findall(r"(--[\w-]+):\s*([^;]+);", light):
+            if value.strip().startswith(("#", "rgb")):
+                assert f"{name}: {value.strip()};" in printing, name
+        assert re.search(r"\.table-wrap\s*\{[^}]*overflow: visible;", printing)
+        assert "overflow-x: auto" not in printing
+
+    def test_forced_colors_keeps_visible_focus(self):
+        forced = _media_block(_css(), "@media (forced-colors: active)")
+
+        assert ":focus-visible" in forced and "outline: 2px solid Highlight" in forced
+        assert ".search-field input:focus" in forced

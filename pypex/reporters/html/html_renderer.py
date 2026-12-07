@@ -7,7 +7,8 @@ procede del análisis se escapa con :func:`esc` antes de interpolarse.
 from pathlib import PurePosixPath
 from typing import Any
 
-from pypex.core.results_processor import METRIC_LABELS
+from pypex.reporters._labels import metric_abbreviation, metric_display_name
+from pypex.reporters._quality import format_score
 
 from .html_formatter import (
     LEVEL_LABELS,
@@ -19,7 +20,6 @@ from .html_formatter import (
 from .icons import icon
 from .view_model import (
     ENTITY_COLUMNS,
-    HOT_SPOT_LABELS,
     EntityRow,
     FileRow,
     HotSpot,
@@ -49,8 +49,8 @@ FILE_SORT_COLUMNS = (
 
 
 def metric_label(metric_name: Any) -> str:
-    """Nombre en español de una métrica."""
-    return METRIC_LABELS.get(str(metric_name), humanize(metric_name))
+    """Nombre en español de una métrica (el mismo en consola, JSON y HTML)."""
+    return metric_display_name(metric_name)
 
 
 def level_pill(level: str | None) -> str:
@@ -92,6 +92,11 @@ def _split_path(rel_path: str) -> str:
     return (
         f'<span class="path-dir">{directory}</span><span class="path-name">{esc(path.name)}</span>'
     )
+
+
+def plural(count: int, singular: str, plural_form: str) -> str:
+    """``count`` (formateado) seguido de la forma singular o plural."""
+    return f"{format_number(count)} {singular if count == 1 else plural_form}"
 
 
 def _section_head(section_id: str, title: str, lede: str, level: int = 2) -> str:
@@ -159,13 +164,14 @@ class HTMLRenderer:
         stats = (
             (
                 "Calidad",
-                f'<span class="stat-value">{score.value:.1f}</span><span class="stat-unit">/100</span>',
+                f'<span class="stat-value">{format_score(score.value)}</span><span class="stat-unit">/100</span>',
                 f'<span class="pill {quality}">{self.formatter.get_quality_label(score.value)}</span>',
             ),
             (
                 "Archivos",
                 f'<span class="stat-value">{model.total_files}</span>',
-                f"{model.successful_files} correctos · {model.failed_files} fallidos",
+                f"{plural(model.successful_files, 'correcto', 'correctos')} · "
+                f"{plural(model.failed_files, 'fallido', 'fallidos')}",
             ),
             (
                 "SLOC",
@@ -281,7 +287,7 @@ class HTMLRenderer:
         line = f":{spot.line}" if isinstance(spot.line, int) else ""
         metrics = " ".join(
             f'<span class="metric-chip"><abbr title="{esc(metric_label(name))}">'
-            f"{HOT_SPOT_LABELS.get(name, esc(name))}</abbr> {esc(format_number(value))}</span>"
+            f"{esc(metric_abbreviation(name))}</abbr> {esc(format_number(value))}</span>"
             for name, value in spot.metrics.items()
         )
         target = f' data-href="#{spot.anchor}"' if spot.anchor else ""
@@ -403,7 +409,9 @@ class HTMLRenderer:
 
     def render_file_detail(self, row: FileRow) -> str:
         """Desplegable con el detalle de un archivo: errores, entidades y métricas."""
-        meta = f"{format_number(row.sloc)} SLOC · {len(row.entities)} entidades"
+        meta = (
+            f"{format_number(row.sloc)} SLOC · {plural(len(row.entities), 'entidad', 'entidades')}"
+        )
         if row.issue_count:
             meta += f" · {row.issue_count} con alertas"
         return (

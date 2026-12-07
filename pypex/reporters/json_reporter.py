@@ -163,6 +163,26 @@ class JSONReporter:
     _generate_pattern_analysis = staticmethod(analysis.pattern_analysis)
     _classify_complexity = staticmethod(analysis.classify_complexity)
     _json_serializer = staticmethod(analysis.json_default)
+    _sanitize = staticmethod(analysis.strict_json)
+
+    @classmethod
+    def _dump_options(cls, pretty_print: bool) -> dict[str, Any]:
+        """Opciones comunes de ``json.dump``/``json.dumps``: siempre JSON estricto."""
+        return {
+            "indent": 2 if pretty_print else None,
+            "ensure_ascii": False,
+            "allow_nan": False,
+            "default": cls._json_serializer,
+        }
+
+    @classmethod
+    def to_json(cls, json_data: Any, pretty_print: bool = True) -> str:
+        """Serializa ``json_data`` a texto JSON estricto (RFC 8259).
+
+        Los ``NaN`` e infinitos se escriben como ``null`` y las rutas y conjuntos se
+        convierten con el mismo serializador que los reportes escritos a disco.
+        """
+        return json.dumps(cls._sanitize(json_data), **cls._dump_options(pretty_print))
 
     def _write_json(
         self, json_data: dict[str, Any], output_path: str | Path, pretty_print: bool = True
@@ -170,13 +190,7 @@ class JSONReporter:
         path = Path(output_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w", encoding="utf-8") as f:
-            json.dump(
-                json_data,
-                f,
-                indent=2 if pretty_print else None,
-                ensure_ascii=False,
-                default=self._json_serializer,
-            )
+            json.dump(self._sanitize(json_data), f, **self._dump_options(pretty_print))
 
     # Métodos de conveniencia para generar reportes específicos
 
@@ -185,8 +199,12 @@ class JSONReporter:
         analysis_results: ProjectAnalysisResult,
         output_path: str | Path | None = None,
     ) -> dict[str, Any]:
-        """Genera solo un reporte de resumen y lo retorna."""
-        summary = self._generate_summary_report(analysis_results)
+        """Genera solo un reporte de resumen y lo retorna.
+
+        El diccionario devuelto ya está saneado (``NaN``/infinitos como ``None``), así
+        que coincide con lo que se escribe en ``output_path``.
+        """
+        summary: dict[str, Any] = self._sanitize(self._generate_summary_report(analysis_results))
         if output_path is not None:
             self._write_json(summary, output_path)
         return summary

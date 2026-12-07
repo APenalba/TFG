@@ -13,68 +13,72 @@ from pypex.core.results import (
     MetricsResult,
     ProjectAnalysisResult,
 )
-from pypex.metrics.thresholds import ThresholdConfig
-from pypex.reporters._console_style import Colors, Icons, Paint, complexity_color, plural
-from pypex.reporters._quality import metric_scalar
+from pypex.core.results_processor import ResultsProcessor
+from pypex.reporters._console_style import (
+    Colors,
+    Icons,
+    Paint,
+    complexity_color,
+    metric_label,
+    plural,
+)
+from pypex.reporters._labels import metric_abbreviation
+from pypex.reporters._quality import (
+    IssueClassifier,
+    finite_issue_classifier,
+    is_finite_number,
+    metric_scalar,
+)
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
 
-_LINES_OF_CODE_KEYS = ("total_sloc", "total", "sum", "total_loc")
 _FAN_OUT_KEYS = ("fan_out", "max_fan_out", "avg_coupling", "avg_fan_out", "avg_calls")
 
 
-def analyze_file_issues(file_result: FileAnalysisResult) -> list[str]:
-    """Problemas específicos de un archivo."""
-    issues: list[str] = []
+def analyze_file_issues(
+    file_result: FileAnalysisResult, classify: IssueClassifier | None = None
+) -> list[str]:
+    """Problemas de un archivo: métricas en nivel alto de sus entidades y métodos.
 
+    Usa ``finite_issue_classifier`` (frontera ``valor >= umbral
+    medium`` del tipo de entidad), el mismo criterio que la columna «Alertas» y el
+    estado «Con problemas» del reporte HTML. Devuelve una entrada por métrica con el
+    número de entidades afectadas, de más a menos.
+    """
     try:
-        from pypex.metrics.thresholds import get_threshold_config
-
-        threshold_config = get_threshold_config()
-        if file_result.module_metrics:
-            issues.extend(_module_issues(file_result.module_metrics, threshold_config))
-        issues.extend(_entity_issues(file_result.entities, threshold_config))
-
+        classify = classify or finite_issue_classifier(ResultsProcessor)
+        counts: dict[str, int] = {}
+        for item in _entities_and_methods(file_result.entities):
+            for metric_name in classify(item):
+                counts[metric_name] = counts.get(metric_name, 0) + 1
     except Exception as e:
         logger.debug(f"Error analizando problemas del archivo {file_result.file_path}: {e}")
+        return []
 
-    return issues
-
-
-def _module_issues(metrics: MetricsResult, threshold_config: ThresholdConfig) -> Iterator[str]:
-    """Problemas detectados en las métricas del módulo."""
-    loc = metric_scalar(metrics.metrics.get("lines_of_code"), _LINES_OF_CODE_KEYS)
-    if loc is not None and loc > 500:
-        yield "archivo grande"
-
-    for metric_name, value, issue in (
-        (
-            "cyclomatic_complexity",
-            metrics.get_metric_value("cyclomatic_complexity"),
-            "alta complejidad",
-        ),
-        ("fan_in_out", _fan_out(metrics), "alto acoplamiento"),
-        ("lcom4", metrics.get_metric_value("lcom4"), "baja cohesión"),
-    ):
-        if value is not None and value > threshold_config.get_thresholds(metric_name)["high"]:
-            yield issue
+    ordered = sorted(counts.items(), key=lambda item: item[1], reverse=True)
+    return [
+        f"{metric_label(name)} alta en {plural(count, 'entidad', 'entidades')}"
+        for name, count in ordered
+    ]
 
 
-def _entity_issues(
-    entities: list[EntityAnalysisResult], threshold_config: ThresholdConfig
-) -> Iterator[str]:
-    """Número de entidades con complejidad por encima de lo bajo."""
-    threshold = threshold_config.get_thresholds("cyclomatic_complexity")["low"]
-    values = (entity.metrics.get_metric_value("cyclomatic_complexity") for entity in entities)
-    complex_count = sum(1 for value in values if value is not None and value > threshold)
-    if complex_count > 0:
-        yield plural(complex_count, "función compleja", "funciones complejas")
+def _entities_and_methods(entities: list[EntityAnalysisResult]) -> Iterator[EntityAnalysisResult]:
+    """Cada entidad seguida de sus métodos (como las filas del reporte HTML)."""
+    for entity in entities:
+        yield entity
+        yield from entity.children
 
 
 def _fan_out(metrics: MetricsResult) -> float | None:
     """Escalar de acoplamiento saliente de las métricas de un módulo."""
     return metric_scalar(metrics.metrics.get("fan_in_out"), _FAN_OUT_KEYS)
+
+
+def _finite_metric(metrics: MetricsResult, metric_name: str) -> float | None:
+    """Valor escalar finito de una métrica (los ceros cuentan; NaN y bool no)."""
+    value = metrics.get_metric_value(metric_name)
+    return value if value is not None and is_finite_number(value) else None
 
 
 def file_metrics_summary(file_result: FileAnalysisResult, paint: Paint) -> str:
@@ -93,26 +97,27 @@ def file_metrics_summary(file_result: FileAnalysisResult, paint: Paint) -> str:
 
 def _add_metric_parts(parts: list[str], metrics: MetricsResult, paint: Paint) -> None:
     """Añade las partes de una en una: un fallo conserva las ya generadas."""
-    cc = metrics.get_metric_value("cyclomatic_complexity")
-    if cc:
-        parts.append(f"CC: {paint(f'{cc:.0f}', complexity_color(cc))}")
+    cc = _finite_metric(metrics, "cyclomatic_complexity")
+    if cc is not None:
+        label = metric_abbreviation("cyclomatic_complexity")
+        parts.append(f"{label}: {paint(f'{cc:.0f}', complexity_color(cc))}")
 
-    cog = metrics.get_metric_value("cognitive_complexity")
-    if cog:
+    cog = _finite_metric(metrics, "cognitive_complexity")
+    if cog is not None:
         color = complexity_color(cog, "cognitive_complexity")
-        parts.append(f"Cog: {paint(f'{cog:.0f}', color)}")
+        parts.append(f"{metric_abbreviation('cognitive_complexity')}: {paint(f'{cog:.0f}', color)}")
 
     fan_out = _fan_out(metrics)
     if fan_out is not None:
         color = complexity_color(fan_out, "fan_in_out")
-        parts.append(f"Acoplamiento: {paint(f'{fan_out:.0f}', color)}")
+        parts.append(f"{metric_label('fan_in_out')}: {paint(f'{fan_out:.0f}', color)}")
 
 
 def file_complexity_summary(file_result: FileAnalysisResult) -> str:
     """Complejidad media y máxima de las entidades y métodos de un archivo."""
-    entities = (item for entity in file_result.entities for item in (entity, *entity.children))
-    values = (item.metrics.get_metric_value("cyclomatic_complexity") for item in entities)
-    complexities = [value for value in values if value]
+    items = _entities_and_methods(file_result.entities)
+    values = (_finite_metric(item.metrics, "cyclomatic_complexity") for item in items)
+    complexities = [value for value in values if value is not None]
     if not complexities:
         return ""
     average = sum(complexities) / len(complexities)
@@ -132,7 +137,10 @@ def summary_lines(results: ProjectAnalysisResult, paint: Paint) -> list[str]:
     if not results.files:
         return []
 
-    analyzed = [(f, analyze_file_issues(f)) for f in results.files.values() if f.was_successful]
+    classify = finite_issue_classifier(ResultsProcessor)
+    analyzed = [
+        (f, analyze_file_issues(f, classify)) for f in results.files.values() if f.was_successful
+    ]
     failed = [f for f in results.files.values() if not f.was_successful]
 
     # Los archivos problemáticos, primero
@@ -207,8 +215,9 @@ def detail_lines(
         return []
 
     lines = [paint("📄 Análisis detallado de archivos:", Colors.BOLD)]
+    classify = finite_issue_classifier(ResultsProcessor)
     for file_path, file_result in results.files.items():
-        lines.extend(_file_lines(file_path, file_result, paint, show_entities))
+        lines.extend(_file_lines(file_path, file_result, paint, show_entities, classify))
         if debug:
             lines.append(f"      Tiempo de análisis: {file_result.analysis_time_ms:.1f}ms")
         lines.append("")
@@ -216,11 +225,15 @@ def detail_lines(
 
 
 def _file_lines(
-    file_path: str | Path, file_result: FileAnalysisResult, paint: Paint, show_entities: bool
+    file_path: str | Path,
+    file_result: FileAnalysisResult,
+    paint: Paint,
+    show_entities: bool,
+    classify: IssueClassifier | None = None,
 ) -> list[str]:
     """Ficha de un archivo: estado, tamaño y análisis o errores."""
     successful = file_result.was_successful
-    issues = analyze_file_issues(file_result) if successful else []
+    issues = analyze_file_issues(file_result, classify) if successful else []
     status_icon, status_color = _file_status(successful, issues)
 
     lines = [
@@ -265,9 +278,9 @@ def _entity_lines(entities: list[EntityAnalysisResult], paint: Paint) -> list[st
     lines = [f"      Entidades ({len(entities)}):"]
     for entity in entities[:3]:
         entity_icon = Icons.CLASS if entity.entity_type == "class" else Icons.FUNCTION
-        complexity = entity.metrics.get_metric_value("cyclomatic_complexity")
+        complexity = _finite_metric(entity.metrics, "cyclomatic_complexity")
         suffix = ""
-        if complexity:
+        if complexity is not None:
             suffix = paint(f" (CC: {complexity:.0f})", complexity_color(complexity))
         lines.append(f"        {entity_icon} {entity.name}{suffix}")
 

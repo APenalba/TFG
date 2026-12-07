@@ -4,8 +4,8 @@ import os
 from collections.abc import Callable
 from typing import TextIO
 
-from pypex.core.results_processor import METRIC_LABELS
-from pypex.reporters._quality import get_quality_level, threshold_band
+from pypex.reporters._labels import metric_display_name
+from pypex.reporters._quality import get_quality_level, is_finite_number, threshold_band
 
 # Función que aplica un color ANSI a un texto (``ConsoleReporter.colorize``)
 Paint = Callable[[str, str], str]
@@ -85,6 +85,7 @@ _QUALITY_COLORS = {
     "fair": Colors.YELLOW,
     "poor": Colors.RED,
     "critical": Colors.BRIGHT_RED,
+    "unknown": Colors.GRAY,
 }
 # Color y estado de cada banda de ``threshold_band``
 _BAND_COLORS = (Colors.GREEN, Colors.YELLOW, Colors.RED, Colors.BRIGHT_RED)
@@ -96,8 +97,8 @@ _STATUS_DEFAULTS = {"low": 0, "medium": 10, "high": 20}
 
 
 def metric_label(metric_name: str) -> str:
-    """Nombre visible de una métrica."""
-    return METRIC_LABELS.get(metric_name, metric_name)
+    """Nombre visible de una métrica (el mismo en consola, JSON y HTML)."""
+    return metric_display_name(metric_name)
 
 
 def plural(count: int, singular: str, plural_form: str) -> str:
@@ -129,7 +130,9 @@ def quality_color(score: float) -> str:
 
 
 def complexity_color(complexity: float, metric_name: str = "cyclomatic_complexity") -> str:
-    """Color de un valor según los umbrales activos de la métrica."""
+    """Color de un valor según los umbrales activos de la métrica (gris si no es finito)."""
+    if not is_finite_number(complexity):
+        return Colors.GRAY
     try:
         from pypex.metrics.thresholds import get_threshold_config
 
@@ -140,7 +143,12 @@ def complexity_color(complexity: float, metric_name: str = "cyclomatic_complexit
 
 
 def metric_status(metric_name: str, value: float) -> str:
-    """Estado (``good``...``critical`` o ``unknown``) de una métrica según sus umbrales."""
+    """Estado (``good``...``critical`` o ``unknown``) de una métrica según sus umbrales.
+
+    NaN, infinitos y booleanos dan ``unknown``: nunca se clasifican como ``critical``.
+    """
+    if not is_finite_number(value):
+        return "unknown"
     try:
         from pypex.metrics.thresholds import get_threshold_config
 
