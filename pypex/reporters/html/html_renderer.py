@@ -57,6 +57,49 @@ def _is_empty_metric_value(value: Any) -> bool:
     return False
 
 
+def _has_metric_problems(analysis: dict[str, Any]) -> bool:
+    """Indica si el análisis de una métrica tiene entidades en nivel alto o medio."""
+    return bool(
+        analysis.get("high_complexity_entities", 0) > 0
+        or analysis.get("medium_complexity_entities", 0) > 0
+    )
+
+
+def _count_analyzed_metrics(metrics_analysis: dict[str, Any]) -> int:
+    """Número de métricas analizadas sin error (no solo las problemáticas)."""
+    return sum(
+        1
+        for analysis in metrics_analysis.values()
+        if isinstance(analysis, dict) and not analysis.get("error")
+    )
+
+
+def _advanced_section_header(threshold_profile: str | None) -> tuple[str, str]:
+    """Título y descripción del algoritmo de la sección avanzada según el perfil."""
+    if threshold_profile == "strict":
+        return (
+            "🔍 Análisis de Calidad (perfil estricto) - Detección Crítica",
+            "Umbrales del perfil estricto; cada entidad pesa 1 (≥ high) o 0.5 (≥ medium)",
+        )
+    return (
+        "🔍 Análisis Avanzado de Calidad - Detección Crítica",
+        "Cada entidad pesa 1 (≥ high) o 0.5 (≥ medium)",
+    )
+
+
+def _render_advanced_recommendations(recommendations: list[str] | None) -> str:
+    """Renderiza la lista de recomendaciones críticas del análisis avanzado."""
+    if not recommendations:
+        return ""
+    rec_items = [f"<li>{_esc(rec)}</li>" for rec in recommendations]
+    return f"""
+    <div class='advanced-recommendations-list'>
+        <h4>💡 Recomendaciones Críticas</h4>
+        <ul>{"".join(rec_items)}</ul>
+    </div>
+    """
+
+
 class HTMLRenderer:
     """Renderiza las diferentes secciones del reporte HTML."""
 
@@ -733,82 +776,10 @@ class HTMLRenderer:
 
     def render_advanced_quality_section(self, advanced_report: dict[str, Any]) -> str:
         """Renderiza la sección de análisis avanzado de calidad."""
-        overall_score = advanced_report.get("overall_score", 0)
-        quality_class = self.formatter.get_quality_class(overall_score)
-
-        metrics_analysis_html = ""
-        if advanced_report.get("metrics_analysis"):
-            # Ordenar métricas por complejidad alta (descendente), luego por complejidad media (descendente)
-            sorted_metrics = sorted(
-                advanced_report["metrics_analysis"].items(),
-                key=lambda x: (
-                    x[1].get("high_complexity_entities", 0),
-                    x[1].get("medium_complexity_entities", 0),
-                ),
-                reverse=True,
-            )
-
-            analysis_items = []
-            metrics_with_problems = 0
-
-            for metric_name, analysis in sorted_metrics:
-                # Contar métricas con problemas para estadísticas
-                high_count = analysis.get("high_complexity_entities", 0)
-                medium_count = analysis.get("medium_complexity_entities", 0)
-
-                if high_count > 0 or medium_count > 0:
-                    metrics_with_problems += 1
-                    analysis_items.append(self._render_metric_analysis(metric_name, analysis))
-                elif isinstance(analysis, dict) and not analysis.get("error"):
-                    # También mostrar métricas sin problemas pero que se analizaron correctamente
-                    # Solo si no hay muchas métricas con problemas
-                    if (
-                        len(
-                            [
-                                m
-                                for m, a in sorted_metrics
-                                if a.get("high_complexity_entities", 0) > 0
-                                or a.get("medium_complexity_entities", 0) > 0
-                            ]
-                        )
-                        < 5
-                    ):
-                        analysis_items.append(self._render_metric_analysis(metric_name, analysis))
-
-            if analysis_items:
-                metrics_analysis_html = f"""
-                <div class='metrics-analysis-grid'>
-                    {"".join(analysis_items)}
-                </div>
-                """
-
-        recommendations_html = ""
-        if advanced_report.get("recommendations"):
-            rec_items = [f"<li>{_esc(rec)}</li>" for rec in advanced_report["recommendations"]]
-            recommendations_html = f"""
-            <div class='advanced-recommendations-list'>
-                <h4>💡 Recomendaciones Críticas</h4>
-                <ul>{"".join(rec_items)}</ul>
-            </div>
-            """
-
-        # Contar métricas analizadas (no solo las problemáticas)
-        total_metrics_analyzed = len(
-            [
-                m
-                for m, a in advanced_report.get("metrics_analysis", {}).items()
-                if isinstance(a, dict) and not a.get("error")
-            ]
+        adv_title, adv_description = _advanced_section_header(
+            advanced_report.get("threshold_profile")
         )
-
-        if advanced_report.get("threshold_profile") == "strict":
-            adv_title = "🔍 Análisis de Calidad (perfil estricto) - Detección Crítica"
-            adv_description = (
-                "Umbrales del perfil estricto; cada entidad pesa 1 (≥ high) o 0.5 (≥ medium)"
-            )
-        else:
-            adv_title = "🔍 Análisis Avanzado de Calidad - Detección Crítica"
-            adv_description = "Cada entidad pesa 1 (≥ high) o 0.5 (≥ medium)"
+        metrics_analysis = advanced_report.get("metrics_analysis") or {}
 
         return f"""
         <div class='card advanced-quality-card' id='advanced-quality'>
@@ -818,35 +789,80 @@ class HTMLRenderer:
                     <span class='help-icon'>?</span>
                 </button>
             </h2>
-            <div class='advanced-quality-overview'>
-                <div class='quality-score-large {quality_class}'>
-                    {overall_score:.1f}
-                    <span class='score-label'>Score Crítico</span>
-                </div>
-                <div class='advanced-quality-details'>
-                    <div class='quality-item quality-item-light'>
-                        <span class='label'>Algoritmo:</span>
-                        <span class='value'>{adv_description}</span>
-                    </div>
-                    <div class='quality-item quality-item-light'>
-                        <span class='label'>Entidades Analizadas:</span>
-                        <span class='value'>{_esc(advanced_report.get("total_entities_analyzed", 0))}</span>
-                    </div>
-                    <div class='quality-item quality-item-light'>
-                        <span class='label'>Métricas Evaluadas:</span>
-                        <span class='value'>{total_metrics_analyzed}</span>
-                    </div>
-                    <div class='quality-item quality-item-light'>
-                        <span class='label'>Problemas Críticos:</span>
-                        <span class='value error'>{_esc(advanced_report.get("total_problems", 0))}</span>
-                    </div>
-                </div>
-            </div>
+            {self._render_advanced_overview(advanced_report, adv_description)}
 
             <h3>📊 Análisis Detallado por Métrica</h3>
-            {metrics_analysis_html}
+            {self._render_metrics_analysis_grid(metrics_analysis)}
 
-            {recommendations_html}
+            {_render_advanced_recommendations(advanced_report.get("recommendations"))}
+        </div>
+        """
+
+    def _render_advanced_overview(self, advanced_report: dict[str, Any], description: str) -> str:
+        """Renderiza el score crítico y el resumen del análisis avanzado."""
+        overall_score = advanced_report.get("overall_score", 0)
+        quality_class = self.formatter.get_quality_class(overall_score)
+        total_metrics_analyzed = _count_analyzed_metrics(
+            advanced_report.get("metrics_analysis") or {}
+        )
+
+        return f"""
+        <div class='advanced-quality-overview'>
+            <div class='quality-score-large {quality_class}'>
+                {overall_score:.1f}
+                <span class='score-label'>Score Crítico</span>
+            </div>
+            <div class='advanced-quality-details'>
+                <div class='quality-item quality-item-light'>
+                    <span class='label'>Algoritmo:</span>
+                    <span class='value'>{description}</span>
+                </div>
+                <div class='quality-item quality-item-light'>
+                    <span class='label'>Entidades Analizadas:</span>
+                    <span class='value'>{_esc(advanced_report.get("total_entities_analyzed", 0))}</span>
+                </div>
+                <div class='quality-item quality-item-light'>
+                    <span class='label'>Métricas Evaluadas:</span>
+                    <span class='value'>{total_metrics_analyzed}</span>
+                </div>
+                <div class='quality-item quality-item-light'>
+                    <span class='label'>Problemas Críticos:</span>
+                    <span class='value error'>{_esc(advanced_report.get("total_problems", 0))}</span>
+                </div>
+            </div>
+        </div>
+        """
+
+    def _render_metrics_analysis_grid(self, metrics_analysis: dict[str, Any]) -> str:
+        """Renderiza las tarjetas por métrica, de más a menos entidades problemáticas.
+
+        Las métricas sin problemas (y sin error) solo se muestran si hay menos de 5
+        métricas con problemas.
+        """
+        # Ordenar por complejidad alta (descendente), luego por complejidad media (descendente)
+        sorted_metrics = sorted(
+            metrics_analysis.items(),
+            key=lambda x: (
+                x[1].get("high_complexity_entities", 0),
+                x[1].get("medium_complexity_entities", 0),
+            ),
+            reverse=True,
+        )
+        show_clean_metrics = (
+            sum(1 for _, analysis in sorted_metrics if _has_metric_problems(analysis)) < 5
+        )
+        analysis_items = [
+            self._render_metric_analysis(metric_name, analysis)
+            for metric_name, analysis in sorted_metrics
+            if _has_metric_problems(analysis)
+            or (show_clean_metrics and isinstance(analysis, dict) and not analysis.get("error"))
+        ]
+        if not analysis_items:
+            return ""
+
+        return f"""
+        <div class='metrics-analysis-grid'>
+            {"".join(analysis_items)}
         </div>
         """
 
