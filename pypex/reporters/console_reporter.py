@@ -17,7 +17,7 @@ from pypex.core.results import (
     MetricsResult,
     ProjectAnalysisResult,
 )
-from pypex.core.results_processor import ResultsProcessor
+from pypex.core.results_processor import METRIC_LABELS, ResultsProcessor
 from pypex.metrics.thresholds import ThresholdConfig
 from pypex.reporters._quality import (
     HOT_SPOT_METRICS,
@@ -42,24 +42,6 @@ QUALITY_LEVEL_LABELS = {
     "fair": "Aceptable",
     "poor": "Deficiente",
     "critical": "Crítico",
-}
-METRIC_LABELS = {
-    "advanced_coupling": "Acoplamiento avanzado",
-    "cognitive_complexity": "Complejidad cognitiva",
-    "comprehension_complexity": "Complejidad de comprehensions",
-    "cyclomatic_complexity": "Complejidad ciclomática",
-    "design_complexity": "Complejidad de diseño",
-    "essential_complexity": "Complejidad esencial",
-    "exception_handling_complexity": "Complejidad de manejo de excepciones",
-    "fan_in_out": "Fan-in / Fan-out",
-    "generator_complexity": "Complejidad de generadores",
-    "halstead": "Halstead",
-    "lcom4": "Cohesión (LCOM4)",
-    "lines_of_code": "Líneas de código",
-    "logical_complexity": "Complejidad lógica",
-    "nested_comprehension_depth": "Anidamiento de comprehensions",
-    "nesting_depth": "Profundidad de anidamiento",
-    "parameter_count": "Número de parámetros",
 }
 LEVEL_LABELS = {"low": "Baja", "medium": "Media", "high": "Alta"}
 SEVERITY_LABELS = {

@@ -12,7 +12,8 @@ from pypex.core.results import (
     MetricsResult,
     ProjectAnalysisResult,
 )
-from pypex.core.results_processor import ResultsProcessor
+from pypex.core.results_processor import METRIC_LABELS, ResultsProcessor
+from pypex.metrics import get_registry
 
 
 @pytest.fixture
@@ -1155,6 +1156,25 @@ class TestResultsProcessorAdditionalCoverage:
         assert len(recommendations) >= 1
         # Para métricas desconocidas, se reemplaza _ con espacio en la descripción
         assert any("unknown metric" in rec for rec in recommendations)
+
+    @pytest.mark.parametrize(
+        ("metric_name", "display_name"),
+        [
+            ("essential_complexity", "complejidad esencial"),
+            ("lines_of_code", "líneas de código"),
+            ("halstead", "Halstead"),
+        ],
+    )
+    def test_recommendations_use_spanish_metric_names(self, metric_name, display_name):
+        """Las recomendaciones genéricas nombran la métrica en español."""
+        recommendations = ResultsProcessor()._generate_dynamic_recommendations({metric_name: 2})
+
+        assert recommendations == [
+            f"⚠️ Prioridad Media: Revisar 2 entidad(es) con valores altos en {display_name}."
+        ]
+
+    def test_every_registered_metric_has_a_spanish_label(self):
+        assert set(get_registry().get_available_metrics()) <= set(METRIC_LABELS)
 
     @patch("pypex.core.results_processor.get_config")
     def test_get_top_entities_by_metric_none_values(

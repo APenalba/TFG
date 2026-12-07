@@ -34,6 +34,35 @@ def _unique_entities(
     return {id(entity): entity for entities in problematic.values() for entity in entities}
 
 
+# Nombres en español de las métricas para los textos que ve el usuario
+METRIC_LABELS = {
+    "advanced_coupling": "Acoplamiento avanzado",
+    "cognitive_complexity": "Complejidad cognitiva",
+    "comprehension_complexity": "Complejidad de comprehensions",
+    "cyclomatic_complexity": "Complejidad ciclomática",
+    "design_complexity": "Complejidad de diseño",
+    "essential_complexity": "Complejidad esencial",
+    "exception_handling_complexity": "Complejidad de manejo de excepciones",
+    "fan_in_out": "Fan-in / Fan-out",
+    "generator_complexity": "Complejidad de generadores",
+    "halstead": "Halstead",
+    "lcom4": "Cohesión (LCOM4)",
+    "lines_of_code": "Líneas de código",
+    "logical_complexity": "Complejidad lógica",
+    "nested_comprehension_depth": "Anidamiento de comprehensions",
+    "nesting_depth": "Profundidad de anidamiento",
+    "parameter_count": "Número de parámetros",
+}
+
+
+def _metric_name_in_sentence(metric_name: str) -> str:
+    """Nombre en español de la métrica para usarlo a mitad de una frase."""
+    label = METRIC_LABELS.get(metric_name, metric_name.replace("_", " "))
+    if label.startswith(("Halstead", "Fan-")):  # Nombres propios: conservan la mayúscula
+        return label
+    return label[0].lower() + label[1:]
+
+
 # Tipo de entidad de los resultados -> tipo que entienden los ``aggregate_result`` de las métricas
 _AGGREGATION_ENTITY_TYPES = {
     "function": "function",
@@ -568,7 +597,9 @@ class ResultsProcessor:
                     "icon": "⚠️",
                     "priority": "Media",
                     "action": "Revisar",
-                    "description": f"entidad(es) con valores altos en {metric_name.replace('_', ' ')}.",
+                    "description": (
+                        f"entidad(es) con valores altos en {_metric_name_in_sentence(metric_name)}."
+                    ),
                 },
             )
 
