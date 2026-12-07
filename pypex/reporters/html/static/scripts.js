@@ -627,7 +627,7 @@ function showKeyboardHelp() {
     helpModal.className = 'keyboard-help-modal';
     helpModal.innerHTML = `
         <div class="modal-backdrop" style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); z-index: 10000; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
-            <div class="modal-content" style="background: var(--color-surface); padding: 2rem; border-radius: var(--border-radius-xl); max-width: 500px; box-shadow: var(--shadow-lg); border: 1px solid var(--color-border);">
+            <div class="modal-content" style="background: var(--color-surface); padding: 2rem; border-radius: var(--border-radius-xl); max-width: 500px; max-height: 90vh; overflow-y: auto; box-shadow: var(--shadow-lg); border: 1px solid var(--color-border);">
                 <h3 style="margin-bottom: 1.5rem; color: var(--color-primary); display: flex; align-items: center; gap: 0.5rem;">
                     ⌨️ Atajos de Teclado
                 </h3>

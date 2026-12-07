@@ -1,6 +1,8 @@
 """Tests de los assets estáticos (CSS/JS) del reporter HTML."""
 
 import re
+import shutil
+import subprocess
 from importlib.resources import files
 from pathlib import Path
 
@@ -206,6 +208,48 @@ class TestScriptsSecurity:
             r"\.mobile-menu-toggle\s*\{\s*display:\s*inline-flex;",
             css[media_pos:],
         )
+
+
+class TestResponsiveLayout:
+    """Regresiones de maquetación detectadas al probar el reporte en un navegador."""
+
+    @staticmethod
+    def _mobile_css() -> str:
+        css = load_static_asset("styles.css")
+        return css[css.index("@media (max-width: 768px)") :]
+
+    def test_mobile_grid_column_cannot_grow_or_collapse(self):
+        # El colapso guardado en escritorio dejaba la columna móvil a 0px
+        assert re.search(
+            r"\.container,\s*\.container\.sidebar-collapsed\s*\{[^}]*"
+            r"grid-template-columns:\s*minmax\(0, 1fr\);",
+            self._mobile_css(),
+        )
+
+    def test_anchor_targets_clear_sticky_header(self):
+        css = load_static_asset("styles.css")
+
+        assert "scroll-padding-top: var(--header-height);" in css
+
+    def test_wide_grid_tracks_never_exceed_their_container(self):
+        css = load_static_asset("styles.css")
+
+        assert not re.findall(r"minmax\((?:[3-9]\d\d)px", css)
+
+    def test_keyboard_help_scrolls_on_short_screens(self):
+        assert "max-height: 90vh; overflow-y: auto;" in _js_function("showKeyboardHelp")
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node no está instalado")
+def test_scripts_syntax_is_valid():
+    result = subprocess.run(
+        ["node", "--check", str(STATIC_DIR / "scripts.js")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
 
 
 ASSETS_DIR = Path(svg_icons.__file__).parent.parent.parent / "assets"

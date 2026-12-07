@@ -99,6 +99,8 @@
 
     html {
         scroll-behavior: smooth;
+        /* Los saltos a anclas no deben quedar bajo el header sticky */
+        scroll-padding-top: var(--header-height);
         font-size: 16px;
     }
 
@@ -1168,6 +1170,7 @@
     .child-metrics-table {
         font-size: var(--font-size-sm);
         margin-left: var(--spacing-lg);
+        width: calc(100% - var(--spacing-lg));
     }
 
     /* =============================================================================
@@ -1206,7 +1209,7 @@
 
     .metrics-analysis-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(500px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 500px), 1fr));
         gap: var(--spacing-xl);
         margin: var(--spacing-xl) 0;
     }
@@ -1324,7 +1327,7 @@
        ============================================================================= */
     @media (max-width: 1200px) {
         .metrics-analysis-grid {
-            grid-template-columns: repeat(auto-fit, minmax(450px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 450px), 1fr));
         }
     }
 
@@ -1339,17 +1342,20 @@
         }
 
         .metrics-analysis-grid {
-            grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
         }
     }
 
     @media (max-width: 768px) {
-        .container {
+        /* minmax(0, 1fr): el título sin saltos de línea no debe ensanchar la página.
+           El colapso guardado en escritorio no puede dejar la columna a 0 en móvil. */
+        .container,
+        .container.sidebar-collapsed {
             grid-template-areas:
                 'header'
                 'content'
                 'footer';
-            grid-template-columns: 1fr;
+            grid-template-columns: minmax(0, 1fr);
         }
 
         header {
@@ -1416,6 +1422,41 @@
 
         .file-stats {
             padding-left: calc(16px + var(--spacing-md));
+            flex-wrap: wrap;
+        }
+
+        /* Menos sangría en las tarjetas anidadas para que quepan las tablas de métricas */
+        .card {
+            padding: var(--spacing-lg);
+        }
+
+        .file-content,
+        .entity-content {
+            padding: var(--spacing-sm);
+        }
+
+        .children-section {
+            padding-left: var(--spacing-sm);
+        }
+
+        .child-metrics-table {
+            margin-left: 0;
+            width: 100%;
+        }
+
+        .metrics-table th,
+        .metrics-table td {
+            padding: var(--spacing-xs);
+            overflow-wrap: anywhere;
+        }
+
+        .child-entity h6,
+        .entity-header {
+            overflow-wrap: anywhere;
+        }
+
+        .metric-badge {
+            margin-left: 0;
         }
 
         /* Hacer las tablas más responsivas en móvil */
@@ -1795,7 +1836,7 @@
 
     .metrics-toc-content {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
         gap: var(--spacing-xl);
     }
 
