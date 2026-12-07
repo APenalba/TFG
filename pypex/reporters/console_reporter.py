@@ -12,11 +12,13 @@ from typing import Any, TextIO
 
 from pypex.core.results import (
     AnalysisError,
+    EntityAnalysisResult,
     FileAnalysisResult,
     MetricsResult,
     ProjectAnalysisResult,
 )
 from pypex.core.results_processor import ResultsProcessor
+from pypex.metrics.thresholds import ThresholdConfig
 from pypex.reporters._quality import (
     HOT_SPOT_METRICS,
     collect_unique_recommendations,
@@ -74,6 +76,50 @@ def _metric_label(metric_name: str) -> str:
 
 def _plural(count: int, singular: str, plural: str) -> str:
     return f"{count} {singular if count == 1 else plural}"
+
+
+def _critical_score_lines(quality_report: dict | None, advanced_report: dict | None) -> list[str]:
+    """Puntuación del análisis avanzado, solo cuando también hay análisis básico."""
+    if quality_report is None or advanced_report is None:
+        return []
+    critical_score = advanced_report.get("overall_score")
+    if critical_score is None:
+        return []
+    return [f"   ├─ Puntuación crítica: {critical_score:.1f}/100"]
+
+
+def _complexity_level_lines(advanced_report: dict | None) -> list[str]:
+    """Entidades en nivel alto y medio por métrica."""
+    if advanced_report is None:
+        return []
+    lines = []
+    for metric, values in advanced_report.get("metrics_analysis", {}).items():
+        if not isinstance(values, dict):
+            continue
+        high = values.get("high_complexity_entities", 0)
+        medium = values.get("medium_complexity_entities", 0)
+        if high or medium:
+            lines.append(
+                f"   ├─ {_metric_label(metric)}: {high} en nivel alto, {medium} en nivel medio"
+            )
+    return lines
+
+
+def _problematic_entity_lines(quality_report: dict | None) -> list[str]:
+    """Número de entidades problemáticas por métrica."""
+    if quality_report is None:
+        return []
+    problematic = quality_report.get("problematic_entities", {})
+    if not isinstance(problematic, dict):
+        return []
+    lines = []
+    for metric, count in problematic.items():
+        if isinstance(count, dict):
+            count = count.get("count", 0)
+        if isinstance(count, (int, float)) and count > 0:
+            entities = _plural(int(count), "entidad problemática", "entidades problemáticas")
+            lines.append(f"   ├─ {_metric_label(metric)}: {entities}")
+    return lines
 
 
 class Colors:
@@ -432,42 +478,24 @@ class ConsoleReporter:
         )
 
         if detailed:
-            breakdown_lines: list[str] = []
-            if quality_report is not None and advanced_quality_report is not None:
-                critical_score = advanced_quality_report.get("overall_score")
-                if critical_score is not None:
-                    breakdown_lines.append(f"   ├─ Puntuación crítica: {critical_score:.1f}/100")
-            if advanced_quality_report is not None:
-                metrics = advanced_quality_report.get("metrics_analysis", {})
-                for metric, values in metrics.items():
-                    if not isinstance(values, dict):
-                        continue
-                    high = values.get("high_complexity_entities", 0)
-                    medium = values.get("medium_complexity_entities", 0)
-                    if high or medium:
-                        breakdown_lines.append(
-                            f"   ├─ {_metric_label(metric)}: "
-                            f"{high} en nivel alto, {medium} en nivel medio"
-                        )
-            if quality_report is not None:
-                problematic = quality_report.get("problematic_entities", {})
-                if isinstance(problematic, dict):
-                    for metric, count in problematic.items():
-                        if isinstance(count, dict):
-                            count = count.get("count", 0)
-                        if isinstance(count, (int, float)) and count > 0:
-                            breakdown_lines.append(
-                                f"   ├─ {_metric_label(metric)}: "
-                                + _plural(
-                                    int(count), "entidad problemática", "entidades problemáticas"
-                                )
-                            )
-            if breakdown_lines:
-                self.print("   Desglose:")
-                for line in breakdown_lines:
-                    self.print(line)
+            self._print_quality_breakdown(quality_report, advanced_quality_report)
 
         self.print()
+
+    def _print_quality_breakdown(
+        self, quality_report: dict | None, advanced_report: dict | None
+    ) -> None:
+        """Imprime el desglose por métrica de la evaluación de calidad."""
+        lines = [
+            *_critical_score_lines(quality_report, advanced_report),
+            *_complexity_level_lines(advanced_report),
+            *_problematic_entity_lines(quality_report),
+        ]
+        if not lines:
+            return
+        self.print("   Desglose:")
+        for line in lines:
+            self.print(line)
 
     def _print_project_overview(self, results: ProjectAnalysisResult) -> None:
         """Imprime una vista general del proyecto (para modo normal)."""
@@ -712,47 +740,63 @@ class ConsoleReporter:
                 good_files.append(file_result)
 
         # Mostrar archivos problemáticos primero
-        if files_with_issues:
-            self.print(f"   ⚠️ Archivos con problemas ({len(files_with_issues)}):")
-            for file_result, issues in files_with_issues[:3]:  # Mostrar solo los primeros 3
-                issue_text = ", ".join(issues)
-                self.print(
-                    f"     • {self.colorize(self._display_path(file_result, root), Colors.YELLOW)} - {issue_text}"
-                )
-
-            if len(files_with_issues) > 3:
-                self.print(f"     ... y {len(files_with_issues) - 3} más con problemas")
-
-        # Mostrar algunos archivos buenos
-        if good_files:
-            self.print(f"   ✅ Archivos sin problemas ({len(good_files)}):")
-            for file_result in good_files[:3]:  # Mostrar solo los primeros 3
-                entities_count = len(file_result.entities)
-                complexity_info = self._get_file_complexity_summary(file_result)
-
-                self.print(
-                    f"     • {self._display_path(file_result, root)} "
-                    f"({file_result.line_count} LOC, "
-                    f"{_plural(entities_count, 'entidad', 'entidades')}{complexity_info})"
-                )
-
-            if len(good_files) > 3:
-                self.print(f"     ... y {len(good_files) - 3} más sin problemas")
-
-        # Mostrar archivos fallidos
-        if failed_files:
-            self.print(f"   ❌ Archivos fallidos ({len(failed_files)}):")
-            for file_result in failed_files:
-                error_info = (
-                    f" ({_plural(len(file_result.errors), 'error', 'errores')})"
-                    if file_result.errors
-                    else ""
-                )
-                self.print(
-                    f"     • {self.colorize(self._display_path(file_result, root) + error_info, Colors.RED)}"
-                )
-
+        self._print_problem_files(files_with_issues, root)
+        self._print_clean_files(good_files, root)
+        self._print_failed_files(failed_files, root)
         self.print()
+
+    def _print_problem_files(
+        self,
+        files_with_issues: list[tuple[FileAnalysisResult, list[str]]],
+        root: Path | None,
+    ) -> None:
+        """Lista los primeros archivos con problemas."""
+        if not files_with_issues:
+            return
+        self.print(f"   ⚠️ Archivos con problemas ({len(files_with_issues)}):")
+        for file_result, issues in files_with_issues[:3]:  # Mostrar solo los primeros 3
+            issue_text = ", ".join(issues)
+            self.print(
+                f"     • {self.colorize(self._display_path(file_result, root), Colors.YELLOW)} - {issue_text}"
+            )
+
+        if len(files_with_issues) > 3:
+            self.print(f"     ... y {len(files_with_issues) - 3} más con problemas")
+
+    def _print_clean_files(self, good_files: list[FileAnalysisResult], root: Path | None) -> None:
+        """Lista los primeros archivos sin problemas."""
+        if not good_files:
+            return
+        self.print(f"   ✅ Archivos sin problemas ({len(good_files)}):")
+        for file_result in good_files[:3]:  # Mostrar solo los primeros 3
+            entities_count = len(file_result.entities)
+            complexity_info = self._get_file_complexity_summary(file_result)
+
+            self.print(
+                f"     • {self._display_path(file_result, root)} "
+                f"({file_result.line_count} LOC, "
+                f"{_plural(entities_count, 'entidad', 'entidades')}{complexity_info})"
+            )
+
+        if len(good_files) > 3:
+            self.print(f"     ... y {len(good_files) - 3} más sin problemas")
+
+    def _print_failed_files(
+        self, failed_files: list[FileAnalysisResult], root: Path | None
+    ) -> None:
+        """Lista todos los archivos que no se pudieron analizar."""
+        if not failed_files:
+            return
+        self.print(f"   ❌ Archivos fallidos ({len(failed_files)}):")
+        for file_result in failed_files:
+            error_info = (
+                f" ({_plural(len(file_result.errors), 'error', 'errores')})"
+                if file_result.errors
+                else ""
+            )
+            self.print(
+                f"     • {self.colorize(self._display_path(file_result, root) + error_info, Colors.RED)}"
+            )
 
     def _print_files_detailed_enhanced(
         self,
@@ -767,71 +811,73 @@ class ConsoleReporter:
         self.print(self.colorize("📄 Análisis detallado de archivos:", Colors.BOLD))
 
         for file_path, file_result in results.files.items():
-            # Determinar estado del archivo
-            if not file_result.was_successful:
-                status_icon = Icons.ERROR
-                status_color = Colors.RED
-            else:
-                issues = self._analyze_file_issues(file_result)
-                if issues:
-                    status_icon = Icons.WARNING
-                    status_color = Colors.YELLOW
-                else:
-                    status_icon = Icons.SUCCESS
-                    status_color = Colors.GREEN
-
-            file_name = Path(file_path).name
-
-            self.print(f"   {status_icon} {self.colorize(file_name, status_color)}")
-            self.print(f"      Ruta: {self.colorize(str(file_result.file_path), Colors.GRAY)}")
-            self.print(
-                f"      Tamaño: {file_result.file_size:,} bytes | Líneas: {file_result.line_count}"
-            )
-
-            if file_result.was_successful:
-                # Mostrar problemas específicos si los hay
-                issues = self._analyze_file_issues(file_result)
-                if issues:
-                    self.print(
-                        f"      Problemas: {self.colorize(', '.join(issues), Colors.YELLOW)}"
-                    )
-
-                # Mostrar métricas principales del archivo
-                if file_result.module_metrics:
-                    complexity_summary = self._get_file_metrics_summary(file_result)
-                    if complexity_summary:
-                        self.print(f"      Métricas: {complexity_summary}")
-
-                if file_result.entities and show_entities:
-                    self.print(f"      Entidades ({len(file_result.entities)}):")
-                    for entity in file_result.entities[:3]:  # Mostrar solo las primeras 3
-                        entity_icon = (
-                            Icons.CLASS if entity.entity_type == "class" else Icons.FUNCTION
-                        )
-                        complexity = entity.metrics.get_metric_value("cyclomatic_complexity")
-                        complexity_str = f" (CC: {complexity:.0f})" if complexity else ""
-
-                        # Color basado en complejidad
-                        if complexity:
-                            complexity_color = self._get_complexity_color(complexity)
-                            colored_complexity = self.colorize(complexity_str, complexity_color)
-                        else:
-                            colored_complexity = complexity_str
-
-                        self.print(f"        {entity_icon} {entity.name}{colored_complexity}")
-
-                    if len(file_result.entities) > 3:
-                        self.print(f"        ... y {len(file_result.entities) - 3} más")
-            else:
-                if file_result.errors:
-                    self.print("      Errores:")
-                    for error in file_result.errors:
-                        self.print(f"        {Icons.ERROR} {error.message}")
-
+            self._print_file_detail(file_path, file_result, show_entities)
             if debug:
                 self.print(f"      Tiempo de análisis: {file_result.analysis_time_ms:.1f}ms")
-
             self.print()
+
+    def _print_file_detail(
+        self, file_path: str | Path, file_result: FileAnalysisResult, show_entities: bool
+    ) -> None:
+        """Imprime la ficha de un archivo: estado, tamaño y análisis o errores."""
+        successful = file_result.was_successful
+        issues = self._analyze_file_issues(file_result) if successful else []
+        if not successful:
+            status_icon, status_color = Icons.ERROR, Colors.RED
+        elif issues:
+            status_icon, status_color = Icons.WARNING, Colors.YELLOW
+        else:
+            status_icon, status_color = Icons.SUCCESS, Colors.GREEN
+
+        self.print(f"   {status_icon} {self.colorize(Path(file_path).name, status_color)}")
+        self.print(f"      Ruta: {self.colorize(str(file_result.file_path), Colors.GRAY)}")
+        self.print(
+            f"      Tamaño: {file_result.file_size:,} bytes | Líneas: {file_result.line_count}"
+        )
+
+        if not successful:
+            self._print_file_errors(file_result)
+            return
+
+        self._print_file_findings(file_result, issues)
+        if show_entities:
+            self._print_file_entities(file_result.entities)
+
+    def _print_file_findings(self, file_result: FileAnalysisResult, issues: list[str]) -> None:
+        """Imprime los problemas y las métricas principales de un archivo."""
+        if issues:
+            self.print(f"      Problemas: {self.colorize(', '.join(issues), Colors.YELLOW)}")
+
+        if file_result.module_metrics:
+            complexity_summary = self._get_file_metrics_summary(file_result)
+            if complexity_summary:
+                self.print(f"      Métricas: {complexity_summary}")
+
+    def _print_file_entities(self, entities: list[EntityAnalysisResult]) -> None:
+        """Imprime las primeras entidades de un archivo con su complejidad."""
+        if not entities:
+            return
+        self.print(f"      Entidades ({len(entities)}):")
+        for entity in entities[:3]:  # Mostrar solo las primeras 3
+            entity_icon = Icons.CLASS if entity.entity_type == "class" else Icons.FUNCTION
+            complexity = entity.metrics.get_metric_value("cyclomatic_complexity")
+            suffix = ""
+            if complexity:
+                suffix = self.colorize(
+                    f" (CC: {complexity:.0f})", self._get_complexity_color(complexity)
+                )
+            self.print(f"        {entity_icon} {entity.name}{suffix}")
+
+        if len(entities) > 3:
+            self.print(f"        ... y {len(entities) - 3} más")
+
+    def _print_file_errors(self, file_result: FileAnalysisResult) -> None:
+        """Imprime los errores de un archivo que no se pudo analizar."""
+        if not file_result.errors:
+            return
+        self.print("      Errores:")
+        for error in file_result.errors:
+            self.print(f"        {Icons.ERROR} {error.message}")
 
     def _print_error_analysis(self, results: ProjectAnalysisResult, detailed: bool = False) -> None:
         """Imprime análisis de errores."""
@@ -1043,66 +1089,67 @@ class ConsoleReporter:
 
     def _analyze_file_issues(self, file_result: FileAnalysisResult) -> list[str]:
         """Analiza los problemas específicos de un archivo."""
-        issues = []
+        issues: list[str] = []
 
         try:
             from pypex.metrics.thresholds import get_threshold_config
 
             threshold_config = get_threshold_config()
-            # Verificar métricas del módulo
             if file_result.module_metrics:
-                # Líneas de código
-                loc = self._extract_scalar_from_metric(
-                    "lines_of_code", file_result.module_metrics.metrics.get("lines_of_code")
-                )
-                if loc is not None and loc > 500:
-                    issues.append("archivo grande")
-
-                # Complejidad ciclomática total
-                cc_thresholds = threshold_config.get_thresholds("cyclomatic_complexity")
-                coupling_thresholds = threshold_config.get_thresholds("fan_in_out")
-                lcom_thresholds = threshold_config.get_thresholds("lcom4")
-                cc = file_result.module_metrics.get_metric_value("cyclomatic_complexity")
-                if cc is not None and cc > cc_thresholds["high"]:
-                    issues.append("alta complejidad")
-
-                # Acoplamiento
-                fan_out = self._extract_scalar_from_metric(
-                    "fan_in_out",
-                    file_result.module_metrics.metrics.get("fan_in_out"),
-                    keys_override=(
-                        "fan_out",
-                        "max_fan_out",
-                        "avg_coupling",
-                        "avg_fan_out",
-                        "avg_calls",
-                    ),
-                )
-                if fan_out is not None and fan_out > coupling_thresholds["high"]:
-                    issues.append("alto acoplamiento")
-
-                # LCOM4 para cohesión
-                lcom4 = file_result.module_metrics.get_metric_value("lcom4")
-                if lcom4 is not None and lcom4 > lcom_thresholds["high"]:
-                    issues.append("baja cohesión")
-
-            # Verificar entidades problemáticas
-            high_complexity_entities = 0
-            entity_cc_threshold = threshold_config.get_thresholds("cyclomatic_complexity")["low"]
-            for entity in file_result.entities:
-                entity_cc = entity.metrics.get_metric_value("cyclomatic_complexity")
-                if entity_cc is not None and entity_cc > entity_cc_threshold:
-                    high_complexity_entities += 1
-
-            if high_complexity_entities > 0:
-                issues.append(
-                    _plural(high_complexity_entities, "función compleja", "funciones complejas")
-                )
+                self._collect_module_issues(file_result.module_metrics, threshold_config, issues)
+            self._collect_entity_issues(file_result.entities, threshold_config, issues)
 
         except Exception as e:
             logger.debug(f"Error analizando problemas del archivo {file_result.file_path}: {e}")
 
         return issues
+
+    def _collect_module_issues(
+        self, metrics: MetricsResult, threshold_config: ThresholdConfig, issues: list[str]
+    ) -> None:
+        """Añade a ``issues`` los problemas detectados en las métricas del módulo."""
+        loc = self._extract_scalar_from_metric(
+            "lines_of_code", metrics.metrics.get("lines_of_code")
+        )
+        if loc is not None and loc > 500:
+            issues.append("archivo grande")
+
+        for metric_name, value, issue in (
+            (
+                "cyclomatic_complexity",
+                metrics.get_metric_value("cyclomatic_complexity"),
+                "alta complejidad",
+            ),
+            ("fan_in_out", self._extract_fan_out(metrics), "alto acoplamiento"),
+            ("lcom4", metrics.get_metric_value("lcom4"), "baja cohesión"),
+        ):
+            if value is not None and value > threshold_config.get_thresholds(metric_name)["high"]:
+                issues.append(issue)
+
+    @staticmethod
+    def _collect_entity_issues(
+        entities: list[EntityAnalysisResult],
+        threshold_config: ThresholdConfig,
+        issues: list[str],
+    ) -> None:
+        """Añade a ``issues`` el número de entidades con complejidad por encima de lo bajo."""
+        threshold = threshold_config.get_thresholds("cyclomatic_complexity")["low"]
+        complex_count = 0
+        for entity in entities:
+            entity_cc = entity.metrics.get_metric_value("cyclomatic_complexity")
+            if entity_cc is not None and entity_cc > threshold:
+                complex_count += 1
+
+        if complex_count > 0:
+            issues.append(_plural(complex_count, "función compleja", "funciones complejas"))
+
+    def _extract_fan_out(self, metrics: MetricsResult) -> float | None:
+        """Escalar de acoplamiento saliente de las métricas de un módulo."""
+        return self._extract_scalar_from_metric(
+            "fan_in_out",
+            metrics.metrics.get("fan_in_out"),
+            keys_override=("fan_out", "max_fan_out", "avg_coupling", "avg_fan_out", "avg_calls"),
+        )
 
     def _get_file_metrics_summary(self, file_result: FileAnalysisResult) -> str:
         """Obtiene un resumen de métricas del archivo."""
@@ -1125,17 +1172,7 @@ class ConsoleReporter:
                 summary_parts.append(f"Cog: {self.colorize(f'{cog:.0f}', cog_color)}")
 
             # Acoplamiento
-            fan_out = self._extract_scalar_from_metric(
-                "fan_in_out",
-                file_result.module_metrics.metrics.get("fan_in_out"),
-                keys_override=(
-                    "fan_out",
-                    "max_fan_out",
-                    "avg_coupling",
-                    "avg_fan_out",
-                    "avg_calls",
-                ),
-            )
+            fan_out = self._extract_fan_out(file_result.module_metrics)
             if fan_out is not None:
                 coupling_color = self._get_complexity_color(fan_out, metric_name="fan_in_out")
                 summary_parts.append(
