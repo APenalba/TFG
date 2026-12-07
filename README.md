@@ -116,7 +116,7 @@ pypex thresholds
 Salida de `pypex analyze --verbosity quiet pypex` sobre este repositorio:
 
 ```text
-✅ pypex: 59/59 files, 19209 LOC, Quality: 69.6/100
+✅ pypex: 59/59 archivos, 19209 LOC, Calidad: 69.6/100
 ```
 
 ---
@@ -483,7 +483,7 @@ Con la opción `--metrics`/`--exclude-metrics` en la CLI se sustituye lo definid
 Salida en texto con colores ANSI e iconos, y cuatro niveles de verbosidad (ver [`pypex analyze`](#pypex-analyze)). No usa tablas de Rich; las tablas y paneles de Rich solo aparecen en `pypex thresholds`. Con `--verbosity quiet`:
 
 ```text
-✅ pypex: 59/59 files, 19209 LOC, Quality: 69.6/100
+✅ pypex: 59/59 archivos, 19209 LOC, Calidad: 69.6/100
 ```
 
 ### HTML (`html`)

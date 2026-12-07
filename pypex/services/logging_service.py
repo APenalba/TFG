@@ -141,7 +141,7 @@ class TqdmProgressBar:
 
 
 class SimpleProgressBar:
-    """Implementación simple de progress bar usando prints."""
+    """Implementación simple de progress bar usando prints en stderr."""
 
     def __init__(self, total: int, description: str = "Progress"):
         self.total = total
@@ -176,17 +176,19 @@ class SimpleProgressBar:
                     f"\r{self.description}: {self.current}/{self.total} ({percentage:.1f}%) "
                     f"- ETA: {eta:.0f}s",
                     end="",
+                    file=sys.stderr,
                     flush=True,
                 )
             else:
                 print(
                     f"\r{self.description}: {self.current}/{self.total} ({percentage:.1f}%)",
                     end="",
+                    file=sys.stderr,
                     flush=True,
                 )
 
         if self.current >= self.total:
-            print()  # Nueva línea al completar
+            print(file=sys.stderr)  # Nueva línea al completar
 
     def close(self) -> None:
         """Finaliza la barra de progreso."""
@@ -238,6 +240,9 @@ class ProgressBarManager:
                     TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
                     TimeRemainingColumn(),
                     TimeElapsedColumn(),
+                    # La interfaz de progreso va a stderr: stdout queda para el reporte
+                    console=Console(stderr=True),
+                    redirect_stdout=False,
                     transient=True,
                 )
                 progress.start()

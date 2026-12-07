@@ -251,6 +251,25 @@ class TestProgressBarExceptions:
             bar.update(2)
 
 
+@pytest.mark.parametrize(
+    ("prefer_rich", "prefer_tqdm"),
+    [(True, False), (False, True), (False, False)],
+    ids=["rich", "tqdm", "simple"],
+)
+def test_progress_bar_writes_only_to_stderr(prefer_rich, prefer_tqdm, capsys, monkeypatch):
+    monkeypatch.setenv("FORCE_COLOR", "1")  # Rich solo anima la barra en una terminal
+    monkeypatch.setenv("TERM", "xterm-256color")
+    manager = ProgressBarManager(prefer_rich=prefer_rich, prefer_tqdm=prefer_tqdm)
+
+    with manager.create_progress_bar(2, "Analizando") as bar:
+        print("reporte")
+        bar.update(2)
+
+    captured = capsys.readouterr()
+    assert captured.out == "reporte\n"
+    assert "Analizando" in captured.err
+
+
 def test_progress_bar_rich_init_failure_falls_back():
     manager = ProgressBarManager(prefer_rich=True, prefer_tqdm=False)
     with patch.object(logging_service, "Progress", side_effect=RuntimeError("no rich")):

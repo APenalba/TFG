@@ -29,11 +29,14 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 - **Seguridad del reporte HTML**: se escapan los datos no confiables y se elimina un XSS
   en la búsqueda.
 - **Reporters de consola y JSON**: salida coherente entre reporters y manejadores de registro corregidos.
+- **Barras de progreso**: se escriben en `stderr`, así que ya no contaminan el reporte al
+  redirigir `stdout`.
 
 ### Cambiado
 
 - **Umbrales de `design_complexity`**: pasan de 2/5/10 a 5/10/20, la escala de McCabe para v(G)
   (límite 10 por función). Con `medium = 5` se marcaba en torno al 23 % de las funciones normales.
+- **Reporte de consola**: todos los textos están en español, como el resto de PyPex.
 - **Experiencia de usuario de los reporters**: mejoras de UX en el reporte HTML, incluida la
   barra lateral en móvil, y uso seguro del almacenamiento del navegador.
 - **Iconos SVG**: `SVGIconManager` carga los iconos desde el paquete `pypex.assets` con
