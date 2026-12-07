@@ -85,12 +85,7 @@ class ASTParser(IASTParser):
         path = Path(file_path)
         logger.debug(f"Parseando archivo con AST estándar: {path}")
 
-        if not path.exists() or not path.is_file():
-            logger.error(f"El archivo {file_path} no existe o no es un archivo")
-            raise FileNotFoundError(f"El archivo {file_path} no existe")
-
-        if source is None:
-            source = self.read_source(path)
+        source = self._load_source(file_path, source)
         try:
             ast_tree = ast.parse(source, filename=str(path))
         except (SyntaxError, ValueError) as e:
@@ -98,6 +93,14 @@ class ASTParser(IASTParser):
             raise ParsingError(f"Error al parsear {file_path}: {str(e)}") from e
         logger.debug(f"AST generado correctamente para {path}")
         return ast_tree
+
+    def _load_source(self, file_path: str | Path, source: str | None) -> str:
+        """Comprueba que el archivo existe y devuelve ``source`` o, si falta, su contenido."""
+        path = Path(file_path)
+        if not path.is_file():
+            logger.error(f"El archivo {file_path} no existe o no es un archivo")
+            raise FileNotFoundError(f"El archivo {file_path} no existe")
+        return self.read_source(path) if source is None else source
 
     def read_source(self, file_path: str | Path) -> str:
         """Lee el código fuente respetando la codificación PEP 263 (``tokenize.open``).
@@ -134,11 +137,7 @@ class ASTParser(IASTParser):
         path = Path(file_path)
         logger.debug(f"Parseando archivo con Astroid: {path}")
 
-        if not path.exists() or not path.is_file():
-            logger.error(f"El archivo {file_path} no existe o no es un archivo")
-            raise FileNotFoundError(f"El archivo {file_path} no existe")
-
-        content = self.read_source(path) if source is None else source
+        content = self._load_source(file_path, source)
         logger.debug(f"Archivo leído para Astroid: {len(content)} caracteres")
 
         try:
@@ -150,7 +149,8 @@ class ASTParser(IASTParser):
         logger.debug(f"Árbol Astroid generado correctamente para {path}")
         return astroid_tree
 
-    def extract_functions(self, tree: ast.Module) -> list[ast.FunctionDef]:
+    @staticmethod
+    def extract_functions(tree: ast.Module) -> list[ast.FunctionDef]:
         """Extrae todas las definiciones de funciones del AST.
 
         Args:
@@ -163,7 +163,8 @@ class ASTParser(IASTParser):
         logger.debug(f"Extraídas {len(functions)} definiciones de funciones")
         return functions
 
-    def extract_classes(self, tree: ast.Module) -> list[ast.ClassDef]:
+    @staticmethod
+    def extract_classes(tree: ast.Module) -> list[ast.ClassDef]:
         """Extrae todas las definiciones de clases del AST.
 
         Args:
@@ -176,7 +177,8 @@ class ASTParser(IASTParser):
         logger.debug(f"Extraídas {len(classes)} definiciones de clases")
         return classes
 
-    def extract_imports(self, tree: ast.Module) -> set[str]:
+    @staticmethod
+    def extract_imports(tree: ast.Module) -> set[str]:
         """Extrae todos los imports del AST.
 
         Args:
