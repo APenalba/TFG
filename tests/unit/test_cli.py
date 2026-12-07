@@ -1947,3 +1947,615 @@ class TestRepositoryUrls:
 
         text = " ".join(result.output.split())
         assert "Obligatorio con los formatos html y json" in text
+
+
+# --- Puertas de calidad y búsqueda automática de configuración -----------------------
+
+# ``parameter_count`` (umbrales normal: low 3, medium 5, high 7) fija el nivel exacto
+# de cada función: 2 parámetros -> Baja, 4 -> Media, 6 -> Alta y 8 -> Muy alta.
+_CLEAN_SOURCE = "def add(a, b):\n    return a + b\n"
+_LEVEL_SOURCES = {
+    "medium": "def four(a, b, c, d):\n    return a\n",
+    "high": "def six(a, b, c, d, e, f):\n    return a\n",
+    "very_high": "def eight(a, b, c, d, e, f, g, h):\n    return a\n",
+}
+_BROKEN_SOURCE = "def broken(:\n    pass\n"
+
+
+def _gate_project(tmp_path, *sources: str):
+    """Proyecto en ``tmp_path/repo/src`` acotado por un ``.git`` (sin configs ajenas)."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    src = repo / "src"
+    src.mkdir()
+    for index, source in enumerate((_CLEAN_SOURCE, *sources)):
+        (src / f"mod_{index}.py").write_text(source, encoding="utf-8")
+    return src
+
+
+def _run_analyze(*args: str):
+    return CliRunner().invoke(main, ["analyze", "--verbosity", "quiet", *args])
+
+
+class TestFailOnGate:
+    @pytest.mark.parametrize(
+        ("entity_level", "fail_on", "expected_exit"),
+        [
+            ("medium", "medium", 1),
+            ("medium", "high", 0),
+            ("medium", "very_high", 0),
+            ("high", "medium", 1),
+            ("high", "high", 1),
+            ("high", "very_high", 0),
+            ("very_high", "medium", 1),
+            ("very_high", "high", 1),
+            ("very_high", "very_high", 1),
+        ],
+    )
+    def test_exit_code_follows_level(self, tmp_path, entity_level, fail_on, expected_exit):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES[entity_level])
+
+        result = _run_analyze(str(src), "--fail-on", fail_on)
+
+        assert result.exit_code == expected_exit, result.output
+
+    @pytest.mark.parametrize("fail_on", ["medium", "high", "very_high"])
+    def test_clean_project_passes(self, tmp_path, fail_on):
+        result = _run_analyze(str(_gate_project(tmp_path)), "--fail-on", fail_on)
+
+        assert result.exit_code == 0, result.output
+        assert "Puertas de calidad" not in result.stderr
+
+    def test_failure_summary_goes_to_stderr(self, tmp_path):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["very_high"])
+
+        result = _run_analyze(str(src), "--fail-on", "high")
+
+        assert result.exit_code == 1
+        assert "Puertas de calidad no superadas" in result.stderr
+        assert "--fail-on high: 1 entidad(es)" in result.stderr
+        assert "eight (parameter_count = 8) mod_1.py:1" in result.stderr
+        assert "Puertas de calidad" not in result.stdout
+        # El reporte se genera igualmente
+        assert "Calidad" in result.stdout
+
+    def test_choice_is_case_insensitive(self, tmp_path):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["high"])
+
+        result = _run_analyze(str(src), "--fail-on", "HIGH")
+
+        assert result.exit_code == 1
+        assert "--fail-on high" in result.stderr
+
+    def test_invalid_choice_is_usage_error(self, tmp_path):
+        result = _run_analyze(str(_gate_project(tmp_path)), "--fail-on", "extreme")
+
+        assert result.exit_code == 2
+        assert "extreme" in result.output
+
+    def test_excluded_metrics_do_not_fail(self, tmp_path):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["very_high"])
+
+        result = _run_analyze(str(src), "--fail-on", "medium", "-x", "parameter_count")
+
+        assert result.exit_code == 0, result.output
+
+    def test_threshold_profile_is_respected(self, tmp_path):
+        # permissive escala los umbrales x1.5: 6 parámetros < medium (7.5)
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["high"])
+
+        assert _run_analyze(str(src), "--fail-on", "high", "-t", "permissive").exit_code == 0
+        assert _run_analyze(str(src), "--fail-on", "high", "-t", "normal").exit_code == 1
+
+    def test_lists_at_most_five_entities(self, tmp_path):
+        sources = [f"def f{i}(a, b, c, d, e, f, g, h):\n    return a\n" for i in range(7)]
+        src = _gate_project(tmp_path, *sources)
+
+        result = _run_analyze(str(src), "--fail-on", "very_high")
+
+        assert result.exit_code == 1
+        assert "7 entidad(es)" in result.stderr
+        assert result.stderr.count("(parameter_count = 8)") == 5
+        assert "... y 2 más" in result.stderr
+
+    def test_entity_reported_once_across_metrics(self, tmp_path):
+        source = (
+            "def busy(a, b, c, d, e, f, g, h):\n"
+            + "".join(f"    if a == {i}:\n        return {i}\n" for i in range(60))
+            + "    return a\n"
+        )
+        src = _gate_project(tmp_path, source)
+
+        result = _run_analyze(str(src), "--fail-on", "very_high")
+
+        assert result.exit_code == 1
+        assert "1 entidad(es)" in result.stderr
+        assert result.stderr.count("busy (") == 1
+
+    def test_report_file_is_written_before_failing(self, tmp_path):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["very_high"])
+        out = tmp_path / "report.json"
+
+        result = _run_analyze(str(src), "--fail-on", "high", "-f", "json", "-o", str(out))
+
+        assert result.exit_code == 1
+        assert json.loads(out.read_text(encoding="utf-8"))["files"]
+
+    def test_non_finite_values_are_not_alerts(self, tmp_path):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["very_high"])
+
+        with patch(
+            "pypex.cli.ResultsProcessor.get_metric_scalar", return_value=float("inf")
+        ) as scalar:
+            result = _run_analyze(str(src), "--fail-on", "medium")
+
+        assert scalar.called
+        assert result.exit_code == 0, result.output
+
+
+class TestMinScoreGate:
+    def test_score_below_minimum_fails(self, tmp_path):
+        # 1 de 2 entidades con problemas -> 50
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["very_high"])
+
+        result = _run_analyze(str(src), "--min-score", "60")
+
+        assert result.exit_code == 1
+        assert "--min-score 60: la puntuación de calidad (50.0) es inferior" in result.stderr
+
+    @pytest.mark.parametrize("min_score", ["0", "50", "49.9"])
+    def test_score_at_or_above_minimum_passes(self, tmp_path, min_score):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["very_high"])
+
+        result = _run_analyze(str(src), "--min-score", min_score)
+
+        assert result.exit_code == 0, result.output
+
+    def test_perfect_score_passes_min_100(self, tmp_path):
+        result = _run_analyze(str(_gate_project(tmp_path)), "--min-score", "100")
+
+        assert result.exit_code == 0, result.output
+
+    def test_strict_profile_uses_advanced_score(self, tmp_path):
+        # strict (x0.7): 4 parámetros >= medium (3.5) -> Alta, peso 0.5 -> 75
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["medium"])
+
+        failing = _run_analyze(str(src), "-t", "strict", "--min-score", "80")
+        passing = _run_analyze(str(src), "-t", "strict", "--min-score", "75")
+
+        assert failing.exit_code == 1
+        assert "(75.0)" in failing.stderr
+        assert passing.exit_code == 0, passing.output
+
+    @pytest.mark.parametrize("value", ["-1", "100.5", "abc"])
+    def test_out_of_range_is_usage_error(self, tmp_path, value):
+        result = _run_analyze(str(_gate_project(tmp_path)), "--min-score", value)
+
+        assert result.exit_code == 2
+
+    def test_non_finite_score_fails(self, tmp_path):
+        with patch("pypex.cli._quality_score", return_value=float("nan")):
+            result = _run_analyze(str(_gate_project(tmp_path)), "--min-score", "0")
+
+        assert result.exit_code == 1
+        assert "(N/D)" in result.stderr
+
+
+class TestStrictParseGate:
+    def test_broken_file_fails(self, tmp_path):
+        src = _gate_project(tmp_path, _BROKEN_SOURCE)
+
+        result = _run_analyze(str(src), "--strict-parse")
+
+        assert result.exit_code == 1
+        assert "--strict-parse: 1 archivo(s) no se pudieron analizar" in result.stderr
+        assert "mod_1.py" in result.stderr
+
+    def test_broken_file_passes_without_flag(self, tmp_path):
+        result = _run_analyze(str(_gate_project(tmp_path, _BROKEN_SOURCE)))
+
+        assert result.exit_code == 0, result.output
+
+    def test_valid_project_passes(self, tmp_path):
+        result = _run_analyze(str(_gate_project(tmp_path)), "--strict-parse")
+
+        assert result.exit_code == 0, result.output
+
+    def test_analysis_warnings_fail(self, tmp_path):
+        from pypex.core.results import AnalysisError, ErrorSeverity
+
+        warning = AnalysisError(
+            message="aviso de prueba", severity=ErrorSeverity.WARNING, component="test"
+        )
+        with patch(
+            "pypex.core.results.ProjectAnalysisResult.get_all_errors", return_value=[warning]
+        ):
+            result = _run_analyze(str(_gate_project(tmp_path)), "--strict-parse")
+
+        assert result.exit_code == 1
+        assert "0 archivo(s)" in result.stderr
+        assert "1 error(es)" in result.stderr
+        assert "aviso de prueba" in result.stderr
+
+
+class TestCombinedGates:
+    def test_all_failures_are_reported_together(self, tmp_path):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["very_high"], _BROKEN_SOURCE)
+
+        result = _run_analyze(str(src), "--fail-on", "high", "--min-score", "90", "--strict-parse")
+
+        assert result.exit_code == 1
+        assert "--fail-on high" in result.stderr
+        assert "--min-score 90" in result.stderr
+        assert "--strict-parse" in result.stderr
+
+    def test_no_gates_never_fail(self, tmp_path):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["very_high"], _BROKEN_SOURCE)
+
+        result = _run_analyze(str(src))
+
+        assert result.exit_code == 0, result.output
+        assert "Puertas de calidad" not in result.stderr
+
+    def test_gates_are_not_evaluated_when_disabled(self, tmp_path):
+        with (
+            patch("pypex.cli._quality_score") as score,
+            patch("pypex.cli._entities_at_level") as entities,
+        ):
+            result = _run_analyze(str(_gate_project(tmp_path)))
+
+        assert result.exit_code == 0, result.output
+        score.assert_not_called()
+        entities.assert_not_called()
+
+
+class TestGateConfigPrecedence:
+    """CLI > archivo de configuración > desactivadas."""
+
+    @staticmethod
+    def _config(tmp_path, data):
+        path = tmp_path / "gates.yaml"
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        return str(path)
+
+    def test_fail_on_from_config(self, tmp_path):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["high"])
+        cfg = self._config(tmp_path, {"fail_on": "high"})
+
+        result = _run_analyze(str(src), "-c", cfg)
+
+        assert result.exit_code == 1
+        assert "--fail-on high" in result.stderr
+
+    def test_fail_on_from_config_is_case_insensitive(self, tmp_path):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["high"])
+        cfg = self._config(tmp_path, {"fail_on": "HIGH"})
+
+        assert _run_analyze(str(src), "-c", cfg).exit_code == 1
+
+    @pytest.mark.parametrize(
+        ("config_level", "cli_level", "expected_exit"),
+        [("very_high", "high", 1), ("high", "very_high", 0), ("medium", "very_high", 0)],
+    )
+    def test_cli_fail_on_overrides_config(self, tmp_path, config_level, cli_level, expected_exit):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["high"])
+        cfg = self._config(tmp_path, {"fail_on": config_level})
+
+        result = _run_analyze(str(src), "-c", cfg, "--fail-on", cli_level)
+
+        assert result.exit_code == expected_exit, result.output
+
+    def test_min_score_from_config(self, tmp_path):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["very_high"])
+
+        assert (
+            _run_analyze(str(src), "-c", self._config(tmp_path, {"min_score": 60})).exit_code == 1
+        )
+        assert (
+            _run_analyze(str(src), "-c", self._config(tmp_path, {"min_score": 50})).exit_code == 0
+        )
+
+    def test_cli_min_score_overrides_config(self, tmp_path):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["very_high"])
+        cfg = self._config(tmp_path, {"min_score": 60.5})
+
+        assert _run_analyze(str(src), "-c", cfg, "--min-score", "40").exit_code == 0
+        stricter = _run_analyze(
+            str(src), "-c", self._config(tmp_path, {"min_score": 10}), "--min-score", "60"
+        )
+        assert stricter.exit_code == 1
+
+    def test_strict_parse_from_config(self, tmp_path):
+        src = _gate_project(tmp_path, _BROKEN_SOURCE)
+        cfg = self._config(tmp_path, {"strict_parse": True})
+
+        assert _run_analyze(str(src), "-c", cfg).exit_code == 1
+
+    def test_cli_no_strict_parse_overrides_config(self, tmp_path):
+        src = _gate_project(tmp_path, _BROKEN_SOURCE)
+        cfg = self._config(tmp_path, {"strict_parse": True})
+
+        result = _run_analyze(str(src), "-c", cfg, "--no-strict-parse")
+
+        assert result.exit_code == 0, result.output
+
+    def test_cli_strict_parse_overrides_config_false(self, tmp_path):
+        src = _gate_project(tmp_path, _BROKEN_SOURCE)
+        cfg = self._config(tmp_path, {"strict_parse": False})
+
+        assert _run_analyze(str(src), "-c", cfg, "--strict-parse").exit_code == 1
+
+    def test_null_values_keep_gates_disabled(self, tmp_path):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["very_high"], _BROKEN_SOURCE)
+        cfg = self._config(tmp_path, {"fail_on": None, "min_score": None, "strict_parse": None})
+
+        result = _run_analyze(str(src), "-c", cfg)
+
+        assert result.exit_code == 0, result.output
+
+    @pytest.mark.parametrize(
+        ("data", "message"),
+        [
+            ({"fail_on": 3}, "'fail_on' debe ser una cadena de texto"),
+            ({"fail_on": "extreme"}, "Nivel de fail_on inválido: 'extreme'"),
+            ({"min_score": 150}, "'min_score' debe ser un número entre 0 y 100"),
+            ({"min_score": -0.5}, "'min_score' debe ser un número entre 0 y 100"),
+            ({"min_score": "80"}, "'min_score' debe ser un número entre 0 y 100"),
+            ({"min_score": True}, "'min_score' debe ser un número entre 0 y 100"),
+            ({"min_score": float("nan")}, "'min_score' debe ser un número entre 0 y 100"),
+            ({"strict_parse": "yes"}, "'strict_parse' debe ser un booleano"),
+            ({"strict_parse": 1}, "'strict_parse' debe ser un booleano"),
+        ],
+    )
+    def test_invalid_config_values_are_rejected(self, tmp_path, data, message):
+        src = _gate_project(tmp_path)
+
+        result = _run_analyze(str(src), "-c", self._config(tmp_path, data))
+
+        assert result.exit_code == 1
+        assert message in result.output
+
+    @pytest.mark.parametrize("value", [0, 100, 99.9])
+    def test_valid_min_score_bounds(self, tmp_path, value):
+        result = _run_analyze(
+            str(_gate_project(tmp_path)), "-c", self._config(tmp_path, {"min_score": value})
+        )
+
+        assert result.exit_code == 0, result.output
+
+
+_PYPROJECT_GATES = """\
+[project]
+name = "demo"
+
+[tool.pypex]
+fail_on = "high"
+"""
+
+
+class TestConfigAutoDiscovery:
+    @pytest.fixture
+    def src(self, tmp_path):
+        return _gate_project(tmp_path, _LEVEL_SOURCES["high"])
+
+    @pytest.mark.parametrize("name", [".pypex.yaml", ".pypex.yml", "pypex.yaml", "pypex.yml"])
+    def test_yaml_config_in_repo_root_is_used(self, src, name):
+        (src.parent / name).write_text("fail_on: high\n", encoding="utf-8")
+
+        result = _run_analyze(str(src))
+
+        assert result.exit_code == 1
+        assert "--fail-on high" in result.stderr
+
+    def test_config_is_found_from_single_file(self, src):
+        (src.parent / ".pypex.yaml").write_text("fail_on: high\n", encoding="utf-8")
+
+        assert _run_analyze(str(src / "mod_1.py")).exit_code == 1
+        assert _run_analyze(str(src / "mod_0.py")).exit_code == 0
+
+    def test_config_in_target_directory_is_used(self, src):
+        (src / ".pypex.yaml").write_text("fail_on: high\n", encoding="utf-8")
+
+        assert _run_analyze(str(src)).exit_code == 1
+
+    def test_pyproject_tool_pypex_is_used(self, src):
+        (src.parent / "pyproject.toml").write_text(_PYPROJECT_GATES, encoding="utf-8")
+
+        result = _run_analyze(str(src))
+
+        assert result.exit_code == 1
+        assert "--fail-on high" in result.stderr
+
+    def test_pyproject_without_tool_pypex_is_ignored(self, src):
+        (src.parent / "pyproject.toml").write_text("[project]\nname = 'demo'\n", encoding="utf-8")
+
+        assert _run_analyze(str(src)).exit_code == 0
+
+    def test_yaml_beats_pyproject_in_same_directory(self, src):
+        (src.parent / "pyproject.toml").write_text(_PYPROJECT_GATES, encoding="utf-8")
+        (src.parent / ".pypex.yaml").write_text("fail_on: very_high\n", encoding="utf-8")
+
+        assert _run_analyze(str(src)).exit_code == 0
+
+    def test_nearest_config_wins(self, src):
+        (src.parent / ".pypex.yaml").write_text("fail_on: high\n", encoding="utf-8")
+        (src / "pypex.yml").write_text("fail_on: very_high\n", encoding="utf-8")
+
+        assert _run_analyze(str(src)).exit_code == 0
+
+    def test_search_stops_at_git_root(self, tmp_path, src):
+        (tmp_path / ".pypex.yaml").write_text("fail_on: high\n", encoding="utf-8")
+
+        assert _run_analyze(str(src)).exit_code == 0
+
+    def test_no_config_skips_discovery(self, src):
+        (src.parent / ".pypex.yaml").write_text("fail_on: high\n", encoding="utf-8")
+
+        result = _run_analyze(str(src), "--no-config")
+
+        assert result.exit_code == 0, result.output
+
+    def test_explicit_config_wins_over_discovery(self, tmp_path, src):
+        (src.parent / ".pypex.yaml").write_text("fail_on: high\n", encoding="utf-8")
+        explicit = tmp_path / "explicit.yaml"
+        explicit.write_text("fail_on: very_high\n", encoding="utf-8")
+
+        assert _run_analyze(str(src), "-c", str(explicit)).exit_code == 0
+        assert _run_analyze(str(src), "-c", str(explicit), "--no-config").exit_code == 0
+
+    def test_cli_overrides_discovered_config(self, src):
+        (src.parent / ".pypex.yaml").write_text("fail_on: high\n", encoding="utf-8")
+
+        assert _run_analyze(str(src), "--fail-on", "very_high").exit_code == 0
+
+    def test_discovered_config_applies_other_options(self, tmp_path, src):
+        out = tmp_path / "discovered.json"
+        (src.parent / ".pypex.yaml").write_text(
+            yaml.safe_dump({"format": "json", "output_path": str(out)}), encoding="utf-8"
+        )
+
+        result = _run_analyze(str(src))
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(out.read_text(encoding="utf-8"))["files"]
+
+    def test_invalid_discovered_config_is_an_error(self, src):
+        bad = src.parent / ".pypex.yaml"
+        bad.write_text("fail_on: [unclosed\n", encoding="utf-8")
+
+        result = _run_analyze(str(src))
+
+        assert result.exit_code == 1
+        assert "Error al parsear" in result.output
+        assert ".pypex.yaml" in result.output
+
+    def test_invalid_discovered_values_are_validated(self, src):
+        (src.parent / ".pypex.yaml").write_text("min_score: 500\n", encoding="utf-8")
+
+        result = _run_analyze(str(src))
+
+        assert result.exit_code == 1
+        assert "'min_score' debe ser un número entre 0 y 100" in result.output
+
+    def test_explicit_pyproject_config(self, tmp_path, src):
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text(_PYPROJECT_GATES, encoding="utf-8")
+
+        assert _run_analyze(str(src), "-c", str(pyproject)).exit_code == 1
+
+    def test_explicit_pyproject_without_table_is_an_error(self, tmp_path, src):
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text("[project]\nname = 'demo'\n", encoding="utf-8")
+
+        result = _run_analyze(str(src), "-c", str(pyproject))
+
+        assert result.exit_code == 1
+        assert "[tool.pypex]" in result.output
+
+    def test_explicit_invalid_toml_is_a_parse_error(self, tmp_path, src):
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text("[tool.pypex\n", encoding="utf-8")
+
+        result = _run_analyze(str(src), "-c", str(pyproject))
+
+        assert result.exit_code == 1
+        assert "Error al parsear" in result.output
+
+
+class TestLoadConfigFileToml:
+    def test_load_pyproject_table(self, tmp_path):
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text(
+            '[tool.pypex]\nthresholds_profile = "strict"\nmin_score = 80\n', encoding="utf-8"
+        )
+
+        assert load_config_file(str(pyproject)) == {"thresholds_profile": "strict", "min_score": 80}
+
+    def test_empty_pypex_table_is_empty_config(self, tmp_path):
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text("[tool.pypex]\n", encoding="utf-8")
+
+        assert load_config_file(str(pyproject)) == {}
+
+    def test_non_table_value_is_rejected(self, tmp_path):
+        pyproject = tmp_path / "pyproject.toml"
+        pyproject.write_text("[tool]\npypex = 3\n", encoding="utf-8")
+
+        with pytest.raises(click.ClickException, match="debe contener un diccionario"):
+            load_config_file(str(pyproject))
+
+    def test_null_json_is_still_rejected(self, tmp_path):
+        cfg = tmp_path / "pypex.json"
+        cfg.write_text("null", encoding="utf-8")
+
+        with pytest.raises(click.ClickException, match="debe contener un diccionario"):
+            load_config_file(str(cfg))
+
+
+class TestThresholdsConfigDiscovery:
+    @pytest.fixture(autouse=True)
+    def _plain_output(self, monkeypatch):
+        monkeypatch.setattr(
+            "pypex.cli.get_presentation_service", lambda: FallbackPresentationService()
+        )
+
+    @pytest.fixture
+    def repo(self, tmp_path, monkeypatch):
+        repo = tmp_path / "repo"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "sub").mkdir()
+        monkeypatch.chdir(repo / "sub")
+        return repo
+
+    def test_discovers_config_from_cwd(self, repo):
+        (repo / ".pypex.yaml").write_text("thresholds_profile: strict\n", encoding="utf-8")
+
+        result = CliRunner().invoke(main, ["thresholds"])
+
+        assert result.exit_code == 0, result.output
+        assert "Perfil activo: strict" in result.output
+
+    def test_discovers_pyproject_from_cwd(self, repo):
+        (repo / "pyproject.toml").write_text(
+            '[tool.pypex]\nthresholds_profile = "permissive"\n', encoding="utf-8"
+        )
+
+        result = CliRunner().invoke(main, ["thresholds"])
+
+        assert result.exit_code == 0, result.output
+        assert "Perfil activo: permissive" in result.output
+
+    def test_no_config_skips_discovery(self, repo):
+        (repo / ".pypex.yaml").write_text("thresholds_profile: strict\n", encoding="utf-8")
+
+        result = CliRunner().invoke(main, ["thresholds", "--no-config"])
+
+        assert result.exit_code == 0, result.output
+        assert "Perfil activo: normal" in result.output
+
+    def test_without_config_uses_default(self, repo):
+        result = CliRunner().invoke(main, ["thresholds"])
+
+        assert result.exit_code == 0, result.output
+        assert "Perfil activo: normal" in result.output
+
+    def test_cli_profile_wins_over_discovered(self, repo):
+        (repo / ".pypex.yaml").write_text("thresholds_profile: strict\n", encoding="utf-8")
+
+        result = CliRunner().invoke(main, ["thresholds", "-t", "permissive"])
+
+        assert result.exit_code == 0, result.output
+        assert "Perfil activo: permissive" in result.output
+
+    def test_discovered_custom_thresholds_are_shown(self, repo):
+        (repo / ".pypex.yaml").write_text(
+            yaml.safe_dump(
+                {"thresholds": {"cyclomatic_complexity": {"low": 11, "medium": 22, "high": 33}}}
+            ),
+            encoding="utf-8",
+        )
+
+        result = CliRunner().invoke(main, ["thresholds"])
+
+        assert result.exit_code == 0, result.output
+        assert "Bajo: 11" in result.output

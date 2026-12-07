@@ -548,3 +548,166 @@ def test_invalid_inputs_fail_fast_with_clean_errors(project: Path, tmp_path: Pat
     empty_list.write_text("[]\n", encoding="utf-8")
     result = invoke(str(project), "--config", str(empty_list))
     assert result.exit_code == 1 and "debe contener un diccionario" in result.output
+
+
+# --- Puertas de calidad (CI/CD) y búsqueda automática de configuración ---------------
+
+
+@pytest.fixture
+def gated_repo(tmp_path: Path) -> Path:
+    """Repositorio git con una función de complejidad muy alta y otra limpia.
+
+    ``.git`` acota la búsqueda automática de configuración al propio repositorio.
+    """
+    repo = tmp_path / "gated_repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "src").mkdir()
+    (repo / "src" / "clean.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (repo / "src" / "complex.py").write_text(
+        "def configure(a, b, c, d, e, f, g, h):\n    return a\n", encoding="utf-8"
+    )
+    return repo
+
+
+def run_module(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    """Ejecuta ``python -m pypex`` como en un pipeline de CI."""
+    return subprocess.run(
+        [sys.executable, "-m", "pypex", *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+    )
+
+
+def test_ci_gates_exit_codes_in_real_process(gated_repo: Path) -> None:
+    src = str(gated_repo / "src")
+
+    passing = run_module(
+        "analyze", src, "--verbosity", "quiet", "--fail-on", "very_high", "-x", "parameter_count"
+    )
+    assert passing.returncode == 0, passing.stdout + passing.stderr
+
+    failing = run_module(
+        "analyze", src, "--verbosity", "quiet", "--fail-on", "very_high", "--min-score", "75"
+    )
+    assert failing.returncode == 1, failing.stdout + failing.stderr
+    assert "Puertas de calidad no superadas" in failing.stderr
+    assert "configure (parameter_count = 8) complex.py:1" in failing.stderr
+    assert "--min-score 75: la puntuación de calidad (50.0) es inferior" in failing.stderr
+    assert "Puertas de calidad" not in failing.stdout
+    # El reporte se genera antes de evaluar las puertas
+    assert "Calidad: 50.0/100" in failing.stdout
+
+
+def test_strict_parse_exit_code_with_partial_syntax(partial_project: Path, tmp_path: Path) -> None:
+    report_path = tmp_path / "partial.json"
+    args = (str(partial_project), "--format", "json", "--output", str(report_path))
+
+    lenient = invoke(*args, "--no-config")
+    assert lenient.exit_code == 0, lenient.output
+
+    strict = invoke(*args, "--no-config", "--strict-parse")
+    assert strict.exit_code == 1
+    assert "--strict-parse: 1 archivo(s) no se pudieron analizar" in strict.stderr
+    assert "broken.py" in strict.stderr
+    assert json.loads(report_path.read_text(encoding="utf-8"))["files"]
+
+
+def test_gates_from_config_file_and_cli_precedence(gated_repo: Path, tmp_path: Path) -> None:
+    src = str(gated_repo / "src")
+    config = tmp_path / "ci.yaml"
+    config.write_text(
+        yaml.safe_dump({"fail_on": "high", "min_score": 40, "strict_parse": True}),
+        encoding="utf-8",
+    )
+
+    from_config = invoke(src, "--verbosity", "quiet", "-c", str(config))
+    assert from_config.exit_code == 1
+    assert "--fail-on high" in from_config.stderr
+    assert "--min-score" not in from_config.stderr
+
+    # Las opciones de la CLI sustituyen a las del archivo
+    overridden = invoke(
+        src, "--verbosity", "quiet", "-c", str(config), "-x", "parameter_count", "--min-score", "10"
+    )
+    assert overridden.exit_code == 0, overridden.output
+
+    stricter = invoke(src, "--verbosity", "quiet", "-c", str(config), "--min-score", "60")
+    assert stricter.exit_code == 1
+    assert "--min-score 60" in stricter.stderr
+
+
+def test_auto_discovers_dot_pypex_yaml_from_subdirectory(gated_repo: Path) -> None:
+    (gated_repo / ".pypex.yaml").write_text(
+        yaml.safe_dump({"fail_on": "high", "thresholds_profile": "permissive"}),
+        encoding="utf-8",
+    )
+
+    # permissive (x1.5): 8 parámetros >= medium (7.5) -> Alta
+    result = run_module("analyze", "src/complex.py", "--verbosity", "quiet", cwd=gated_repo)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "--fail-on high" in result.stderr
+    assert "Cargando configuración" not in result.stdout + result.stderr
+
+    disabled = run_module(
+        "analyze", "src/complex.py", "--verbosity", "quiet", "--no-config", cwd=gated_repo
+    )
+    assert disabled.returncode == 0, disabled.stdout + disabled.stderr
+
+
+def test_auto_discovers_pyproject_tool_pypex(gated_repo: Path, tmp_path: Path) -> None:
+    (gated_repo / "pyproject.toml").write_text(
+        """\
+[project]
+name = "gated"
+
+[tool.pypex]
+format = "json"
+output_path = "pypex-report.json"
+min_score = 90
+
+[tool.pypex.thresholds]
+parameter_count = { low = 10, medium = 20, high = 30 }
+""",
+        encoding="utf-8",
+    )
+
+    result = run_module("analyze", "src", cwd=gated_repo)
+
+    # Con los umbrales personalizados ninguna entidad es problemática: score 100
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads((gated_repo / "pypex-report.json").read_text(encoding="utf-8"))
+    assert len(report["files"]) == 2
+
+
+def test_discovery_stops_at_git_root(gated_repo: Path, tmp_path: Path) -> None:
+    (tmp_path / ".pypex.yaml").write_text("fail_on: medium\n", encoding="utf-8")
+
+    result = invoke(str(gated_repo / "src" / "clean.py"), "--verbosity", "quiet")
+
+    assert result.exit_code == 0, result.output
+
+
+def test_thresholds_command_discovers_config(gated_repo: Path) -> None:
+    (gated_repo / "pyproject.toml").write_text(
+        '[tool.pypex]\nthresholds_profile = "strict"\n', encoding="utf-8"
+    )
+
+    discovered = run_module("thresholds", cwd=gated_repo / "src")
+    assert discovered.returncode == 0, discovered.stdout + discovered.stderr
+    assert re.search(r"Perfil activo:\W*strict", discovered.stdout)
+
+    skipped = run_module("thresholds", "--no-config", cwd=gated_repo / "src")
+    assert skipped.returncode == 0, skipped.stdout + skipped.stderr
+    assert re.search(r"Perfil activo:\W*normal", skipped.stdout)
+
+
+def test_example_config_documents_gate_options() -> None:
+    example = Path(__file__).resolve().parents[2] / "pypex-config.example.yaml"
+    text = example.read_text(encoding="utf-8")
+    config = yaml.safe_load(text)
+
+    assert config["strict_parse"] is False
+    for key in ("fail_on", "min_score", "[tool.pypex]", ".pypex.yaml", "--no-config"):
+        assert key in text

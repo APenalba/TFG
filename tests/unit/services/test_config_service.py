@@ -2,12 +2,20 @@
 
 import json
 import tempfile
+import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from pypex.services.config_service import ConfigService, get_config
+from pypex.services.config_service import (
+    CONFIG_FILE_NAMES,
+    ConfigService,
+    discover_config_file,
+    get_config,
+    has_pypex_table,
+    parse_config_file,
+)
 
 
 class TestConfigService:
@@ -630,3 +638,270 @@ class TestConfigServiceIsolation:
         config.get("ignore_patterns").clear()
 
         assert config.get("ignore_patterns") == ["**/x/**"]
+
+
+_PYPROJECT_WITH_TABLE = """\
+[project]
+name = "demo"
+
+[tool.ruff]
+line-length = 100
+
+[tool.pypex]
+thresholds_profile = "strict"
+fail_on = "high"
+min_score = 75.5
+strict_parse = true
+ignore_patterns = ["**/build/**"]
+
+[tool.pypex.thresholds]
+cyclomatic_complexity = { low = 8, medium = 15, high = 30 }
+"""
+
+_PYPROJECT_WITHOUT_TABLE = """\
+[project]
+name = "demo"
+
+[tool.ruff]
+line-length = 100
+"""
+
+
+class TestParseConfigFileToml:
+    """``parse_config_file`` lee la tabla ``[tool.pypex]`` de los archivos ``.toml``."""
+
+    def test_reads_tool_pypex_table(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text(_PYPROJECT_WITH_TABLE, encoding="utf-8")
+
+        data = parse_config_file(path)
+
+        assert data == {
+            "thresholds_profile": "strict",
+            "fail_on": "high",
+            "min_score": 75.5,
+            "strict_parse": True,
+            "ignore_patterns": ["**/build/**"],
+            "thresholds": {"cyclomatic_complexity": {"low": 8, "medium": 15, "high": 30}},
+        }
+
+    def test_toml_without_table_raises_value_error(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text(_PYPROJECT_WITHOUT_TABLE, encoding="utf-8")
+
+        with pytest.raises(ValueError, match=r"\[tool\.pypex\]"):
+            parse_config_file(path)
+
+    def test_toml_with_non_table_tool_raises_value_error(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text('tool = "not a table"\n', encoding="utf-8")
+
+        with pytest.raises(ValueError, match=r"\[tool\.pypex\]"):
+            parse_config_file(path)
+
+    def test_invalid_toml_raises_decode_error(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text("[tool.pypex\nfail_on = ", encoding="utf-8")
+
+        with pytest.raises(tomllib.TOMLDecodeError):
+            parse_config_file(path)
+
+    def test_any_toml_name_is_supported(self, tmp_path):
+        path = tmp_path / "custom.TOML"
+        path.write_text("[tool.pypex]\nverbosity = 'quiet'\n", encoding="utf-8")
+
+        assert parse_config_file(path) == {"verbosity": "quiet"}
+
+    @pytest.mark.parametrize(
+        ("name", "content", "expected"),
+        [
+            ("c.json", '{"a": 1}', {"a": 1}),
+            ("c.yaml", "a: 1\n", {"a": 1}),
+            ("c.yml", "a: 1\n", {"a": 1}),
+            ("c.cfg", "a: 1\n", {"a": 1}),
+            ("c.yaml", "", None),
+        ],
+    )
+    def test_json_and_yaml_are_still_supported(self, tmp_path, name, content, expected):
+        path = tmp_path / name
+        path.write_text(content, encoding="utf-8")
+
+        assert parse_config_file(path) == expected
+
+
+class TestLoadFromPyproject:
+    def setup_method(self):
+        ConfigService._instance = None
+
+    def test_load_from_pyproject_merges_tool_pypex(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text(_PYPROJECT_WITH_TABLE, encoding="utf-8")
+        config = ConfigService()
+
+        config.load_from_file(path)
+
+        assert config.get("thresholds_profile") == "strict"
+        assert config.get("fail_on") == "high"
+        assert config.get("min_score") == 75.5
+        assert config.get("strict_parse") is True
+        assert config.get("ignore_patterns") == ["**/build/**"]
+        assert config.get("thresholds.cyclomatic_complexity.medium") == 15
+        # Lo que no define el archivo conserva su valor por defecto
+        assert config.get("logging.console_level") == "INFO"
+
+    def test_load_from_pyproject_without_table_raises(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text(_PYPROJECT_WITHOUT_TABLE, encoding="utf-8")
+
+        with pytest.raises(ValueError, match=r"\[tool\.pypex\]"):
+            ConfigService().load_from_file(path)
+
+    def test_load_from_pyproject_with_non_dict_table_raises(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text("[tool]\npypex = 3\n", encoding="utf-8")
+
+        with pytest.raises(ValueError, match="diccionario"):
+            ConfigService().load_from_file(path)
+
+
+class TestHasPypexTable:
+    def test_true_with_table(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text(_PYPROJECT_WITH_TABLE, encoding="utf-8")
+        assert has_pypex_table(path) is True
+
+    def test_true_with_empty_table(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text("[tool.pypex]\n", encoding="utf-8")
+        assert has_pypex_table(path) is True
+
+    def test_false_without_table(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text(_PYPROJECT_WITHOUT_TABLE, encoding="utf-8")
+        assert has_pypex_table(path) is False
+
+    def test_false_for_invalid_toml(self, tmp_path):
+        path = tmp_path / "pyproject.toml"
+        path.write_text("[tool.pypex\n", encoding="utf-8")
+        assert has_pypex_table(path) is False
+
+    def test_false_for_missing_file(self, tmp_path):
+        assert has_pypex_table(tmp_path / "pyproject.toml") is False
+
+
+class TestDiscoverConfigFile:
+    """Búsqueda hacia arriba del archivo de configuración."""
+
+    @pytest.fixture
+    def repo(self, tmp_path):
+        """Repositorio git (``.git``) con un subdirectorio ``src/pkg``."""
+        root = tmp_path / "repo"
+        (root / ".git").mkdir(parents=True)
+        (root / "src" / "pkg").mkdir(parents=True)
+        return root
+
+    def test_none_when_nothing_found(self, repo):
+        assert discover_config_file(repo / "src" / "pkg") is None
+
+    @pytest.mark.parametrize("name", CONFIG_FILE_NAMES)
+    def test_finds_each_supported_name(self, repo, name):
+        config = repo / name
+        config.write_text("verbosity: quiet\n", encoding="utf-8")
+
+        assert discover_config_file(repo / "src" / "pkg") == config.resolve()
+
+    def test_names_are_tried_in_order(self, repo):
+        for name in reversed(CONFIG_FILE_NAMES):
+            (repo / name).write_text("{}\n", encoding="utf-8")
+        (repo / "pyproject.toml").write_text(_PYPROJECT_WITH_TABLE, encoding="utf-8")
+
+        assert discover_config_file(repo) == (repo / ".pypex.yaml").resolve()
+        (repo / ".pypex.yaml").unlink()
+        assert discover_config_file(repo) == (repo / ".pypex.yml").resolve()
+        (repo / ".pypex.yml").unlink()
+        assert discover_config_file(repo) == (repo / "pypex.yaml").resolve()
+        (repo / "pypex.yaml").unlink()
+        assert discover_config_file(repo) == (repo / "pypex.yml").resolve()
+        (repo / "pypex.yml").unlink()
+        assert discover_config_file(repo) == (repo / "pyproject.toml").resolve()
+
+    def test_nearest_directory_wins(self, repo):
+        (repo / ".pypex.yaml").write_text("{}\n", encoding="utf-8")
+        nearer = repo / "src" / "pypex.yml"
+        nearer.write_text("{}\n", encoding="utf-8")
+
+        assert discover_config_file(repo / "src" / "pkg") == nearer.resolve()
+
+    def test_pyproject_with_table_is_found(self, repo):
+        pyproject = repo / "pyproject.toml"
+        pyproject.write_text(_PYPROJECT_WITH_TABLE, encoding="utf-8")
+
+        assert discover_config_file(repo / "src" / "pkg") == pyproject.resolve()
+
+    def test_pyproject_without_table_is_skipped(self, repo):
+        (repo / "src" / "pyproject.toml").write_text(_PYPROJECT_WITHOUT_TABLE, encoding="utf-8")
+        config = repo / ".pypex.yaml"
+        config.write_text("{}\n", encoding="utf-8")
+
+        assert discover_config_file(repo / "src" / "pkg") == config.resolve()
+
+    def test_invalid_pyproject_is_skipped(self, repo):
+        (repo / "src" / "pyproject.toml").write_text("[tool.pypex\n", encoding="utf-8")
+
+        assert discover_config_file(repo / "src" / "pkg") is None
+
+    def test_yaml_in_same_directory_beats_pyproject(self, repo):
+        (repo / "pyproject.toml").write_text(_PYPROJECT_WITH_TABLE, encoding="utf-8")
+        config = repo / "pypex.yaml"
+        config.write_text("{}\n", encoding="utf-8")
+
+        assert discover_config_file(repo) == config.resolve()
+
+    def test_directories_named_like_config_are_ignored(self, repo):
+        (repo / ".pypex.yaml").mkdir()
+
+        assert discover_config_file(repo) is None
+
+    def test_search_stops_at_git_root(self, tmp_path, repo):
+        (tmp_path / ".pypex.yaml").write_text("{}\n", encoding="utf-8")
+
+        assert discover_config_file(repo / "src" / "pkg") is None
+
+    def test_git_file_marks_root_as_in_worktrees(self, tmp_path):
+        (tmp_path / ".pypex.yaml").write_text("{}\n", encoding="utf-8")
+        worktree = tmp_path / "worktree"
+        (worktree / "src").mkdir(parents=True)
+        (worktree / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
+
+        assert discover_config_file(worktree / "src") is None
+
+    def test_git_root_itself_is_searched(self, repo):
+        config = repo / ".pypex.yaml"
+        config.write_text("{}\n", encoding="utf-8")
+
+        assert discover_config_file(repo / "src" / "pkg") == config.resolve()
+
+    def test_searches_parents_without_git(self, tmp_path):
+        config = tmp_path / ".pypex.yaml"
+        config.write_text("{}\n", encoding="utf-8")
+        start = tmp_path / "a" / "b"
+        start.mkdir(parents=True)
+
+        assert discover_config_file(start) == config.resolve()
+
+    def test_file_start_uses_its_directory(self, repo):
+        config = repo / "src" / ".pypex.yaml"
+        config.write_text("{}\n", encoding="utf-8")
+        module = repo / "src" / "pkg" / "mod.py"
+        module.write_text("x = 1\n", encoding="utf-8")
+
+        assert discover_config_file(module) == config.resolve()
+        assert discover_config_file(str(module)) == config.resolve()
+
+    def test_relative_start_is_resolved(self, repo, monkeypatch):
+        config = repo / ".pypex.yaml"
+        config.write_text("{}\n", encoding="utf-8")
+        monkeypatch.chdir(repo / "src")
+
+        assert discover_config_file("pkg") == config.resolve()
+        assert discover_config_file(".") == config.resolve()

@@ -2,18 +2,97 @@
 
 import copy
 import json
+import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+# Archivos de configuración que se buscan automáticamente, en orden de preferencia
+# dentro de cada directorio. ``pyproject.toml`` solo cuenta si tiene ``[tool.pypex]``.
+CONFIG_FILE_NAMES = (".pypex.yaml", ".pypex.yml", "pypex.yaml", "pypex.yml")
+PYPROJECT_FILE_NAME = "pyproject.toml"
 
-def _parse_config_file(path: Path) -> Any:
-    """Contenido de un archivo JSON (``.json``) o YAML (cualquier otra extensión)."""
+
+def _read_toml(path: Path) -> dict[str, Any]:
+    with open(path, "rb") as f:
+        return tomllib.load(f)
+
+
+def _pypex_table(document: dict[str, Any]) -> Any:
+    """Tabla ``[tool.pypex]`` de un documento TOML, o None si no existe."""
+    tool = document.get("tool")
+    return tool.get("pypex") if isinstance(tool, dict) else None
+
+
+def parse_config_file(path: Path) -> Any:
+    """Contenido de un archivo de configuración según su extensión.
+
+    ``.json`` se lee como JSON y ``.toml`` como la tabla ``[tool.pypex]`` (p. ej. de
+    ``pyproject.toml``); cualquier otra extensión, como YAML.
+
+    Raises:
+        ValueError: Si el archivo no es válido (``json.JSONDecodeError`` y
+            ``tomllib.TOMLDecodeError`` son subclases) o si un ``.toml`` no tiene
+            la tabla ``[tool.pypex]``.
+        yaml.YAMLError: Si el YAML no es válido.
+    """
+    suffix = path.suffix.lower()
+    if suffix == ".toml":
+        table = _pypex_table(_read_toml(path))
+        if table is None:
+            raise ValueError(f"{path} no contiene una tabla [tool.pypex]")
+        return table
     with open(path, encoding="utf-8") as f:
-        if path.suffix.lower() == ".json":
-            return json.load(f)
-        return yaml.safe_load(f)
+        return json.load(f) if suffix == ".json" else yaml.safe_load(f)
+
+
+def has_pypex_table(path: Path) -> bool:
+    """Indica si el TOML de ``path`` se puede leer y define ``[tool.pypex]``."""
+    try:
+        document = _read_toml(path)
+    except (OSError, tomllib.TOMLDecodeError):
+        document = {}
+    return _pypex_table(document) is not None
+
+
+def _config_in_directory(directory: Path) -> Path | None:
+    """Primer archivo de configuración de PyPex en ``directory``, o None."""
+    candidates = (directory / name for name in CONFIG_FILE_NAMES)
+    found = next((candidate for candidate in candidates if candidate.is_file()), None)
+    pyproject = directory / PYPROJECT_FILE_NAME
+    if found is None and pyproject.is_file() and has_pypex_table(pyproject):
+        found = pyproject
+    return found
+
+
+def _search_directories(start: Path) -> Iterator[Path]:
+    """``start`` (o su directorio) y sus padres hasta la raíz git o la del sistema.
+
+    La raíz del repositorio (el directorio con ``.git``, que en un worktree es un
+    archivo) se incluye y es el último directorio que se recorre.
+    """
+    directory = start if start.is_dir() else start.parent
+    for candidate in (directory, *directory.parents):
+        yield candidate
+        if (candidate / ".git").exists():
+            break
+
+
+def discover_config_file(start: str | Path) -> Path | None:
+    """Busca hacia arriba desde ``start`` el primer archivo de configuración de PyPex.
+
+    En cada directorio se prueban, en orden, ``CONFIG_FILE_NAMES`` y después
+    ``pyproject.toml`` si tiene la tabla ``[tool.pypex]``. La búsqueda se detiene en
+    la raíz del repositorio git (incluida) o en la raíz del sistema de archivos.
+
+    Returns:
+        Ruta del archivo encontrado, o None si no hay ninguno.
+    """
+    directories = _search_directories(Path(start).resolve())
+    found = (_config_in_directory(directory) for directory in directories)
+    return next((path for path in found if path is not None), None)
 
 
 def _detached(value: Any) -> Any:
@@ -76,21 +155,24 @@ class ConfigService:
         }
 
     def load_from_file(self, file_path: str | Path) -> None:
-        """Carga la configuración desde un archivo JSON o YAML.
+        """Carga la configuración desde un archivo JSON, YAML o TOML.
 
         Args:
-            file_path: Ruta al archivo de configuración (.json, .yaml o .yml).
+            file_path: Ruta al archivo de configuración (.json, .yaml, .yml o un
+                ``.toml`` como ``pyproject.toml``, del que se lee ``[tool.pypex]``).
 
         Raises:
             FileNotFoundError: Si el archivo no existe.
             json.JSONDecodeError: Si el archivo .json no es un JSON válido.
-            ValueError: Si el contenido del archivo no es un diccionario.
+            tomllib.TOMLDecodeError: Si el archivo .toml no es un TOML válido.
+            ValueError: Si el contenido del archivo no es un diccionario o un
+                ``.toml`` no tiene la tabla ``[tool.pypex]``.
         """
         path = Path(file_path)
         if not path.exists():
             raise FileNotFoundError(f"El archivo de configuración {file_path} no existe")
 
-        config_data = _parse_config_file(path)
+        config_data = parse_config_file(path)
         if config_data is None:
             config_data = {}
         if not isinstance(config_data, dict):
