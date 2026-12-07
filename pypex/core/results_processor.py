@@ -48,6 +48,12 @@ _AGGREGATION_ENTITY_TYPES = {
 # la clase señalaría dos veces el mismo problema, en el método y en la clase que lo contiene.
 _CLASS_LEVEL_METRICS = frozenset({"lcom4", "advanced_coupling", "lines_of_code"})
 
+# Peso de una entidad en el score avanzado según su nivel más grave: HIGH (``>= medium``)
+# o VERY_HIGH (``>= high``)
+_HIGH_SEVERITY_WEIGHT = 0.5
+_VERY_HIGH_SEVERITY_WEIGHT = 1.0
+
+
 def _is_evaluated(entity: EntityAnalysisResult, metric_name: str) -> bool:
     """Indica si ``metric_name`` se evalúa contra umbrales en ``entity``.
 
@@ -432,11 +438,7 @@ class ResultsProcessor:
             "threshold_profile": threshold_profile,
             "threshold_level": threshold_level,
             "overall_quality_score": quality_score,
-            "total_entities": sum(
-                len(file.entities) + sum(len(entity.children) for entity in file.entities)
-                for file in results.files.values()
-                if file.was_successful
-            ),
+            "total_entities": self._count_entities(results),
             "problematic_entities": {
                 metric: len(entities) for metric, entities in problematic.items()
             },
@@ -444,13 +446,7 @@ class ResultsProcessor:
             "files_with_issues": len(
                 [file for file in results.files.values() if not file.was_successful or file.errors]
             ),
-            "critical_errors": len(
-                [
-                    error
-                    for error in results.get_all_errors()
-                    if error.severity == ErrorSeverity.CRITICAL
-                ]
-            ),
+            "critical_errors": self._count_critical_errors(results),
             "recommendations": self._generate_dynamic_recommendations(problematic),
         }
 
@@ -466,33 +462,42 @@ class ResultsProcessor:
         varias métricas altas cuenta una sola vez: así el score no depende de cuántas
         métricas estén activas.
 
-        NOTA: Algoritmo simple para análisis básico. El análisis avanzado usa ponderación diferente.
+        El análisis avanzado (``generate_detailed_quality_report``) usa la misma base
+        pero pondera cada entidad por la gravedad de su peor métrica.
         """
+        return self._entity_score(
+            results, len(_unique_entities(problematic)) * _VERY_HIGH_SEVERITY_WEIGHT
+        )
 
-        total_entities = sum(
+    @staticmethod
+    def _count_entities(results: ProjectAnalysisResult) -> int:
+        """Funciones, métodos y clases de los archivos analizados con éxito."""
+        return sum(
             len(file.entities) + sum(len(entity.children) for entity in file.entities)
             for file in results.files.values()
             if file.was_successful
         )
+
+    @staticmethod
+    def _count_critical_errors(results: ProjectAnalysisResult) -> int:
+        """Errores de análisis con severidad crítica."""
+        return sum(
+            1 for error in results.get_all_errors() if error.severity == ErrorSeverity.CRITICAL
+        )
+
+    def _entity_score(self, results: ProjectAnalysisResult, penalized_entities: float) -> float:
+        """Score 0-100 a partir del número (ponderado) de entidades con problemas.
+
+        ``100 * (1 - penalizadas / entidades)`` menos 10 puntos por error crítico
+        (máximo 50). Sin entidades el score base es 100.
+        """
+        total_entities = self._count_entities(results)
         if total_entities == 0:
             return 100.0
 
-        total_problematic = len(_unique_entities(problematic))
-
-        # Score base: fracción de entidades sin problemas
-        base_score = max(0, 100 - (total_problematic / total_entities * 100))
-
-        # Penalización por errores críticos
-        critical_errors = len(
-            [
-                error
-                for error in results.get_all_errors()
-                if error.severity == ErrorSeverity.CRITICAL
-            ]
-        )
-        error_penalty = min(critical_errors * 10, 50)  # Max 50 puntos de penalización
-
-        return max(0, base_score - error_penalty)
+        base_score = max(0.0, 100 - (penalized_entities / total_entities * 100))
+        error_penalty = min(self._count_critical_errors(results) * 10, 50)
+        return max(0.0, base_score - error_penalty)
 
     def _generate_dynamic_recommendations(
         self,
@@ -816,6 +821,14 @@ class ResultsProcessor:
     ) -> dict[str, Any] | None:
         """Genera un reporte de calidad detallado basado en el threshold profile configurado.
 
+        El score (``overall_score``) cuenta cada entidad una sola vez, ponderada por el
+        nivel más grave que alcanza en alguna métrica: 1 si llega a VERY_HIGH
+        (``valor >= high``) y 0.5 si su peor nivel es HIGH (``valor >= medium``). Es la
+        misma base que el score básico (que cuenta 1 por entidad en HIGH o superior),
+        así que con los mismos umbrales nunca es menor que él y coinciden cuando todos
+        los problemas son graves. ``total_problems`` es el número de entidades
+        distintas con alguna métrica en VERY_HIGH.
+
         Returns:
             None si el profile no requiere este tipo de análisis, Dict con el reporte en caso contrario.
         """
@@ -836,7 +849,9 @@ class ResultsProcessor:
         metrics_to_analyze = self._get_all_registered_metrics()
 
         detailed_analysis: dict[str, dict[str, Any]] = {}
-        overall_issues = []
+        # Entidades distintas (por identidad) en VERY_HIGH y en HIGH o superior
+        very_high_entities: dict[int, EntityAnalysisResult] = {}
+        high_entities: dict[int, EntityAnalysisResult] = {}
 
         for metric_name in metrics_to_analyze:
             try:
@@ -880,33 +895,29 @@ class ResultsProcessor:
                     "top_problematic": top_problematic,
                 }
 
-                overall_issues.extend([info["entity"] for info in high_entities_with_file])
+                for info in high_entities_with_file:
+                    very_high_entities[id(info["entity"])] = info["entity"]
+                for info in medium_entities_with_file:
+                    high_entities[id(info["entity"])] = info["entity"]
 
             except Exception as e:
                 detailed_analysis[metric_name] = {"error": str(e)}
 
-        # Calcular score de calidad más sofisticado
-        total_entities = sum(
-            len(file.entities) + sum(len(entity.children) for entity in file.entities)
-            for file in results.files.values()
-            if file.was_successful
+        high_only = high_entities.keys() - very_high_entities.keys()
+        quality_score = self._entity_score(
+            results,
+            len(very_high_entities) * _VERY_HIGH_SEVERITY_WEIGHT
+            + len(high_only) * _HIGH_SEVERITY_WEIGHT,
         )
-
-        if total_entities > 0:
-            # Ponderar las entidades problemáticas (ponderación 3x para análisis avanzado)
-            high_weight = len([e for e in overall_issues]) * 3
-            quality_score = max(0, 100 - (high_weight / total_entities * 10))
-        else:
-            quality_score = 100.0
 
         return {
             "analysis_type": "advanced",
             "threshold_profile": threshold_profile,
             "threshold_level": "high",
             "overall_score": quality_score,
-            "total_entities_analyzed": total_entities,
+            "total_entities_analyzed": self._count_entities(results),
             "metrics_analysis": detailed_analysis,
-            "total_problems": len(overall_issues),
+            "total_problems": len(very_high_entities),
             "recommendations": self._generate_dynamic_recommendations(
                 {
                     metric: detailed_analysis[metric].get("high_complexity_entities", 0)

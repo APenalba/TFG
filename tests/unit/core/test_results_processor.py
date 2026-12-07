@@ -1905,3 +1905,74 @@ class TestClassLevelEvaluation:
 
         # 300 >= 150 (umbral high de función) pero < 1000 (umbral high de clase)
         assert [info["entity"].name for info in found] == ["long"]
+
+
+class TestDetailedQualityScore:
+    """El score avanzado cuenta entidades distintas ponderadas por su nivel más grave."""
+
+    def setup_method(self):
+        from pypex.metrics.thresholds import ThresholdConfig
+
+        self.processor = ResultsProcessor()
+        self.processor.config = {"thresholds_profile": "normal"}
+        # Umbrales por defecto (perfil normal): cyclomatic medium 20 / high 50,
+        # cognitive medium 25 / high 50
+        self._patch = patch(
+            "pypex.core.results_processor.get_threshold_config", return_value=ThresholdConfig()
+        )
+        self._patch.start()
+
+    def teardown_method(self):
+        self._patch.stop()
+
+    def _project(self):
+        return _project_with_entities_list(
+            # VERY_HIGH en dos métricas: cuenta una sola vez, con peso 1
+            _scalar_entity("critical", {"cyclomatic_complexity": 60, "cognitive_complexity": 60}),
+            # Solo HIGH: peso 0.5
+            _scalar_entity("high", {"cyclomatic_complexity": 25, "cognitive_complexity": 5}),
+            _scalar_entity("ok", {"cyclomatic_complexity": 1, "cognitive_complexity": 0}),
+            _scalar_entity("ok2", {"cyclomatic_complexity": 2, "cognitive_complexity": 1}),
+        )
+
+    def test_score_weights_unique_entities_by_worst_level(self):
+        report = self.processor.generate_detailed_quality_report(self._project())
+
+        # 100 * (1 - (1 * 1.0 + 1 * 0.5) / 4)
+        assert report["overall_score"] == pytest.approx(62.5)
+        assert report["total_problems"] == 1
+        assert report["total_entities_analyzed"] == 4
+
+    def test_score_is_never_below_basic_score(self):
+        project = self._project()
+
+        basic = self.processor.generate_quality_report(project)
+        advanced = self.processor.generate_detailed_quality_report(project)
+
+        assert basic["overall_quality_score"] == pytest.approx(50.0)
+        assert advanced["overall_score"] >= basic["overall_quality_score"]
+
+    def test_scores_match_when_every_problem_is_very_high(self):
+        project = _project_with_entities_list(
+            _scalar_entity("critical", {"cyclomatic_complexity": 60, "cognitive_complexity": 60}),
+            _scalar_entity("ok", {"cyclomatic_complexity": 1, "cognitive_complexity": 0}),
+        )
+
+        basic = self.processor.generate_quality_report(project)
+        advanced = self.processor.generate_detailed_quality_report(project)
+
+        assert advanced["overall_score"] == pytest.approx(basic["overall_quality_score"])
+        assert advanced["overall_score"] == pytest.approx(50.0)
+
+    def test_score_is_independent_of_metric_count(self):
+        # Antes, 100 - 30 * pares/entidades: 3 pares en 2 entidades daban 55
+        bad = _scalar_entity(
+            "bad", {"cyclomatic_complexity": 60, "cognitive_complexity": 60, "nesting_depth": 12}
+        )
+        good = _scalar_entity("good", {"cyclomatic_complexity": 1}, "function")
+
+        report = self.processor.generate_detailed_quality_report(
+            _project_with_entities_list(bad, good)
+        )
+
+        assert report["overall_score"] == pytest.approx(50.0)
