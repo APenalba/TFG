@@ -2,6 +2,8 @@
 
 import math
 from collections import Counter
+from collections.abc import Callable
+from typing import Any
 
 from astroid import nodes as astroid_nodes
 
@@ -54,6 +56,106 @@ def _is_elif(node: astroid_nodes.If) -> bool:
     )
 
 
+def _count_name(node: Any, operators: Counter[str], operands: Counter[str]) -> None:
+    operands[node.name] += 1
+
+
+def _count_const(
+    node: astroid_nodes.Const, operators: Counter[str], operands: Counter[str]
+) -> None:
+    # El tipo evita colisiones entre 1, 1.0, "1", True y el nombre de variable x
+    operands[f"const:{type(node.value).__name__}:{node.value!r}"] += 1
+
+
+def _count_attribute(node: Any, operators: Counter[str], operands: Counter[str]) -> None:
+    operators["."] += 1
+    operands[node.attrname] += 1
+
+
+def _count_op(node: Any, operators: Counter[str], operands: Counter[str]) -> None:
+    operators[node.op] += 1
+
+
+def _count_ann_assign(
+    node: astroid_nodes.AnnAssign, operators: Counter[str], operands: Counter[str]
+) -> None:
+    operators[":"] += 1
+    if node.value is not None:
+        operators["="] += 1
+
+
+def _count_compare(
+    node: astroid_nodes.Compare, operators: Counter[str], operands: Counter[str]
+) -> None:
+    for op, _ in node.ops:
+        operators[op] += 1
+
+
+def _count_bool_op(
+    node: astroid_nodes.BoolOp, operators: Counter[str], operands: Counter[str]
+) -> None:
+    operators[node.op] += max(1, len(node.values) - 1)
+
+
+def _count_else(node: Any, operators: Counter[str]) -> None:
+    """Cuenta el ``else`` de bucles y ``try`` cuando tienen rama ``orelse``."""
+    if node.orelse:
+        operators["else"] += 1
+
+
+def _count_if(node: astroid_nodes.If, operators: Counter[str], operands: Counter[str]) -> None:
+    operators["elif" if _is_elif(node) else "if"] += 1
+    if not is_elif_branch(node):
+        _count_else(node, operators)
+
+
+def _loop_keyword(node: astroid_nodes.For | astroid_nodes.While) -> str:
+    if isinstance(node, astroid_nodes.AsyncFor):
+        return "async for"
+    return "for" if isinstance(node, astroid_nodes.For) else "while"
+
+
+def _count_loop(
+    node: astroid_nodes.For | astroid_nodes.While, operators: Counter[str], operands: Counter[str]
+) -> None:
+    operators[_loop_keyword(node)] += 1
+    _count_else(node, operators)
+
+
+def _count_try(node: Any, operators: Counter[str], operands: Counter[str]) -> None:
+    operators["try"] += 1
+    _count_else(node, operators)
+    if node.finalbody:
+        operators["finally"] += 1
+
+
+def _count_comprehension(
+    node: astroid_nodes.Comprehension, operators: Counter[str], operands: Counter[str]
+) -> None:
+    operators["for"] += 1
+    if node.ifs:
+        operators["if"] += len(node.ifs)
+
+
+_NodeCounter = Callable[[Any, Counter[str], Counter[str]], None]
+
+# Nodos con un conteo propio, en orden de comprobación (``isinstance`` respeta subclases
+# como ``AsyncFor`` de ``For``). Los nodos que no aparecen no aportan símbolos.
+_NODE_COUNTERS: tuple[tuple[tuple[type[astroid_nodes.NodeNG], ...], _NodeCounter], ...] = (
+    ((astroid_nodes.Name, astroid_nodes.AssignName, astroid_nodes.DelName), _count_name),
+    ((astroid_nodes.Const,), _count_const),
+    ((astroid_nodes.Attribute, astroid_nodes.AssignAttr, astroid_nodes.DelAttr), _count_attribute),
+    ((astroid_nodes.BinOp, astroid_nodes.UnaryOp, astroid_nodes.AugAssign), _count_op),
+    ((astroid_nodes.AnnAssign,), _count_ann_assign),
+    ((astroid_nodes.Compare,), _count_compare),
+    ((astroid_nodes.BoolOp,), _count_bool_op),
+    ((astroid_nodes.If,), _count_if),
+    ((astroid_nodes.For, astroid_nodes.While), _count_loop),
+    ((astroid_nodes.Try, astroid_nodes.TryStar), _count_try),
+    ((astroid_nodes.Comprehension,), _count_comprehension),
+)
+
+
 def _count_node(
     node: astroid_nodes.NodeNG, operators: Counter[str], operands: Counter[str]
 ) -> None:
@@ -63,48 +165,10 @@ def _count_node(
             operators[keyword] += 1
             return
 
-    if isinstance(node, (astroid_nodes.Name, astroid_nodes.AssignName, astroid_nodes.DelName)):
-        operands[node.name] += 1
-    elif isinstance(node, astroid_nodes.Const):
-        # El tipo evita colisiones entre 1, 1.0, "1", True y el nombre de variable x
-        operands[f"const:{type(node.value).__name__}:{node.value!r}"] += 1
-    elif isinstance(
-        node, (astroid_nodes.Attribute, astroid_nodes.AssignAttr, astroid_nodes.DelAttr)
-    ):
-        operators["."] += 1
-        operands[node.attrname] += 1
-    elif isinstance(node, (astroid_nodes.BinOp, astroid_nodes.UnaryOp, astroid_nodes.AugAssign)):
-        operators[node.op] += 1
-    elif isinstance(node, astroid_nodes.AnnAssign):
-        operators[":"] += 1
-        if node.value is not None:
-            operators["="] += 1
-    elif isinstance(node, astroid_nodes.Compare):
-        for op, _ in node.ops:
-            operators[op] += 1
-    elif isinstance(node, astroid_nodes.BoolOp):
-        operators[node.op] += max(1, len(node.values) - 1)
-    elif isinstance(node, astroid_nodes.If):
-        operators["elif" if _is_elif(node) else "if"] += 1
-        if node.orelse and not is_elif_branch(node):
-            operators["else"] += 1
-    elif isinstance(node, (astroid_nodes.For, astroid_nodes.While)):
-        if isinstance(node, astroid_nodes.AsyncFor):
-            operators["async for"] += 1
-        else:
-            operators["for" if isinstance(node, astroid_nodes.For) else "while"] += 1
-        if node.orelse:
-            operators["else"] += 1
-    elif isinstance(node, (astroid_nodes.Try, astroid_nodes.TryStar)):
-        operators["try"] += 1
-        if node.orelse:
-            operators["else"] += 1
-        if node.finalbody:
-            operators["finally"] += 1
-    elif isinstance(node, astroid_nodes.Comprehension):
-        operators["for"] += 1
-        if node.ifs:
-            operators["if"] += len(node.ifs)
+    for node_types, counter in _NODE_COUNTERS:
+        if isinstance(node, node_types):
+            counter(node, operators, operands)
+            return
 
 
 # La dificultad de Halstead no tiene umbrales configurables (los de la métrica son

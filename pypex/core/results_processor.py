@@ -12,12 +12,14 @@ Note:
     configurables para identificar entidades problemáticas y generar reportes.
 """
 
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, TypeGuard
 
 from pypex.core.results import (
     EntityAnalysisResult,
     ErrorSeverity,
+    FileAnalysisResult,
     ProjectAnalysisResult,
 )
 from pypex.metrics.thresholds import get_threshold_config
@@ -119,6 +121,23 @@ def _is_number(value: Any) -> TypeGuard[int | float]:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _iter_file_entities(file_result: FileAnalysisResult) -> Iterator[EntityAnalysisResult]:
+    """Entidades de primer nivel de un archivo, cada una seguida de sus hijos (métodos)."""
+    for parent in file_result.entities:
+        yield parent
+        yield from parent.children
+
+
+def _iter_successful_entities(
+    results: ProjectAnalysisResult,
+) -> Iterator[tuple[str, EntityAnalysisResult]]:
+    """Pares ``(ruta, entidad)`` de los archivos analizados correctamente."""
+    for file_path, file_result in results.files.items():
+        if file_result.was_successful:
+            for entity in _iter_file_entities(file_result):
+                yield file_path, entity
+
+
 class ResultsProcessor:
     """Procesador avanzado para agregación y análisis de resultados de análisis.
 
@@ -178,39 +197,21 @@ class ResultsProcessor:
         entity_types = entity_types or ["function", "class", "method"]
         aggregation_func = self.aggregation_functions[aggregation_type]
 
-        collected_values = []
-        file_aggregations = {}
-        files_processed = 0
-        files_with_data = 0
+        collected_values: list[float] = []
+        file_aggregations: dict[str, float] = {}
 
         for file_path, file_result in results.files.items():
-            files_processed += 1
             if not file_result.was_successful:
                 logger.debug(f"Saltando archivo fallido: {file_path}")
                 continue
 
-            file_values = []
-
-            for entity in file_result.entities:
-                if entity.entity_type in entity_types:
-                    value = self._extract_metric_scalar(entity, metric_name)
-                    if value is not None:
-                        file_values.append(value)
-                        collected_values.append(value)
-
-                for child in entity.children:
-                    if child.entity_type in entity_types:
-                        value = self._extract_metric_scalar(child, metric_name)
-                        if value is not None:
-                            file_values.append(value)
-                            collected_values.append(value)
-
+            file_values = self._collect_file_values(file_result, metric_name, entity_types)
             if file_values:
+                collected_values.extend(file_values)
                 file_aggregations[file_path] = aggregation_func(file_values)
-                files_with_data += 1
 
         logger.debug(
-            f"Agregación completada: {files_processed} archivos procesados, {files_with_data} con datos, {len(collected_values)} valores recolectados"
+            f"Agregación completada: {len(results.files)} archivos procesados, {len(file_aggregations)} con datos, {len(collected_values)} valores recolectados"
         )
 
         return {
@@ -221,6 +222,19 @@ class ResultsProcessor:
             ),
             **self._file_aggregation_keys(file_aggregations, getattr(results, "root_path", None)),
         }
+
+    def _collect_file_values(
+        self, file_result: FileAnalysisResult, metric_name: str, entity_types: list[str]
+    ) -> list[float]:
+        """Valores de ``metric_name`` de las entidades del archivo con tipo en ``entity_types``."""
+        values = []
+        for entity in _iter_file_entities(file_result):
+            if entity.entity_type not in entity_types:
+                continue
+            value = self._extract_metric_scalar(entity, metric_name)
+            if value is not None:
+                values.append(value)
+        return values
 
     @staticmethod
     def _file_aggregation_keys(
@@ -807,45 +821,50 @@ class ResultsProcessor:
             Lista de diccionarios con información de entidad y archivo, de mayor a menor
             valor de la métrica
         """
-        threshold_value = self._resolve_threshold_value(metric_name, level, profile)
-        threshold_level = level if level in ("low", "medium", "high") else "high"
-        entity_thresholds: dict[str | None, float] = {}
-
+        threshold_for = self._entity_threshold_resolver(metric_name, level, profile)
         entities_with_file: list[dict[str, Any]] = []
 
-        for file_path, file_result in results.files.items():
-            if not file_result.was_successful:
+        for file_path, entity in _iter_successful_entities(results):
+            if not _is_evaluated(entity, metric_name):
                 continue
-
-            for parent in file_result.entities:
-                # Incluir métodos de clases
-                for entity in (parent, *parent.children):
-                    if not _is_evaluated(entity, metric_name):
-                        continue
-                    value = self._extract_metric_scalar(entity, metric_name)
-                    if value is None:
-                        continue
-                    threshold = threshold_value
-                    entity_type = _AGGREGATION_ENTITY_TYPES.get(getattr(entity, "entity_type", ""))
-                    if profile is None and entity_type not in (None, "function"):
-                        if entity_type not in entity_thresholds:
-                            entity_thresholds[entity_type] = self._entity_threshold(
-                                metric_name, entity_type, threshold_level, threshold_value
-                            )
-                        threshold = entity_thresholds[entity_type]
-                    if value >= threshold:
-                        entities_with_file.append(
-                            {
-                                "entity": entity,
-                                "file_path": file_path,
-                                "metric_value": value,
-                            }
-                        )
+            value = self._extract_metric_scalar(entity, metric_name)
+            if value is not None and value >= threshold_for(entity):
+                entities_with_file.append(
+                    {"entity": entity, "file_path": file_path, "metric_value": value}
+                )
 
         # Ordenar por valor de métrica descendente
         entities_with_file.sort(key=lambda x: x["metric_value"], reverse=True)
 
         return entities_with_file
+
+    def _entity_threshold_resolver(
+        self, metric_name: str, level: str, profile: str | None
+    ) -> Callable[[EntityAnalysisResult], float]:
+        """Devuelve la función que da el umbral de ``level`` aplicable a cada entidad.
+
+        Con un perfil explícito todas las entidades usan su umbral. Con el perfil activo
+        (``profile`` None), las entidades que no son funciones usan el umbral de su tipo
+        si la métrica lo define, calculado una sola vez por tipo.
+        """
+        threshold_value = self._resolve_threshold_value(metric_name, level, profile)
+        if profile is not None:
+            return lambda entity: threshold_value
+
+        threshold_level = level if level in ("low", "medium", "high") else "high"
+        by_entity_type: dict[str, float] = {}
+
+        def threshold_for(entity: EntityAnalysisResult) -> float:
+            entity_type = _AGGREGATION_ENTITY_TYPES.get(getattr(entity, "entity_type", ""))
+            if entity_type is None or entity_type == "function":
+                return threshold_value
+            if entity_type not in by_entity_type:
+                by_entity_type[entity_type] = self._entity_threshold(
+                    metric_name, entity_type, threshold_level, threshold_value
+                )
+            return by_entity_type[entity_type]
+
+        return threshold_for
 
     def generate_detailed_quality_report(
         self, results: ProjectAnalysisResult

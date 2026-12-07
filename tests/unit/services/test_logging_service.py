@@ -288,3 +288,232 @@ def test_progress_bar_rich_add_task_failure_stops_progress():
 
     fake.start.assert_called_once()
     fake.stop.assert_called_once()
+
+
+class _FakeTqdm:
+    """Doble de ``tqdm`` que registra las llamadas (tqdm no es dependencia del proyecto)."""
+
+    instances: list["_FakeTqdm"] = []
+
+    def __init__(self, total, desc):
+        self.total = total
+        self.desc = desc
+        self.n = 0
+        self.closed = 0
+        _FakeTqdm.instances.append(self)
+
+    def set_description(self, desc):
+        self.desc = desc
+
+    def update(self, advance):
+        self.n += advance
+
+    def close(self):
+        self.closed += 1
+
+
+class TestTqdmProgressBar:
+    @pytest.fixture(autouse=True)
+    def fake_tqdm(self, monkeypatch):
+        _FakeTqdm.instances = []
+        monkeypatch.setattr(logging_service, "_TQDM_AVAILABLE", True)
+        monkeypatch.setattr(logging_service, "tqdm", _FakeTqdm, raising=False)
+
+    def test_manager_uses_tqdm_when_rich_is_not_preferred(self):
+        manager = ProgressBarManager(prefer_rich=False, prefer_tqdm=True)
+
+        with manager.create_progress_bar(3, "Analizando") as bar:
+            assert isinstance(bar, logging_service.TqdmProgressBar)
+            bar.update(1, description="mod.py")
+            bar.update(2)
+
+        (instance,) = _FakeTqdm.instances
+        assert (instance.total, instance.n, instance.desc) == (3, 3, "mod.py")
+        assert instance.closed == 1
+
+    def test_tqdm_init_failure_falls_back_to_simple_bar(self, capsys):
+        manager = ProgressBarManager(prefer_rich=False, prefer_tqdm=True)
+
+        with patch.object(logging_service, "tqdm", side_effect=RuntimeError("no tty")):
+            with manager.create_progress_bar(1, "Simple") as bar:
+                assert isinstance(bar, logging_service.SimpleProgressBar)
+                bar.update(1)
+
+        assert "Simple: 1/1 (100.0%)" in capsys.readouterr().err
+
+    def test_close_closes_the_tqdm_instance(self):
+        instance = _FakeTqdm(total=1, desc="x")
+
+        logging_service.TqdmProgressBar(instance).close()
+
+        assert instance.closed == 1
+
+
+class TestSimpleProgressBar:
+    def test_update_changes_description_and_close_completes(self, capsys):
+        bar = logging_service.SimpleProgressBar(4, "Inicio")
+
+        bar.update(1, description="Archivo")
+        bar.close()
+
+        err = capsys.readouterr().err
+        assert bar.current == 4
+        assert "Inicio: 0/4 (0.0%)" in err
+        assert "Archivo: 4/4 (100.0%)" in err
+        assert err.endswith("\n")
+
+    def test_close_after_completion_prints_nothing_more(self, capsys):
+        bar = logging_service.SimpleProgressBar(1, "t")
+        bar.update(1)
+        capsys.readouterr()
+
+        bar.close()
+
+        assert capsys.readouterr().err == ""
+
+    def test_disabled_bar_is_a_no_op(self, capsys):
+        with ProgressBarManager().create_progress_bar(5, "t", disable=True) as bar:
+            bar.update(5, description="x")
+            bar.close()
+
+        assert capsys.readouterr().err == ""
+
+
+class TestFallbackPresentationService:
+    @pytest.fixture
+    def service(self):
+        return logging_service.FallbackPresentationService()
+
+    def test_messages_use_status_icons(self, service, capsys):
+        service.print_success("ok")
+        service.print_info("info")
+        service.print_warning("cuidado")
+        service.print_error("fallo")
+        service.print("a", "b", sep="-")
+
+        assert capsys.readouterr().out.splitlines() == [
+            "✅ ok",
+            "ℹ️ info",
+            "⚠️ cuidado",
+            "❌ fallo",
+            "a-b",
+        ]
+
+    def test_table_prints_title_headers_and_rows(self, service, capsys):
+        table = service.create_table("Métricas", columns=[{"header": "Nombre"}, {"header": "CC"}])
+        table["rows"] = [["f", 3], ["g", 12]]
+
+        service.print_table(table)
+
+        assert capsys.readouterr().out.splitlines() == [
+            "",
+            "Métricas",
+            "========",
+            "Nombre | CC",
+            "-----------",
+            "f | 3",
+            "g | 12",
+        ]
+
+    def test_empty_untitled_table_prints_nothing(self, service, capsys):
+        service.print_table(service.create_table())
+
+        assert capsys.readouterr().out == ""
+
+    def test_panel_with_and_without_title(self, service, capsys):
+        service.print_panel(service.create_panel("contenido", title="Resumen"))
+        service.print_panel(service.create_panel("solo"))
+
+        assert capsys.readouterr().out.splitlines() == [
+            "",
+            "Resumen",
+            "=======",
+            "contenido",
+            "solo",
+        ]
+
+
+class TestRichPresentationService:
+    def test_messages_tables_and_panels_render_to_console(self):
+        from io import StringIO
+
+        from rich.console import Console
+
+        output = StringIO()
+        service = logging_service.RichPresentationService(
+            Console(file=output, width=80, color_system=None)
+        )
+
+        service.print_success("ok")
+        service.print_info("info")
+        service.print_warning("cuidado")
+        service.print_error("fallo")
+        table = service.create_table("Tabla")
+        table.add_column("Nombre")
+        table.add_row("fila")
+        service.print_table(table)
+        service.print_panel(service.create_panel("contenido", title="Panel"))
+        service.print("libre")
+
+        text = output.getvalue()
+        for expected in ("✅ ok", "ℹ️ info", "⚠️ cuidado", "❌ fallo", "Tabla", "fila", "Panel"):
+            assert expected in text
+        assert "contenido" in text and "libre" in text
+
+
+class TestPresentationServiceSelection:
+    @pytest.fixture(autouse=True)
+    def isolated_service(self, monkeypatch):
+        monkeypatch.setattr(logging_service, "_presentation_service", None)
+
+    def test_without_rich_uses_fallback(self):
+        service = logging_service.configure_presentation_service(prefer_rich=False)
+
+        assert isinstance(service, logging_service.FallbackPresentationService)
+        assert logging_service.get_presentation_service() is service
+
+    def test_get_creates_rich_service_lazily(self):
+        service = logging_service.get_presentation_service()
+
+        assert isinstance(service, logging_service.RichPresentationService)
+        assert logging_service.get_presentation_service() is service
+
+
+def test_configure_progress_bars_replaces_global_manager(monkeypatch):
+    monkeypatch.setattr(logging_service, "_progress_manager", logging_service._progress_manager)
+
+    logging_service.configure_progress_bars(prefer_rich=False, prefer_tqdm=False)
+
+    manager = logging_service.get_progress_manager()
+    assert (manager.prefer_rich, manager.prefer_tqdm) == (False, False)
+
+
+def test_logging_config_falls_back_to_defaults_without_config_service(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pypex.services.config_service", None)
+
+    config = logging_service._get_logging_config()
+
+    assert config["console_level"] == logging.INFO
+    assert config["file_level"] == logging.DEBUG
+    assert "%(message)s" in config["format"]
+
+
+def test_get_logger_returns_cached_instance():
+    assert get_logger("pypex.tests.logging.cached") is get_logger("pypex.tests.logging.cached")
+
+
+@pytest.mark.usefixtures("clean_logging_state")
+def test_without_rich_console_handler_uses_full_format(monkeypatch):
+    monkeypatch.setattr(logging_service, "_RICH_AVAILABLE", False)
+    logger = logging.getLogger("external.tests.plain_handler")
+
+    try:
+        logging_service._configure_direct_logger(logger)
+
+        (handler,) = logger.handlers
+        assert type(handler) is logging.StreamHandler
+        assert handler.stream is sys.stderr
+        assert handler.formatter is not None
+        assert "%(levelname)s" in handler.formatter._fmt
+    finally:
+        logging_service._close_handlers(logger)
