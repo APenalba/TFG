@@ -99,3 +99,60 @@ def is_staticmethod(function: Function) -> bool:
             return True
     node = getattr(function, "astroid_node", None)
     return node is not None and getattr(node, "type", None) == "staticmethod"
+
+
+_ABSTRACT_DECORATORS = frozenset(
+    {"abstractmethod", "abstractproperty", "abstractclassmethod", "abstractstaticmethod"}
+)
+
+
+def is_abstractmethod(function: Function) -> bool:
+    """Indica si la función está decorada con ``@abstractmethod`` (o sus variantes de ``abc``).
+
+    Args:
+        function: Función o método a comprobar.
+
+    Returns:
+        bool: ``True`` si algún decorador es ``abstractmethod``, ``abstractproperty``,
+        ``abstractclassmethod`` o ``abstractstaticmethod``.
+    """
+    for decorator in getattr(function, "decorators", None) or []:
+        names = (decorator.name or "", decorator.qualified_name or "")
+        if any(name.rsplit(".", 1)[-1] in _ABSTRACT_DECORATORS for name in names):
+            return True
+    return False
+
+
+def is_stub_function(function: Function) -> bool:
+    """Indica si el cuerpo de la función es solo una declaración, sin implementación.
+
+    Un cuerpo es un stub si solo contiene docstring, ``...``, ``pass`` o
+    ``raise NotImplementedError`` (con o sin argumentos). Sin nodo AST no se puede
+    saber y se devuelve ``False``.
+
+    Args:
+        function: Función o método a comprobar.
+
+    Returns:
+        bool: ``True`` si el cuerpo no tiene ninguna otra sentencia.
+    """
+    node = getattr(function, "astroid_node", None)
+    if not isinstance(node, (astroid_nodes.FunctionDef, astroid_nodes.AsyncFunctionDef)):
+        return False
+    return all(_is_stub_statement(statement) for statement in node.body)
+
+
+def _is_stub_statement(statement: astroid_nodes.NodeNG) -> bool:
+    """``pass``, ``...``, una cadena suelta (docstring) o ``raise NotImplementedError``."""
+    if isinstance(statement, astroid_nodes.Pass):
+        return True
+    if isinstance(statement, astroid_nodes.Expr) and isinstance(
+        statement.value, astroid_nodes.Const
+    ):
+        return statement.value.value is Ellipsis or isinstance(statement.value.value, str)
+    if isinstance(statement, astroid_nodes.Raise):
+        exc = statement.exc
+        if isinstance(exc, astroid_nodes.Call):
+            exc = exc.func
+        return isinstance(exc, astroid_nodes.Name) and exc.name == "NotImplementedError"
+    return False

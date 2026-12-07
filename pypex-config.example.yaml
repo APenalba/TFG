@@ -105,7 +105,7 @@ thresholds:
   nested_comprehension_depth:    {low: 2,   medium: 3,    high: 4}
   exception_handling_complexity: {low: 3,   medium: 6,    high: 9}
   generator_complexity:          {low: 3,   medium: 6,    high: 10}
-  design_complexity:             {low: 2,   medium: 5,    high: 10}
+  design_complexity:             {low: 5,   medium: 10,   high: 20}
   lines_of_code:                 {low: 30,  medium: 75,   high: 150}
   parameter_count:               {low: 3,   medium: 5,    high: 7}
   fan_in_out:                    {low: 5,   medium: 10,   high: 20}

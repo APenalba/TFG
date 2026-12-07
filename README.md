@@ -156,7 +156,7 @@ PyPex implementa **16 métricas** en cinco categorías. En las tablas, «estadí
 | Métrica (`nombre`) | Qué mide | Niveles |
 |--------------------|----------|---------|
 | Fan-In/Fan-Out (`fan_in_out`) | Fan-out: nº de destinos de llamada distintos. Fan-in: nº de funciones/métodos que llaman a cada entidad (grafo de llamadas del módulo o proyecto) | Función (fan-out), clase, módulo, proyecto (con fan-in) |
-| LCOM4 (`lcom4`) | Componentes conexos del grafo de métodos (sin `@staticmethod`) | Clase |
+| LCOM4 (`lcom4`) | Componentes conexos del grafo de métodos concretos (sin `@staticmethod` ni métodos abstractos) | Clase |
 | Acoplamiento Avanzado (`advanced_coupling`) | CBO, RFC, MPC (clase, sin contar llamadas a la propia clase); Ce, Ca, inestabilidad, abstracción, distancia a la secuencia principal (módulo y proyecto) | Clase, módulo, proyecto |
 
 ### Diseño
@@ -312,13 +312,18 @@ nunca está en posición final.
   `try` o el `except` llaman a algo), cada `case` (y su guarda), los `if` de una comprensión y los
   operandos `and`/`or`, siempre que contengan una llamada. No entra en funciones ni clases anidadas.
   Una función sin decisiones que gobiernen llamadas vale 1 aunque llame a muchas funciones, y siempre
-  se cumple 1 ≤ iv(G) ≤ v(G).
+  se cumple 1 ≤ iv(G) ≤ v(G). Los umbrales (5/10/20) siguen la escala de McCabe para v(G), con 10 como
+  límite por función: orquestar unas pocas llamadas (iv(G) de 5 a 9) es normal, y con el antiguo
+  `medium` de 5 se marcaba en torno al 23 % de las funciones del propio PyPex (con 10, el 6 %).
 - `lcom4`: grafo cuyos nodos son los métodos de la clase, sin contar los `@staticmethod`. Hay arista si dos
   métodos acceden al mismo atributo a través de su primer parámetro (`self.x`, también al escribirlo o
   borrarlo; no se mira dentro de funciones o clases anidadas) o si uno llama al otro con `self.m()`,
   `cls.m()` o `Clase.m()`. Las llamadas `self.m()` no cuentan como acceso a atributo, y llamadas como
   `dict.get` u `obj.get` no se confunden con un método propio `get`. El valor es el nº de componentes
-  conexos (1 = clase cohesionada).
+  conexos (1 = clase cohesionada). Los métodos abstractos (`@abstractmethod` y, en clases abstractas o
+  `Protocol`, los que solo tienen `...`, `pass`, docstring o `raise NotImplementedError`) siguen en el
+  grafo para unir a los métodos que los llaman, pero solo cuentan los componentes con algún método
+  concreto: una interfaz sin métodos concretos vale 0, como una clase sin métodos.
 - `advanced_coupling`: en clase, CBO = clases base (sin `object`) + clases externas usadas; RFC = métodos
   propios + métodos externos llamados; MPC = nº de llamadas externas. Las llamadas a la propia clase
   (`self.m()`, `cls.m()`, `Clase.m()`) no cuentan en ninguna, y CBO ignora además los builtins, los
@@ -493,6 +498,8 @@ Genera un único archivo `.html` autocontenido (requiere `--output` o `output_pa
 - **Resumen del proyecto** con indicadores clave: archivos totales, exitosos y fallidos, líneas de código, tasa de éxito, entidades y errores críticos.
 - **Calidad básica y avanzada**: puntuación y recomendaciones según el perfil de umbrales (ver [Perfiles](#perfiles-de-umbrales)), con una ayuda contextual en cada bloque.
   La puntuación básica es el porcentaje de funciones, métodos y clases sin ninguna métrica en nivel alto (valor ≥ umbral `medium` del perfil, con la escala propia de clases y módulos en `lines_of_code`); una entidad con varias métricas altas cuenta una vez. Cada error crítico resta 10 puntos (máximo 50).
+  La puntuación avanzada (score crítico) tiene la misma base, pero pondera cada entidad por su peor nivel: 1 si alguna métrica llega al umbral `high` y 0.5 si solo llega al `medium`. Con los mismos umbrales nunca es menor que la básica y coincide con ella cuando todos los problemas son muy altos.
+  Las funciones y métodos se evalúan con todas las métricas; las clases, solo con las de clase (`lcom4`, `advanced_coupling` y `lines_of_code`), porque el resto solo resumen sus métodos y señalarían dos veces el mismo problema.
 - **Rendimiento del análisis** y **métricas de proyecto**.
 - **Detalle por módulo, clase y función** con el valor de cada métrica.
 - **Documentación integrada de las 16 métricas**, con umbrales y ejemplos.
@@ -584,7 +591,7 @@ Umbrales por defecto (`pypex thresholds`):
 | cognitive_complexity | 15 | 25 | 50 |
 | comprehension_complexity | 2 | 5 | 8 |
 | cyclomatic_complexity | 10 | 20 | 50 |
-| design_complexity | 2 | 5 | 10 |
+| design_complexity | 5 | 10 | 20 |
 | essential_complexity | 2 | 4 | 7 |
 | exception_handling_complexity | 3 | 6 | 9 |
 | fan_in_out | 5 | 10 | 20 |

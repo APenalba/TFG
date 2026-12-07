@@ -768,8 +768,8 @@ function showAnalysisHelp(analysisType, thresholdProfile = 'normal') {
             <h4>Características principales:</h4>
             <ul>
                 <li><strong>Thresholds HIGH:</strong> Utiliza umbrales estrictos que solo detectan problemas realmente serios</li>
-                <li><strong>Ponderación 3x:</strong> Las entidades de alta complejidad pesan 3 veces más en el cálculo</li>
-                <li><strong>Algoritmo sofisticado:</strong> Evaluación más precisa de la calidad real del código</li>
+                <li><strong>Ponderación por gravedad:</strong> Cada entidad cuenta una sola vez: 1 si alguna métrica alcanza el umbral HIGH y 0.5 si su peor métrica solo alcanza el MEDIUM</li>
+                <li><strong>Coherente con el básico:</strong> Misma base (porcentaje de entidades y penalización por errores críticos), sin depender del número de métricas activas</li>
                 <li><strong>Más estricto:</strong> Solo reporta problemas que requieren atención inmediata</li>
             </ul>
 
@@ -788,7 +788,7 @@ function showAnalysisHelp(analysisType, thresholdProfile = 'normal') {
             </ul>
 
             <h4>Nota importante:</h4>
-            <p>Los scores pueden ser significativamente diferentes al análisis básico debido a los criterios más estrictos.</p>
+            <p>Con los mismos umbrales el score crítico nunca es menor que el básico: ambos restan una vez por entidad, pero el crítico solo resta media entidad cuando ninguna métrica llega al umbral HIGH. Las clases se evalúan solo con métricas de clase (LCOM4, acoplamiento y líneas de código).</p>
         `;
     }
 

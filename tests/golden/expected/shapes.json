@@ -173,7 +173,7 @@
           "lcom4": 1.0,
           "method_connections": 1.0,
           "total": 1.0,
-          "total_methods": 3
+          "total_methods": 2
         },
         "lines_of_code": {
           "avg_method_sloc": 2.333333,

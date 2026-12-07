@@ -9,6 +9,13 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Puntuación de calidad avanzada**: cuenta cada entidad una vez, ponderada por su peor nivel
+  (1 en `high`, 0.5 en `medium`), en lugar de `100 - 30 * pares (entidad, métrica) / entidades`.
+  Es coherente con la puntuación básica y no depende del número de métricas activas.
+- **Evaluación de clases**: las clases solo se evalúan con métricas de clase (`lcom4`,
+  `advanced_coupling`, `lines_of_code`); un método complejo ya no señala también a su clase.
+- **LCOM4 en interfaces**: los métodos abstractos y los stubs de `ABC` y `Protocol` ya no forman
+  componentes propios; una interfaz sin métodos concretos tiene LCOM4 = 0.
 - **Acoplamiento entre módulos**: las métricas de acoplamiento (CBO, RFC, MPC) ya no cuentan
   las llamadas a métodos de la propia clase, y el Fan-In se calcula desde un grafo de llamadas
   sin estado.
@@ -27,6 +34,8 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Umbrales de `design_complexity`**: pasan de 2/5/10 a 5/10/20, la escala de McCabe para v(G)
+  (límite 10 por función). Con `medium = 5` se marcaba en torno al 23 % de las funciones normales.
 - **Reporte de consola**: todos los textos están en español, como el resto de PyPex.
 - **Experiencia de usuario de los reporters**: mejoras de UX en el reporte HTML, incluida la
   barra lateral en móvil, y uso seguro del almacenamiento del navegador.
