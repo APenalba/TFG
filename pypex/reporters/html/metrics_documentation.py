@@ -23,6 +23,8 @@ _EMOJI_RE = re.compile("[\u2600-\u27bf\U0001f300-\U0001faff\ufe0f]\\s*")
 _BOLD_RE = re.compile(r"\*\*(\S(?:[^*]*\S)?)\*\*")
 # Código en línea `` `texto` ``: su contenido es literal (sin negrita ni otro formato)
 _CODE_RE = re.compile(r"`([^`]+)`")
+# Código en línea RST entre comillas dobles (p. ej. ``@property``); va antes que el simple
+_RST_CODE_RE = re.compile(r"``(.+?)``")
 # Pasos numerados (``1. Calcular...``): elementos de una lista ordenada ``<ol>``
 _STEP_RE = re.compile(r"^(\d+)\.\s+")
 # Patrón con el que empieza cada tipo de línea; el resto es texto
@@ -126,7 +128,9 @@ def _inline(text: str) -> str:
     """Negrita y código en línea de un bloque ya escapado.
 
     Los fragmentos de código se separan antes de buscar la negrita: un ``**`` dentro
-    de `` `f(**kwargs)` `` es parte del código, no el inicio de una negrita.
+    de `` `f(**kwargs)` `` es parte del código, no el inicio de una negrita. El código
+    RST entre comillas dobles (p. ej. ``@property``) se separa antes que el de
+    comillas simples, para no generar etiquetas ``<code>`` anidadas o vacías.
     """
     spans: list[str] = []
 
@@ -135,7 +139,8 @@ def _inline(text: str) -> str:
         return f"\x00{len(spans) - 1}\x00"
 
     # El texto ya está escapado, así que no contiene NUL: los marcadores no chocan
-    text = _BOLD_RE.sub(r"<strong>\1</strong>", _CODE_RE.sub(protect, text))
+    text = _CODE_RE.sub(protect, _RST_CODE_RE.sub(protect, text))
+    text = _BOLD_RE.sub(r"<strong>\1</strong>", text)
     return re.sub("\x00(\\d+)\x00", lambda m: f"<code>{spans[int(m.group(1))]}</code>", text)
 
 
@@ -236,6 +241,358 @@ def _category_id(category: str) -> str:
     """ID HTML de una categoría (sin tildes ni espacios)."""
     plain = category.lower().translate(str.maketrans("áéíóúñ", "aeioun"))
     return "category-" + re.sub(r"[^a-z0-9]+", "-", plain).strip("-")
+
+
+# Cada ejemplo se verifica contra el cálculo real en los tests. Claves opcionales:
+# ``entity`` ("class" para métricas de clase) y ``component``/``components`` para
+# leer el resultado de una métrica compuesta.
+METRIC_EXAMPLES: dict[str, dict[str, dict[str, Any]]] = {
+    "cyclomatic_complexity": {
+        "simple": {
+            "code": """def simple_function(x):
+    if x > 0:
+        return x * 2
+    return 0""",
+            "score": 2,
+            "explanation": "Una decisión (if) = complejidad 2",
+        },
+        "complex": {
+            "code": """def complex_function(x, y, z):
+    if x > 0 and y > 0:  # +2 (if + and)
+        for i in range(z):  # +1 (for)
+            if i % 2 == 0:  # +1 (if)
+                try:        # +0 (try)
+                    result = x / i
+                except ZeroDivisionError:  # +1 (except)
+                    continue
+        return result
+    elif x < 0:  # +1 (elif)
+        return -1
+    return 0""",
+            "score": 7,
+            "explanation": "Base 1 + múltiples decisiones (if + and + for + if + except + elif = 7)",
+        },
+    },
+    "cognitive_complexity": {
+        "simple": {
+            "code": """def calculate_discount(price, is_member):
+    if is_member:  # +1
+        return price * 0.9
+    return price""",
+            "score": 1,
+            "explanation": "Una estructura de decisión simple",
+        },
+        "complex": {
+            "code": """def process_data(items):
+    for item in items:  # +1
+        if item.is_valid:  # +2 (nested)
+            if item.category == 'special':  # +3 (nested)
+                for attr in item.attributes:  # +4 (nested)
+                    if attr.needs_processing:  # +5 (nested)
+                        process_attribute(attr)""",
+            "score": 15,
+            "explanation": "Anidamiento profundo aumenta exponencialmente la complejidad cognitiva",
+        },
+    },
+    "lines_of_code": {
+        "small": {
+            "code": '''def add(a, b):
+    """Suma dos números."""
+    return a + b''',
+            "score": 2,
+            "explanation": "Función pequeña: 2 SLOC (def + return; el docstring no cuenta)",
+        },
+        "medium": {
+            "code": '''def validate_user(user_data):
+    """Valida datos de usuario."""
+    if not user_data:
+        raise ValueError("Datos requeridos")
+
+    if len(user_data.get('name', '')) < 2:
+        raise ValueError("Nombre muy corto")
+
+    if '@' not in user_data.get('email', ''):
+        raise ValueError("Email inválido")
+
+    return True''',
+            "score": 8,
+            "explanation": "Función mediana: 8 SLOC",
+        },
+    },
+    "halstead": {
+        "simple": {
+            "code": """def multiply(a, b):
+    return a * b""",
+            "score": "V=8.0, D=1.0, E=8.0",
+            "explanation": "Pocos operadores y operandos = bajo volumen y dificultad",
+        },
+        "complex": {
+            "code": """def fibonacci(n):
+    if n <= 0:
+        return 0
+    elif n == 1:
+        return 1
+    else:
+        return fibonacci(n-1) + fibonacci(n-2)""",
+            "score": "V=95.2, D=10.8, E=1028.0",
+            "explanation": "Más operadores/operandos y recursión = mayor volumen y dificultad",
+        },
+    },
+    "logical_complexity": {
+        "simple": {
+            "code": """def is_positive(x):
+    return x > 0""",
+            "score": 1,
+            "explanation": "Sin operadores lógicos: solo la base 1",
+        },
+        "complex": {
+            "code": """def can_access(user, resource):
+    if user.is_admin or (user.active and resource.public):
+        return True
+    return False""",
+            "score": 3,
+            "explanation": "Base 1 + un or + un and = 3",
+        },
+    },
+    "essential_complexity": {
+        "simple": {
+            "code": """def add(a, b):
+    return a + b""",
+            "score": 1,
+            "explanation": "Flujo completamente estructurado: sin saltos excepcionales",
+        },
+        "complex": {
+            "code": """def first_negative(values):
+    for value in values:
+        if value < 0:
+            break
+        if value == 0:
+            continue
+    return value""",
+            "score": 3,
+            "explanation": "Base 1 + break + continue (saltos que rompen el bucle) = 3",
+        },
+    },
+    "nesting_depth": {
+        "simple": {
+            "code": """def add(a, b):
+    return a + b""",
+            "score": 0,
+            "explanation": "Sin estructuras de control anidadas",
+        },
+        "complex": {
+            "code": """def process(rows):
+    for row in rows:
+        if row:
+            for cell in row:
+                if cell:
+                    print(cell)""",
+            "score": 4,
+            "explanation": "for > if > for > if: cuatro niveles de anidamiento",
+        },
+    },
+    "generator_complexity": {
+        "simple": {
+            "code": """def evens(numbers):
+    for n in numbers:
+        if n % 2 == 0:
+            yield n""",
+            "score": 1,
+            "explanation": "Un único yield",
+        },
+        "complex": {
+            "code": """def read_chunks(source):
+    for chunk in source:
+        if chunk:
+            yield chunk
+    yield from source.tail()
+    return None""",
+            "score": 2,
+            "explanation": "Un yield + un yield from = 2",
+        },
+    },
+    "exception_handling_complexity": {
+        "simple": {
+            "code": """def parse(text):
+    try:
+        return int(text)
+    except ValueError:
+        return 0""",
+            "score": 2,
+            "explanation": "Un bloque try + un manejador except = 2",
+        },
+        "complex": {
+            "code": """def load(path):
+    try:
+        return open(path).read()
+    except FileNotFoundError:
+        return ""
+    except PermissionError:
+        raise
+    finally:
+        print("done")""",
+            "score": 3,
+            "explanation": "Un try + dos except = 3 (finally no suma)",
+        },
+    },
+    "comprehension_complexity": {
+        "simple": {
+            "code": """def squares(numbers):
+    return [n * n for n in numbers]""",
+            "score": 0,
+            "explanation": "Un único for sin condiciones no añade complejidad",
+        },
+        "complex": {
+            "code": """def pairs(rows):
+    return [(x, y) for row in rows for x in row if x for y in row if y > x]""",
+            "score": 4,
+            "explanation": "Dos for adicionales + dos if de filtro = 4",
+        },
+    },
+    "nested_comprehension_depth": {
+        "simple": {
+            "code": """def squares(numbers):
+    return [n * n for n in numbers]""",
+            "score": 1,
+            "explanation": "Una comprensión sin anidar: profundidad 1",
+        },
+        "complex": {
+            "code": """def flatten(matrix):
+    return [[cell * 2 for cell in row] for row in matrix]""",
+            "score": 2,
+            "explanation": "Una comprensión dentro de otra: profundidad 2",
+        },
+    },
+    "parameter_count": {
+        "simple": {
+            "code": """def create_user(name, email, *, admin=False, **extra):
+    return dict(name=name, email=email, admin=admin, extra=extra)""",
+            "score": 4,
+            "explanation": "name, email, admin y **extra: 4 parámetros",
+        },
+        "complex": {
+            "code": """def connect(host, port, user, password, timeout, retries, ssl):
+    pass""",
+            "score": 7,
+            "explanation": "Siete parámetros: candidato a agruparlos en un objeto",
+        },
+    },
+    "fan_in_out": {
+        "simple": {
+            "code": """def total(values):
+    return sum(values)""",
+            "score": 1,
+            "explanation": "Una única llamada saliente (sum)",
+        },
+        "complex": {
+            "code": """def report(data):
+    cleaned = clean(data)
+    stats = summarize(cleaned)
+    save(stats)
+    return format_output(stats)""",
+            "score": 4,
+            "explanation": "Cuatro funciones distintas llamadas: fan-out 4",
+        },
+    },
+    "design_complexity": {
+        "simple": {
+            "code": """def greet(name):
+    return "Hola " + name""",
+            "score": 1,
+            "explanation": "Sin decisiones que gobiernen llamadas: solo la base 1",
+        },
+        "complex": {
+            "code": """def notify(user, message):
+    if user.email:
+        send_email(user.email, message)
+    if user.phone:
+        send_sms(user.phone, message)
+    log(message)""",
+            "score": 3,
+            "explanation": "Base 1 + dos if que deciden qué se llama = 3",
+        },
+    },
+    "inheritance_depth": {
+        "flat": {
+            "entity": "class",
+            "component": "dit",
+            "code": """class Point:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y""",
+            "score": 0,
+            "explanation": "Sin bases (solo hereda de object): jerarquía plana, DIT 0",
+        },
+        "inherited": {
+            "entity": "class",
+            "component": "dit",
+            "code": """class ConfigError(ValueError):
+    pass""",
+            "score": 3,
+            "explanation": "ValueError → Exception → BaseException: tres niveles hasta object",
+        },
+    },
+    "lcom4": {
+        "cohesive": {
+            "entity": "class",
+            "component": "lcom4",
+            "code": """class Counter:
+    def __init__(self):
+        self.value = 0
+
+    def increment(self):
+        self.value += 1
+
+    def reset(self):
+        self.value = 0""",
+            "score": 1,
+            "explanation": "Todos los métodos comparten el atributo value: un solo componente",
+        },
+        "split": {
+            "entity": "class",
+            "component": "lcom4",
+            "code": """class Report:
+    def load(self):
+        self.rows = read_rows()
+
+    def count(self):
+        return len(self.rows)
+
+    def set_title(self, title):
+        self.title = title
+
+    def show_title(self):
+        print(self.title)""",
+            "score": 2,
+            "explanation": "Dos grupos de métodos sin atributos en común: la clase podría dividirse",
+        },
+    },
+    "advanced_coupling": {
+        "simple": {
+            "entity": "class",
+            "components": (("cbo", "CBO"), ("rfc", "RFC")),
+            "code": """class Point:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y""",
+            "score": "CBO=0, RFC=1",
+            "explanation": "No usa otras clases; responde solo con su propio método",
+        },
+        "complex": {
+            "entity": "class",
+            "components": (("cbo", "CBO"), ("rfc", "RFC")),
+            "code": """class OrderService(BaseService):
+    def place(self, data):
+        order = Order(data)
+        repo = OrderRepository()
+        repo.save(order)
+        Mailer().send(order.email)""",
+            "score": "CBO=2, RFC=5",
+            "explanation": "Depende de otras clases del proyecto (la base no cuenta en CBO) "
+            "y su respuesta incluye los métodos que llama",
+        },
+    },
+}
 
 
 class MetricsDocumentationGenerator:
@@ -379,356 +736,8 @@ solo con las de clase (LCOM4, acoplamiento avanzado y tamaño).</p>
 
     # --- Ejemplos y umbrales -------------------------------------------------------------
 
-    # Cada ejemplo se verifica contra el cálculo real en los tests. Claves opcionales:
-    # ``entity`` ("class" para métricas de clase) y ``component``/``components`` para
-    # leer el resultado de una métrica compuesta.
-    _METRIC_EXAMPLES: dict[str, dict[str, dict[str, Any]]] = {
-        "cyclomatic_complexity": {
-            "simple": {
-                "code": """def simple_function(x):
-    if x > 0:
-        return x * 2
-    return 0""",
-                "score": 2,
-                "explanation": "Una decisión (if) = complejidad 2",
-            },
-            "complex": {
-                "code": """def complex_function(x, y, z):
-    if x > 0 and y > 0:  # +2 (if + and)
-        for i in range(z):  # +1 (for)
-            if i % 2 == 0:  # +1 (if)
-                try:        # +0 (try)
-                    result = x / i
-                except ZeroDivisionError:  # +1 (except)
-                    continue
-        return result
-    elif x < 0:  # +1 (elif)
-        return -1
-    return 0""",
-                "score": 7,
-                "explanation": "Base 1 + múltiples decisiones (if + and + for + if + except + elif = 7)",
-            },
-        },
-        "cognitive_complexity": {
-            "simple": {
-                "code": """def calculate_discount(price, is_member):
-    if is_member:  # +1
-        return price * 0.9
-    return price""",
-                "score": 1,
-                "explanation": "Una estructura de decisión simple",
-            },
-            "complex": {
-                "code": """def process_data(items):
-    for item in items:  # +1
-        if item.is_valid:  # +2 (nested)
-            if item.category == 'special':  # +3 (nested)
-                for attr in item.attributes:  # +4 (nested)
-                    if attr.needs_processing:  # +5 (nested)
-                        process_attribute(attr)""",
-                "score": 15,
-                "explanation": "Anidamiento profundo aumenta exponencialmente la complejidad cognitiva",
-            },
-        },
-        "lines_of_code": {
-            "small": {
-                "code": '''def add(a, b):
-    """Suma dos números."""
-    return a + b''',
-                "score": 2,
-                "explanation": "Función pequeña: 2 SLOC (def + return; el docstring no cuenta)",
-            },
-            "medium": {
-                "code": '''def validate_user(user_data):
-    """Valida datos de usuario."""
-    if not user_data:
-        raise ValueError("Datos requeridos")
-
-    if len(user_data.get('name', '')) < 2:
-        raise ValueError("Nombre muy corto")
-
-    if '@' not in user_data.get('email', ''):
-        raise ValueError("Email inválido")
-
-    return True''',
-                "score": 8,
-                "explanation": "Función mediana: 8 SLOC",
-            },
-        },
-        "halstead": {
-            "simple": {
-                "code": """def multiply(a, b):
-    return a * b""",
-                "score": "V=8.0, D=1.0, E=8.0",
-                "explanation": "Pocos operadores y operandos = bajo volumen y dificultad",
-            },
-            "complex": {
-                "code": """def fibonacci(n):
-    if n <= 0:
-        return 0
-    elif n == 1:
-        return 1
-    else:
-        return fibonacci(n-1) + fibonacci(n-2)""",
-                "score": "V=95.2, D=10.8, E=1028.0",
-                "explanation": "Más operadores/operandos y recursión = mayor volumen y dificultad",
-            },
-        },
-        "logical_complexity": {
-            "simple": {
-                "code": """def is_positive(x):
-    return x > 0""",
-                "score": 1,
-                "explanation": "Sin operadores lógicos: solo la base 1",
-            },
-            "complex": {
-                "code": """def can_access(user, resource):
-    if user.is_admin or (user.active and resource.public):
-        return True
-    return False""",
-                "score": 3,
-                "explanation": "Base 1 + un or + un and = 3",
-            },
-        },
-        "essential_complexity": {
-            "simple": {
-                "code": """def add(a, b):
-    return a + b""",
-                "score": 1,
-                "explanation": "Flujo completamente estructurado: sin saltos excepcionales",
-            },
-            "complex": {
-                "code": """def first_negative(values):
-    for value in values:
-        if value < 0:
-            break
-        if value == 0:
-            continue
-    return value""",
-                "score": 3,
-                "explanation": "Base 1 + break + continue (saltos que rompen el bucle) = 3",
-            },
-        },
-        "nesting_depth": {
-            "simple": {
-                "code": """def add(a, b):
-    return a + b""",
-                "score": 0,
-                "explanation": "Sin estructuras de control anidadas",
-            },
-            "complex": {
-                "code": """def process(rows):
-    for row in rows:
-        if row:
-            for cell in row:
-                if cell:
-                    print(cell)""",
-                "score": 4,
-                "explanation": "for > if > for > if: cuatro niveles de anidamiento",
-            },
-        },
-        "generator_complexity": {
-            "simple": {
-                "code": """def evens(numbers):
-    for n in numbers:
-        if n % 2 == 0:
-            yield n""",
-                "score": 1,
-                "explanation": "Un único yield",
-            },
-            "complex": {
-                "code": """def read_chunks(source):
-    for chunk in source:
-        if chunk:
-            yield chunk
-    yield from source.tail()
-    return None""",
-                "score": 2,
-                "explanation": "Un yield + un yield from = 2",
-            },
-        },
-        "exception_handling_complexity": {
-            "simple": {
-                "code": """def parse(text):
-    try:
-        return int(text)
-    except ValueError:
-        return 0""",
-                "score": 2,
-                "explanation": "Un bloque try + un manejador except = 2",
-            },
-            "complex": {
-                "code": """def load(path):
-    try:
-        return open(path).read()
-    except FileNotFoundError:
-        return ""
-    except PermissionError:
-        raise
-    finally:
-        print("done")""",
-                "score": 3,
-                "explanation": "Un try + dos except = 3 (finally no suma)",
-            },
-        },
-        "comprehension_complexity": {
-            "simple": {
-                "code": """def squares(numbers):
-    return [n * n for n in numbers]""",
-                "score": 0,
-                "explanation": "Un único for sin condiciones no añade complejidad",
-            },
-            "complex": {
-                "code": """def pairs(rows):
-    return [(x, y) for row in rows for x in row if x for y in row if y > x]""",
-                "score": 4,
-                "explanation": "Dos for adicionales + dos if de filtro = 4",
-            },
-        },
-        "nested_comprehension_depth": {
-            "simple": {
-                "code": """def squares(numbers):
-    return [n * n for n in numbers]""",
-                "score": 1,
-                "explanation": "Una comprensión sin anidar: profundidad 1",
-            },
-            "complex": {
-                "code": """def flatten(matrix):
-    return [[cell * 2 for cell in row] for row in matrix]""",
-                "score": 2,
-                "explanation": "Una comprensión dentro de otra: profundidad 2",
-            },
-        },
-        "parameter_count": {
-            "simple": {
-                "code": """def create_user(name, email, *, admin=False, **extra):
-    return dict(name=name, email=email, admin=admin, extra=extra)""",
-                "score": 4,
-                "explanation": "name, email, admin y **extra: 4 parámetros",
-            },
-            "complex": {
-                "code": """def connect(host, port, user, password, timeout, retries, ssl):
-    pass""",
-                "score": 7,
-                "explanation": "Siete parámetros: candidato a agruparlos en un objeto",
-            },
-        },
-        "fan_in_out": {
-            "simple": {
-                "code": """def total(values):
-    return sum(values)""",
-                "score": 1,
-                "explanation": "Una única llamada saliente (sum)",
-            },
-            "complex": {
-                "code": """def report(data):
-    cleaned = clean(data)
-    stats = summarize(cleaned)
-    save(stats)
-    return format_output(stats)""",
-                "score": 4,
-                "explanation": "Cuatro funciones distintas llamadas: fan-out 4",
-            },
-        },
-        "design_complexity": {
-            "simple": {
-                "code": """def greet(name):
-    return "Hola " + name""",
-                "score": 1,
-                "explanation": "Sin decisiones que gobiernen llamadas: solo la base 1",
-            },
-            "complex": {
-                "code": """def notify(user, message):
-    if user.email:
-        send_email(user.email, message)
-    if user.phone:
-        send_sms(user.phone, message)
-    log(message)""",
-                "score": 3,
-                "explanation": "Base 1 + dos if que deciden qué se llama = 3",
-            },
-        },
-        "inheritance_depth": {
-            "flat": {
-                "entity": "class",
-                "component": "dit",
-                "code": """class Point:
-    def __init__(self, x, y):
-        self.x = x
-        self.y = y""",
-                "score": 0,
-                "explanation": "Sin bases (solo hereda de object): jerarquía plana, DIT 0",
-            },
-            "inherited": {
-                "entity": "class",
-                "component": "dit",
-                "code": """class ConfigError(ValueError):
-    pass""",
-                "score": 3,
-                "explanation": "ValueError → Exception → BaseException: tres niveles hasta object",
-            },
-        },
-        "lcom4": {
-            "cohesive": {
-                "entity": "class",
-                "component": "lcom4",
-                "code": """class Counter:
-    def __init__(self):
-        self.value = 0
-
-    def increment(self):
-        self.value += 1
-
-    def reset(self):
-        self.value = 0""",
-                "score": 1,
-                "explanation": "Todos los métodos comparten el atributo value: un solo componente",
-            },
-            "split": {
-                "entity": "class",
-                "component": "lcom4",
-                "code": """class Report:
-    def load(self):
-        self.rows = read_rows()
-
-    def count(self):
-        return len(self.rows)
-
-    def set_title(self, title):
-        self.title = title
-
-    def show_title(self):
-        print(self.title)""",
-                "score": 2,
-                "explanation": "Dos grupos de métodos sin atributos en común: la clase podría dividirse",
-            },
-        },
-        "advanced_coupling": {
-            "simple": {
-                "entity": "class",
-                "components": (("cbo", "CBO"), ("rfc", "RFC")),
-                "code": """class Point:
-    def __init__(self, x, y):
-        self.x = x
-        self.y = y""",
-                "score": "CBO=0, RFC=1",
-                "explanation": "No usa otras clases; responde solo con su propio método",
-            },
-            "complex": {
-                "entity": "class",
-                "components": (("cbo", "CBO"), ("rfc", "RFC")),
-                "code": """class OrderService(BaseService):
-    def place(self, data):
-        order = Order(data)
-        repo = OrderRepository()
-        repo.save(order)
-        Mailer().send(order.email)""",
-                "score": "CBO=2, RFC=5",
-                "explanation": "Depende de otras clases del proyecto (la base no cuenta en CBO) "
-                "y su respuesta incluye los métodos que llama",
-            },
-        },
-    }
+    # Ejemplos verificados por métrica (definidos a nivel de módulo)
+    _METRIC_EXAMPLES = METRIC_EXAMPLES
 
     def _generate_metric_examples(self, metric: Any) -> str:
         """Ejemplos verificados de la métrica, si los hay."""

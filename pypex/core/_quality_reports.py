@@ -38,9 +38,13 @@ def unique_entities(
 
 
 def count_entities(results: ProjectAnalysisResult) -> int:
-    """Funciones, métodos y clases de los archivos analizados con éxito."""
+    """Funciones, métodos y clases de los archivos analizados con éxito.
+
+    Cuenta las entidades anidadas a cualquier profundidad (clases internas, sus
+    métodos...), las mismas que recorren las búsquedas de entidades problemáticas.
+    """
     return sum(
-        len(file.entities) + sum(len(entity.children) for entity in file.entities)
+        sum(1 for _entity in file.iter_entities())
         for file in results.files.values()
         if file.was_successful
     )

@@ -81,6 +81,13 @@ def mock_entity():
     return entity
 
 
+def _walk(entities):
+    """Entidades mock y sus descendientes (``children``) en preorden."""
+    for entity in entities:
+        yield entity
+        yield from _walk(entity.children)
+
+
 @pytest.fixture
 def mock_file_result():
     """Crea un resultado de archivo mock."""
@@ -89,6 +96,8 @@ def mock_file_result():
     file_result.line_count = 100
     file_result.errors = []
     file_result.entities = []
+    # Recorre ``entities`` en preorden, como ``FileAnalysisResult.iter_entities``
+    file_result.iter_entities.side_effect = lambda: _walk(file_result.entities)
     return file_result
 
 
@@ -189,6 +198,7 @@ class TestResultsProcessor:
         child_entity.source_info = {}
         child_entity.name = "method_1"
         child_entity.entity_type = "method"
+        child_entity.children = []
         child_metrics = Mock(spec=MetricsResult)
         child_metrics.get_metric_value.return_value = 5
         child_entity.metrics = child_metrics

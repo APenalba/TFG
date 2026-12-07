@@ -65,10 +65,13 @@ def format_number(value: Any) -> str:
 
     Los ``float`` no finitos (NaN, infinitos) se muestran como ``N/D``.
     """
-    if isinstance(value, float) and not is_finite_number(value):
-        return "N/D"
     if not is_finite_number(value):
-        return str(value)
+        return "N/D" if isinstance(value, float) else str(value)
+    return _format_finite_number(value)
+
+
+def _format_finite_number(value: int | float) -> str:
+    """Entero con separador de miles; decimal con 3 cifras (< 1) o 2 (resto)."""
     if isinstance(value, int) or value.is_integer():
         return _group_thousands(f"{int(value):,}")
     return f"{value:.3f}" if abs(value) < 1 else _group_thousands(f"{value:,.2f}")

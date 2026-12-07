@@ -4,9 +4,11 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from pypex.core._metric_values import iter_file_entities, iter_successful_entities
 from pypex.core._quality_reports import (
     _describe_problem,
     basic_quality_report,
+    count_entities,
     count_fatal_problems,
     detailed_quality_report,
     entity_score,
@@ -94,6 +96,47 @@ class TestEntityScoreWithoutEntities:
         files = [_file(f"f{i}.py", errors=[_error(ErrorSeverity.CRITICAL)]) for i in range(8)]
 
         assert entity_score(_project(*files), 0) == 50.0
+
+
+def _nested_file():
+    """Archivo con anidamiento de 3 niveles: clase > clase interna > método > función."""
+    inner_function = _entity("helper", {"cyclomatic_complexity": 50.0})
+    method = _entity("Inner.run", {"cyclomatic_complexity": 1.0}, "method")
+    method.children.append(inner_function)
+    inner_class = _entity("Inner", {}, "class")
+    inner_class.children.append(method)
+    outer = _entity("Outer", {}, "class")
+    outer.children.append(inner_class)
+    top_function = _entity("main", {"cyclomatic_complexity": 1.0})
+    return _file("pkg/nested.py", [outer, top_function])
+
+
+class TestNestedEntityTraversal:
+    """Las entidades anidadas a 2+ niveles se cuentan y evalúan como las de primer nivel."""
+
+    def test_iter_file_entities_walks_any_depth_in_preorder(self):
+        names = [entity.name for entity in iter_file_entities(_nested_file())]
+
+        assert names == ["Outer", "Inner", "Inner.run", "helper", "main"]
+
+    def test_iter_successful_entities_includes_deep_descendants(self):
+        project = _project(_nested_file())
+
+        names = [entity.name for _path, entity in iter_successful_entities(project)]
+
+        assert "helper" in names and "Inner.run" in names
+
+    def test_count_entities_counts_all_levels(self):
+        failed = _file("pkg/broken.py", [_entity("x", {})], [_error(ErrorSeverity.ERROR)])
+
+        assert count_entities(_project(_nested_file(), failed)) == 5
+
+    def test_deeply_nested_problem_is_reported_and_scored(self):
+        report = basic_quality_report(_project(_nested_file()), "normal")
+
+        assert report["total_entities"] == 5
+        assert report["problematic_entities"]["cyclomatic_complexity"] == 1
+        assert report["overall_quality_score"] == pytest.approx(80.0)
 
 
 class TestCountFatalProblems:
