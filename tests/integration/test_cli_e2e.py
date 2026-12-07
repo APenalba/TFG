@@ -762,3 +762,99 @@ def test_example_config_documents_gate_options() -> None:
     assert config["strict_parse"] is False
     for key in ("fail_on", "min_score", "[tool.pypex]", ".pypex.yaml", "--no-config"):
         assert key in text
+
+
+# --- Análisis en paralelo (--jobs) y nivel mínimo SARIF (--sarif-min-level) ----------
+
+
+def _files_without_timings(report_path: Path) -> dict:
+    """Sección ``files`` del reporte JSON sin los tiempos de análisis (no deterministas)."""
+    files = json.loads(report_path.read_text(encoding="utf-8"))["files"]
+    for entry in files.values():
+        entry["file_info"].pop("analysis_time_ms", None)
+    return files
+
+
+def test_parallel_jobs_match_sequential_in_real_process(project: Path, tmp_path: Path) -> None:
+    sequential = tmp_path / "sequential.json"
+    parallel = tmp_path / "parallel.json"
+    common = ("analyze", str(project), "--no-config", "-f", "json")
+
+    first = run_module(*common, "-o", str(sequential))
+    second = run_module(*common, "-o", str(parallel), "--jobs", "3")
+
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert _files_without_timings(parallel) == _files_without_timings(sequential)
+    seq_report = json.loads(sequential.read_text(encoding="utf-8"))
+    par_report = json.loads(parallel.read_text(encoding="utf-8"))
+    assert par_report["quality_reports"] == seq_report["quality_reports"]
+    assert par_report["hot_spots"] == seq_report["hot_spots"]
+
+
+def test_jobs_from_discovered_config_and_cli_override(gated_repo: Path, tmp_path: Path) -> None:
+    (gated_repo / ".pypex.yaml").write_text("jobs: 2\nfail_on: very_high\n", encoding="utf-8")
+    src = str(gated_repo / "src")
+
+    from_config = run_module("analyze", src, "--verbosity", "quiet")
+    assert from_config.returncode == 1, from_config.stdout + from_config.stderr
+    assert "configure (parameter_count = 8) complex.py:1" in from_config.stderr
+
+    overridden = run_module("analyze", src, "--verbosity", "quiet", "-j", "1")
+    assert overridden.returncode == 1
+    assert overridden.stderr.count("configure (parameter_count = 8)") == 1
+
+
+def test_invalid_jobs_fail_fast(gated_repo: Path, tmp_path: Path) -> None:
+    src = str(gated_repo / "src")
+
+    for value in ("0", "-2", "many"):
+        result = invoke(src, "--jobs", value)
+        assert result.exit_code == 2, result.output
+        assert "--jobs" in result.output
+
+    for value in (0, True, "4"):
+        cfg = tmp_path / "jobs.yaml"
+        cfg.write_text(yaml.safe_dump({"jobs": value}), encoding="utf-8")
+        result = invoke(src, "--config", str(cfg))
+        assert result.exit_code == 1, result.output
+        assert "'jobs' debe ser un entero positivo" in result.output
+
+
+def test_sarif_min_level_in_real_process(gated_repo: Path, tmp_path: Path) -> None:
+    src = gated_repo / "src"
+    (src / "medium.py").write_text("def four(a, b, c, d):\n    return a\n", encoding="utf-8")
+    (src / "high.py").write_text("def six(a, b, c, d, e, f):\n    return a\n", encoding="utf-8")
+
+    def parameter_levels(*args: str) -> tuple[str, list[str]]:
+        report_path = tmp_path / "pypex.sarif"
+        result = run_module(
+            "analyze", str(src), "-f", "sarif", "-o", str(report_path), *args, cwd=gated_repo
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        run = json.loads(report_path.read_text(encoding="utf-8"))["runs"][0]
+        levels = sorted(
+            r["level"] for r in run["results"] if r["ruleId"] == "pypex/parameter_count"
+        )
+        return run["properties"]["minLevel"], levels
+
+    assert parameter_levels() == ("medium", ["error", "note", "warning"])
+    assert parameter_levels("--sarif-min-level", "high") == ("high", ["error", "warning"])
+    assert parameter_levels("--sarif-min-level", "very_high", "-j", "2") == (
+        "very_high",
+        ["error"],
+    )
+
+    (gated_repo / ".pypex.yaml").write_text("sarif_min_level: very_high\n", encoding="utf-8")
+    assert parameter_levels() == ("very_high", ["error"])
+    assert parameter_levels("--sarif-min-level", "medium")[0] == "medium"
+
+
+def test_example_config_documents_jobs_and_sarif_min_level() -> None:
+    example = Path(__file__).resolve().parents[2] / "pypex-config.example.yaml"
+    text = example.read_text(encoding="utf-8")
+    config = yaml.safe_load(text)
+
+    assert config["jobs"] == 1
+    for key in ("--jobs", "sarif_min_level", "--sarif-min-level"):
+        assert key in text

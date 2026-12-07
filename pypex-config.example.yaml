@@ -45,6 +45,15 @@ max_file_size: 1048576  # 1 MiB
 # escribe en stdout; p. ej. `pypex analyze -f markdown . >> $GITHUB_STEP_SUMMARY`).
 # output_path: "reporte.html"
 
+# Nivel mínimo de los resultados del reporte SARIF: medium, high o very_high
+# (equivale a --sarif-min-level). Solo aplica con output_format "sarif"; por
+# defecto se emiten desde medium (note, warning y error).
+# sarif_min_level: "high"
+
+# Procesos con los que se analizan los archivos en paralelo (equivale a
+# -j/--jobs). 1 = secuencial; los resultados son idénticos con cualquier valor.
+jobs: 1
+
 # Perfil de umbrales: strict, normal, permissive (equivale a --thresholds-profile)
 # Selecciona el informe básico/avanzado y escala los umbrales por defecto
 # (strict x0.7, normal x1.0, permissive x1.5). Los umbrales definidos en la

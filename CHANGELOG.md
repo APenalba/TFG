@@ -31,6 +31,16 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 - **Reporte HTML**: gráficos SVG en línea (indicador de puntuación, entidades por nivel y principales
   puntos críticos), botones *Expandir todo / Contraer todo* y exportación a CSV de la tabla de archivos.
 - **Empaquetado**: marcador PEP 561 `pypex/py.typed`.
+- **Análisis en paralelo**: `pypex analyze -j/--jobs N` (y la clave `jobs`) reparte los archivos entre `N`
+  procesos (`Analyzer(max_workers=N)`); las métricas de proyecto se calculan en el proceso principal, así
+  que los resultados son idénticos a los secuenciales. Por defecto, `1` (secuencial). Si el parser, las
+  métricas o la configuración no se pueden serializar, se vuelve al análisis secuencial.
+- **`--sarif-min-level medium|high|very_high`** (y la clave `sarif_min_level`): nivel mínimo de los
+  resultados del reporte SARIF, para que el *code scanning* de CI muestre solo los hallazgos graves
+  (`-f sarif --sarif-min-level high`).
+- **Recorrido recursivo de resultados**: `EntityAnalysisResult.walk()` y
+  `FileAnalysisResult.iter_entities()` recorren las entidades a cualquier profundidad; los errores, los
+  puntos críticos y las ubicaciones de `--fail-on` los usan.
 
 ### Cambiado
 
@@ -38,6 +48,9 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
   las entidades problemáticas distintas (4 entidades que fallan 3 métricas son 4, no 12) y, con solo
   conteos por métrica, habla de incidencias («12 incidencias en 3 métricas»).
 - En la metodología del HTML, los pasos numerados de los docstrings se muestran como listas ordenadas.
+- `IASTParser.parse_with_astroid()` declara el parámetro `project_root` (como `ASTParser`), de modo que
+  los parsers personalizados reciben la raíz del proyecto para nombrar los módulos fuera de un paquete
+  clásico (PEP 420).
 - Se eliminan los caminos de compatibilidad sin uso de `essential_complexity`, `halstead`, `lcom4`,
   `nesting_depth` y `BaseMetric`; los componentes de los resultados en diccionario son siempre `float`.
 
@@ -57,6 +70,13 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
   `advanced_coupling`, `design_complexity`, `lcom4` y `lines_of_code`.
 - **Reporters**: `NaN` e infinitos no rompen la consola, el JSON ni el HTML; la consola, el JSON y el
   HTML usan los mismos nombres de métricas y los mismos criterios de alertas.
+- **Caché de Astroid por proyecto**: el análisis de un proyecto descarta de la caché global de Astroid los
+  módulos de código de usuario de análisis anteriores, así que un módulo homónimo de otro proyecto ya no
+  altera la inferencia (acoplamiento, *fan-out*) en el mismo proceso. La biblioteca estándar y los paquetes
+  instalados se conservan.
+- **Analizador**: `analyze_file` valida la ruta antes de leerla; los paquetes de espacio de nombres
+  (PEP 420) reciben nombres de módulo relativos a la raíz del proyecto; los resúmenes de complejidad omiten
+  los archivos fallidos; `ASTParser.extract_functions` incluye las funciones `async`.
 
 ### CI
 

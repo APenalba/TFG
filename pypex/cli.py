@@ -27,7 +27,11 @@ Ejemplos de uso:
 
     # Code scanning (SARIF) y resumen de GitHub Actions (Markdown por stdout)
     pypex analyze -f sarif -o pypex.sarif ./src
+    pypex analyze -f sarif --sarif-min-level high -o pypex.sarif ./src
     pypex analyze -f markdown ./src >> "$GITHUB_STEP_SUMMARY"
+
+    # Análisis en paralelo con 4 procesos
+    pypex analyze --jobs 4 ./src
 
     # Ver umbrales configurados
     pypex thresholds
@@ -50,7 +54,6 @@ from pypex.core.file_processor import FileProcessor
 from pypex.core.results import (
     EntityAnalysisResult,
     ErrorSeverity,
-    FileAnalysisResult,
     ProjectAnalysisResult,
 )
 from pypex.core.results_processor import ResultsProcessor
@@ -78,6 +81,8 @@ _VERBOSITY_LEVELS = ("quiet", "normal", "verbose", "debug")
 # ``v < low``: Baja | ``v < medium``: Media | ``v < high``: Alta | ``v >= high``: Muy alta
 _FAIL_ON_THRESHOLD_LEVELS = {"medium": "low", "high": "medium", "very_high": "high"}
 _FAIL_ON_LEVELS = tuple(_FAIL_ON_THRESHOLD_LEVELS)
+# Niveles PyPex mínimos de ``--sarif-min-level`` (los de ``SARIFReporter``)
+_SARIF_MIN_LEVELS = _FAIL_ON_LEVELS
 
 # Entidades o errores que se detallan como máximo en el mensaje de una puerta fallida
 _GATE_DETAIL_LIMIT = 5
@@ -141,6 +146,7 @@ _STR_CONFIG_KEYS = (
     "verbosity",
     "log_file",
     "fail_on",
+    "sarif_min_level",
 )
 _STR_LIST_CONFIG_KEYS = ("ignore_patterns", "metrics", "exclude_metrics")
 
@@ -174,6 +180,7 @@ def _is_score(value: Any) -> bool:
 # (clave, tipo esperado para el mensaje, comprobación), en el orden en que se validan
 _CONFIG_TYPE_RULES: tuple[tuple[str, str, Callable[[Any], bool]], ...] = (
     ("max_file_size", "un entero positivo", _is_positive_int),
+    ("jobs", "un entero positivo", _is_positive_int),
     *((key, "una lista de cadenas", _is_str_list) for key in _STR_LIST_CONFIG_KEYS),
     *((key, "una cadena de texto", _is_str) for key in _STR_CONFIG_KEYS),
     ("min_score", "un número entre 0 y 100", _is_score),
@@ -384,6 +391,8 @@ class _AnalysisSettings:
     verbosity: str
     output: str | None
     gates: _QualityGates = _QualityGates()
+    jobs: int = 1
+    sarif_min_level: str | None = None
 
 
 def _require_python_path(path: str) -> None:
@@ -454,6 +463,7 @@ _CHOICE_OPTIONS: dict[str, tuple[tuple[str, ...], str]] = {
     "thresholds_profile": (_THRESHOLD_PROFILES, "Perfil de umbrales inválido"),
     "verbosity": (_VERBOSITY_LEVELS, "Verbosidad inválida"),
     "fail_on": (_FAIL_ON_LEVELS, "Nivel de fail_on inválido"),
+    "sarif_min_level": (_SARIF_MIN_LEVELS, "Nivel de sarif_min_level inválido"),
 }
 
 
@@ -464,11 +474,18 @@ def _resolve_choice(ctx: click.Context, file_config: dict[str, Any], name: str, 
     return _require_choice(value, choices, error)
 
 
+def _resolve_optional_choice(
+    ctx: click.Context, file_config: dict[str, Any], name: str
+) -> str | None:
+    """Como ``_resolve_choice``, pero None si ni el CLI ni el archivo la definen."""
+    if _resolve_option(ctx, file_config, name) is None:
+        return None
+    return _resolve_choice(ctx, file_config, name)
+
+
 def _resolve_gates(ctx: click.Context, file_config: dict[str, Any]) -> _QualityGates:
     """Puertas de calidad: CLI explícito > archivo de configuración > desactivadas."""
-    fail_on = None
-    if _resolve_option(ctx, file_config, "fail_on") is not None:
-        fail_on = _resolve_choice(ctx, file_config, "fail_on")
+    fail_on = _resolve_optional_choice(ctx, file_config, "fail_on")
     min_score = _resolve_option(ctx, file_config, "min_score")
     return _QualityGates(
         fail_on=fail_on,
@@ -490,6 +507,9 @@ def _resolve_settings(ctx: click.Context, file_config: dict[str, Any]) -> _Analy
         verbosity=_resolve_choice(ctx, file_config, "verbosity"),
         output=output,
         gates=_resolve_gates(ctx, file_config),
+        # ``--jobs`` no tiene valor por defecto en Click para que el archivo pueda fijarlo
+        jobs=_resolve_option(ctx, file_config, "jobs") or 1,
+        sarif_min_level=_resolve_optional_choice(ctx, file_config, "sarif_min_level"),
     )
 
 
@@ -577,6 +597,7 @@ def _apply_settings(settings: _AnalysisSettings) -> None:
     config_obj.set("output_format", settings.output_format)
     config_obj.set("max_file_size", settings.max_file_size)
     config_obj.set("verbosity", settings.verbosity)
+    config_obj.set("jobs", settings.jobs)
     if settings.output:
         config_obj.set("output_path", settings.output)
 
@@ -584,6 +605,11 @@ def _apply_settings(settings: _AnalysisSettings) -> None:
     logger.info(
         f"Usando perfil de umbrales: {settings.thresholds_profile} (para selección de análisis)"
     )
+    if settings.sarif_min_level and settings.output_format != "sarif":
+        logger.warning(
+            f"--sarif-min-level solo aplica al formato sarif; se ignora con "
+            f"'{settings.output_format}'"
+        )
 
 
 def _resolve_ignore_patterns(cli_ignore: tuple, file_config: dict[str, Any]) -> Any:
@@ -665,10 +691,18 @@ def _run_analysis(
         specific_metrics=_select_metrics(
             ctx.params["metrics"], ctx.params["exclude_metrics"], file_config
         ),
+        max_workers=settings.jobs,
     )
     results = analyzer.analyze(path)
     _ensure_files_analyzed(results, path)
     return results
+
+
+def _reporter_options(settings: _AnalysisSettings) -> dict[str, Any]:
+    """Argumentos adicionales del reporter del formato elegido."""
+    if settings.output_format == "sarif" and settings.sarif_min_level:
+        return {"min_level": settings.sarif_min_level}
+    return {}
 
 
 def _write_report(
@@ -677,7 +711,7 @@ def _write_report(
     """Genera el reporte en ``output_path`` con el reporter del formato elegido."""
     if settings.output_format != "console":
         reporter_cls = ReporterRegistry.get_reporter(settings.output_format)
-        reporter_cls(output_path).generate_report(results)
+        reporter_cls(output_path, **_reporter_options(settings)).generate_report(results)
         return
 
     from pypex.reporters.console_reporter import ConsoleReporter
@@ -776,18 +810,13 @@ def _display_path(root: Path, file_path: Path) -> str:
     return file_path.name
 
 
-def _file_entities(file_result: FileAnalysisResult) -> list[EntityAnalysisResult]:
-    """Entidades de un archivo junto con los métodos de sus clases."""
-    return [item for entity in file_result.entities for item in (entity, *entity.children)]
-
-
 def _entity_locations(results: ProjectAnalysisResult) -> dict[int, str]:
     """``archivo:línea`` de cada entidad (y de sus métodos), indexado por identidad."""
     root = Path(results.root_path)
     locations: dict[int, str] = {}
     for path, file_result in results.files.items():
         display = _display_path(root, Path(path))
-        for item in _file_entities(file_result):
+        for item in file_result.iter_entities():
             locations[id(item)] = f"{display}:{item.source_info.get('line_start', '?')}"
     return locations
 
@@ -1041,6 +1070,26 @@ def _analyze_path(ctx: click.Context, path: str) -> list[str]:
     default=False,
     help="Sale con código 1 si algún archivo no se pudo analizar o hubo errores de análisis.",
 )
+@click.option(
+    "--jobs",
+    "-j",
+    default=None,
+    type=click.IntRange(min=1),
+    help=(
+        "Procesos con los que se analizan los archivos en paralelo. Por defecto, el valor "
+        "'jobs' del archivo de configuración o 1 (secuencial)."
+    ),
+    metavar="N",
+)
+@click.option(
+    "--sarif-min-level",
+    default=None,
+    type=click.Choice(_SARIF_MIN_LEVELS, case_sensitive=False),
+    help=(
+        "Nivel de complejidad mínimo de los resultados del reporte SARIF "
+        "(por defecto, medium). Solo aplica con --format sarif."
+    ),
+)
 @click.pass_context
 def analyze(ctx: click.Context, path: str, **_options: Any):
     """📊 Analiza código Python y genera reportes de complejidad.
@@ -1066,7 +1115,12 @@ def analyze(ctx: click.Context, path: str, **_options: Any):
     \b
     SARIF para code scanning y Markdown para el resumen de GitHub Actions:
       pypex analyze -f sarif -o pypex.sarif ./src
+      pypex analyze -f sarif --sarif-min-level high -o pypex.sarif ./src
       pypex analyze -f markdown ./src >> "$GITHUB_STEP_SUMMARY"
+
+    \b
+    Análisis en paralelo (varios procesos):
+      pypex analyze --jobs 4 ./src
 
     \b
     Análisis con métricas específicas:

@@ -2658,3 +2658,320 @@ class TestThresholdsConfigDiscovery:
 
         assert result.exit_code == 0, result.output
         assert "Bajo: 11" in result.output
+
+
+# --- Análisis en paralelo (--jobs) ----------------------------------------------------
+
+
+class TestJobsOption:
+    """``-j/--jobs``: CLI explícito > ``jobs`` del archivo > 1 (secuencial)."""
+
+    @staticmethod
+    def _config(tmp_path, data):
+        path = tmp_path / "jobs.yaml"
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        return str(path)
+
+    @staticmethod
+    def _max_workers(tmp_path, *args):
+        """Ejecuta ``analyze`` con el ``Analyzer`` real y devuelve su ``max_workers``."""
+        from pypex.core.analyzer import Analyzer
+
+        src = _gate_project(tmp_path)
+        with patch("pypex.cli.Analyzer", wraps=Analyzer) as spy:
+            result = _run_analyze(str(src), *args)
+        assert result.exit_code == 0, result.output
+        spy.assert_called_once()
+        return spy.call_args.kwargs["max_workers"]
+
+    def test_default_is_sequential(self, tmp_path):
+        assert self._max_workers(tmp_path) == 1
+        assert get_config().get("jobs") == 1
+
+    @pytest.mark.parametrize(("flag", "value"), [("-j", 3), ("--jobs", 2), ("--jobs", 1)])
+    def test_cli_value_is_passed_to_analyzer(self, tmp_path, flag, value):
+        assert self._max_workers(tmp_path, flag, str(value)) == value
+        assert get_config().get("jobs") == value
+
+    def test_value_from_config_file(self, tmp_path):
+        cfg = self._config(tmp_path, {"jobs": 4})
+
+        assert self._max_workers(tmp_path, "-c", cfg) == 4
+
+    def test_cli_overrides_config_file(self, tmp_path):
+        cfg = self._config(tmp_path, {"jobs": 4})
+
+        assert self._max_workers(tmp_path, "-c", cfg, "-j", "2") == 2
+
+    def test_cli_one_overrides_config_file(self, tmp_path):
+        cfg = self._config(tmp_path, {"jobs": 4})
+
+        assert self._max_workers(tmp_path, "-c", cfg, "--jobs", "1") == 1
+
+    def test_null_config_value_falls_back_to_one(self, tmp_path):
+        cfg = self._config(tmp_path, {"jobs": None})
+
+        assert self._max_workers(tmp_path, "-c", cfg) == 1
+
+    def test_value_from_discovered_config(self, tmp_path):
+        src = _gate_project(tmp_path)
+        (src.parent / ".pypex.yaml").write_text("jobs: 3\n", encoding="utf-8")
+        from pypex.core.analyzer import Analyzer
+
+        with patch("pypex.cli.Analyzer", wraps=Analyzer) as spy:
+            result = _run_analyze(str(src))
+
+        assert result.exit_code == 0, result.output
+        assert spy.call_args.kwargs["max_workers"] == 3
+
+    @pytest.mark.parametrize("value", ["0", "-1", "abc", "1.5"])
+    def test_invalid_cli_values_are_usage_errors(self, tmp_path, value):
+        result = _run_analyze(str(_gate_project(tmp_path)), "--jobs", value)
+
+        assert result.exit_code == 2
+        assert "--jobs" in result.output
+
+    @pytest.mark.parametrize("value", [0, -3, True, False, "2", 1.5, [2]])
+    def test_invalid_config_values_are_rejected(self, tmp_path, value):
+        cfg = self._config(tmp_path, {"jobs": value})
+
+        result = _run_analyze(str(_gate_project(tmp_path)), "-c", cfg)
+
+        assert result.exit_code == 1
+        assert "Configuración inválida" in result.output
+        assert "'jobs' debe ser un entero positivo" in result.output
+
+    def test_invalid_config_value_fails_before_analysis(self, tmp_path):
+        cfg = self._config(tmp_path, {"jobs": 0})
+
+        with patch("pypex.cli.Analyzer") as analyzer_cls:
+            result = _run_analyze(str(_gate_project(tmp_path)), "-c", cfg)
+
+        assert result.exit_code == 1
+        analyzer_cls.assert_not_called()
+
+    def test_validate_config_types_accepts_jobs(self):
+        from pypex.cli import validate_config_types
+
+        validate_config_types({"jobs": 8}, "cfg.yaml")
+        validate_config_types({"jobs": None}, "cfg.yaml")
+
+    def test_parallel_results_match_sequential(self, tmp_path):
+        src = _gate_project(
+            tmp_path, _LEVEL_SOURCES["medium"], _LEVEL_SOURCES["high"], _LEVEL_SOURCES["very_high"]
+        )
+
+        def files_report(*args):
+            out = tmp_path / f"report{len(args)}.json"
+            result = _run_analyze(str(src), "-f", "json", "-o", str(out), *args)
+            assert result.exit_code == 0, result.output
+            files = json.loads(out.read_text(encoding="utf-8"))["files"]
+            for entry in files.values():
+                entry["file_info"].pop("analysis_time_ms", None)
+            return files
+
+        assert files_report("--jobs", "3") == files_report()
+
+    def test_parallel_analysis_still_applies_gates(self, tmp_path):
+        src = _gate_project(tmp_path, _LEVEL_SOURCES["very_high"])
+
+        result = _run_analyze(str(src), "-j", "2", "--fail-on", "very_high")
+
+        assert result.exit_code == 1
+        assert "eight (parameter_count = 8) mod_1.py:1" in result.stderr
+
+    def test_help_documents_option(self):
+        result = CliRunner().invoke(main, ["analyze", "--help"])
+
+        assert "-j, --jobs N" in result.output
+        assert "--sarif-min-level" in result.output
+
+
+# --- Nivel mínimo del reporte SARIF (--sarif-min-level) -------------------------------
+
+
+class TestSarifMinLevelOption:
+    """``--sarif-min-level``: filtra los resultados de métricas del reporte SARIF."""
+
+    @staticmethod
+    def _levels_project(tmp_path):
+        return _gate_project(
+            tmp_path, _LEVEL_SOURCES["medium"], _LEVEL_SOURCES["high"], _LEVEL_SOURCES["very_high"]
+        )
+
+    @staticmethod
+    def _sarif(tmp_path, *args):
+        """Ejecuta ``-f sarif`` (solo ``parameter_count``) y devuelve el run del log."""
+        out = tmp_path / "pypex.sarif"
+        src = TestSarifMinLevelOption._levels_project(tmp_path)
+        result = _run_analyze(
+            str(src), "-f", "sarif", "-o", str(out), "-m", "parameter_count", *args
+        )
+        assert result.exit_code == 0, result.output
+        return json.loads(out.read_text(encoding="utf-8"))["runs"][0]
+
+    @staticmethod
+    def _result_levels(run):
+        return sorted(
+            result["level"]
+            for result in run["results"]
+            if result["ruleId"] == "pypex/parameter_count"
+        )
+
+    def test_default_reports_from_medium(self, tmp_path):
+        run = self._sarif(tmp_path)
+
+        assert run["properties"]["minLevel"] == "medium"
+        assert self._result_levels(run) == ["error", "note", "warning"]
+
+    @pytest.mark.parametrize(
+        ("level", "expected"),
+        [
+            ("medium", ["error", "note", "warning"]),
+            ("high", ["error", "warning"]),
+            ("very_high", ["error"]),
+        ],
+    )
+    def test_level_filters_results(self, tmp_path, level, expected):
+        run = self._sarif(tmp_path, "--sarif-min-level", level)
+
+        assert run["properties"]["minLevel"] == level
+        assert self._result_levels(run) == expected
+
+    def test_choice_is_case_insensitive(self, tmp_path):
+        run = self._sarif(tmp_path, "--sarif-min-level", "HIGH")
+
+        assert run["properties"]["minLevel"] == "high"
+
+    @pytest.mark.parametrize("value", ["low", "critical", ""])
+    def test_invalid_choice_is_usage_error(self, tmp_path, value):
+        result = _run_analyze(
+            str(_gate_project(tmp_path)),
+            "-f",
+            "sarif",
+            "-o",
+            str(tmp_path / "x.sarif"),
+            "--sarif-min-level",
+            value,
+        )
+
+        assert result.exit_code == 2
+        assert "--sarif-min-level" in result.output
+
+    def test_value_from_config_file(self, tmp_path):
+        cfg = tmp_path / "sarif.yaml"
+        cfg.write_text("sarif_min_level: very_high\n", encoding="utf-8")
+
+        run = self._sarif(tmp_path, "-c", str(cfg))
+
+        assert run["properties"]["minLevel"] == "very_high"
+
+    def test_config_value_is_case_insensitive(self, tmp_path):
+        cfg = tmp_path / "sarif.yaml"
+        cfg.write_text("sarif_min_level: High\n", encoding="utf-8")
+
+        assert self._sarif(tmp_path, "-c", str(cfg))["properties"]["minLevel"] == "high"
+
+    def test_cli_overrides_config_file(self, tmp_path):
+        cfg = tmp_path / "sarif.yaml"
+        cfg.write_text("sarif_min_level: very_high\n", encoding="utf-8")
+
+        run = self._sarif(tmp_path, "-c", str(cfg), "--sarif-min-level", "medium")
+
+        assert run["properties"]["minLevel"] == "medium"
+
+    @pytest.mark.parametrize(
+        ("value", "message"),
+        [
+            ("low", "Nivel de sarif_min_level inválido"),
+            (3, "'sarif_min_level' debe ser una cadena de texto"),
+        ],
+    )
+    def test_invalid_config_values_are_rejected(self, tmp_path, value, message):
+        cfg = tmp_path / "sarif.yaml"
+        cfg.write_text(yaml.safe_dump({"sarif_min_level": value}), encoding="utf-8")
+
+        result = _run_analyze(
+            str(_gate_project(tmp_path)),
+            "-f",
+            "sarif",
+            "-o",
+            str(tmp_path / "x.sarif"),
+            "-c",
+            str(cfg),
+        )
+
+        assert result.exit_code == 1
+        assert message in result.output
+
+    def test_ignored_with_other_formats(self, tmp_path):
+        import pypex.cli as cli_module
+
+        out = tmp_path / "report.json"
+        with patch.object(cli_module.logger, "warning") as warning:
+            result = _run_analyze(
+                str(_gate_project(tmp_path)),
+                "-f",
+                "json",
+                "-o",
+                str(out),
+                "--sarif-min-level",
+                "high",
+            )
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(out.read_text(encoding="utf-8"))["files"]
+        messages = [str(call.args[0]) for call in warning.call_args_list]
+        assert any("--sarif-min-level solo aplica al formato sarif" in m for m in messages)
+
+    def test_no_warning_with_sarif_format(self, tmp_path):
+        import pypex.cli as cli_module
+
+        with patch.object(cli_module.logger, "warning") as warning:
+            self._sarif(tmp_path, "--sarif-min-level", "high")
+
+        messages = [str(call.args[0]) for call in warning.call_args_list]
+        assert not any("--sarif-min-level" in m for m in messages)
+
+    def test_combines_with_jobs(self, tmp_path):
+        run = self._sarif(tmp_path, "--sarif-min-level", "high", "--jobs", "2")
+
+        assert self._result_levels(run) == ["error", "warning"]
+
+
+class TestReporterOptions:
+    """``_reporter_options`` solo pasa ``min_level`` al reporter SARIF."""
+
+    @staticmethod
+    def _settings(output_format, sarif_min_level):
+        from pypex.cli import _AnalysisSettings
+
+        return _AnalysisSettings(
+            output_format=output_format,
+            max_file_size=1,
+            thresholds_profile="normal",
+            verbosity="normal",
+            output="out",
+            sarif_min_level=sarif_min_level,
+        )
+
+    @pytest.mark.parametrize(
+        ("output_format", "level", "expected"),
+        [
+            ("sarif", "high", {"min_level": "high"}),
+            ("sarif", None, {}),
+            ("json", "high", {}),
+            ("html", None, {}),
+            ("markdown", "very_high", {}),
+        ],
+    )
+    def test_options(self, output_format, level, expected):
+        from pypex.cli import _reporter_options
+
+        assert _reporter_options(self._settings(output_format, level)) == expected
+
+    def test_settings_default_to_sequential_without_sarif_level(self):
+        settings = self._settings("json", None)
+
+        assert settings.jobs == 1
+        assert settings.sarif_min_level is None

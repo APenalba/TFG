@@ -117,6 +117,9 @@ pypex analyze --format markdown ./src >> "$GITHUB_STEP_SUMMARY"
 # Puertas de calidad para CI: código de salida 1 si alguna no se cumple
 pypex analyze --fail-on high --min-score 80 --strict-parse ./src
 
+# Analizar los archivos en paralelo con 4 procesos
+pypex analyze --jobs 4 ./src
+
 # Solo algunas métricas
 pypex analyze -m cyclomatic_complexity -m cognitive_complexity ./src
 
@@ -402,6 +405,8 @@ pypex analyze [OPCIONES] RUTA
 | `--fail-on NIVEL` | Sale con código 1 si alguna entidad alcanza la complejidad `medium`, `high` o `very_high` en alguna métrica (según el perfil activo) |
 | `--min-score PUNTOS` | Sale con código 1 si la puntuación de calidad del proyecto (0–100) es inferior |
 | `--strict-parse` / `--no-strict-parse` | Sale con código 1 si algún archivo no se pudo analizar o hubo errores de análisis (desactivado por defecto) |
+| `-j`, `--jobs N` | Procesos con los que se analizan los archivos en paralelo (por defecto, `jobs` del archivo de configuración o `1`, secuencial). Los resultados son idénticos a los de un análisis secuencial |
+| `--sarif-min-level NIVEL` | Nivel mínimo de los resultados SARIF: `medium` (por defecto), `high` o `very_high`. Solo aplica con `--format sarif` |
 
 Las opciones explícitas tienen precedencia sobre el archivo de configuración, y este sobre los valores por defecto.
 
@@ -410,6 +415,11 @@ superadas (con hasta cinco entidades o errores, como `archivo:línea`) y el coma
 niveles de `--fail-on` equivalen a `medium` (valor ≥ `low`), `high` (≥ `medium`) y `very_high` (≥ `high`).
 `--min-score` usa la misma puntuación que muestran los reportes (la avanzada con `strict`). Las tres se pueden
 fijar también en el archivo de configuración (`fail_on`, `min_score`, `strict_parse`).
+
+**Análisis en paralelo.** Con `--jobs N` (o `jobs: N` en el archivo de configuración) y más de un archivo, los
+archivos se analizan en `N` procesos; las métricas de proyecto se siguen calculando en el proceso principal, de
+modo que los reportes son idénticos a los de un análisis secuencial. Compensa en proyectos grandes; con pocos
+archivos domina el coste de arrancar los procesos.
 
 Niveles de `--verbosity`:
 
@@ -430,7 +440,7 @@ pypex analyze --thresholds-profile strict \
   --ignore "**/tests/**" --format json --output calidad.json ./proyecto
 
 # GitHub Actions: subida a code scanning, resumen del job y puertas de calidad
-pypex analyze --format sarif --output pypex.sarif ./src
+pypex analyze --format sarif --sarif-min-level high --output pypex.sarif ./src
 pypex analyze --format markdown --fail-on very_high --min-score 80 ./src >> "$GITHUB_STEP_SUMMARY"
 ```
 
@@ -502,6 +512,12 @@ verbosity: "normal"
 
 # Tamaño máximo de archivo en bytes (equivale a --max-file-size)
 max_file_size: 1048576
+
+# Procesos para el análisis en paralelo; 1 = secuencial (equivale a --jobs)
+jobs: 1
+
+# Nivel mínimo de los resultados SARIF: medium, high, very_high (equivale a --sarif-min-level)
+# sarif_min_level: "high"
 
 # strict, normal, permissive (equivale a --thresholds-profile)
 thresholds_profile: "normal"
@@ -658,10 +674,11 @@ scanning* de GitHub y otros visores SARIF (requiere `--output` o `output_path`).
 regla (`pypex/<métrica>`, más `pypex/parse-error`) y cada métrica de una entidad que alcanza el nivel `medium` o
 superior con el perfil activo es un resultado: `very_high` → `error`, `high` → `warning`, `medium` → `note`.
 Las rutas son relativas al directorio de trabajo (`%SRCROOT%`), así que en CI conviene ejecutar PyPex desde la
-raíz del repositorio:
+raíz del repositorio. `--sarif-min-level high` (o `sarif_min_level: high`) emite solo los hallazgos `high` y
+`very_high`, y `very_high` solo los errores, para que el *code scanning* se centre en los peores puntos críticos:
 
 ```yaml
-- run: uv run pypex analyze --format sarif --output pypex.sarif ./src
+- run: uv run pypex analyze --format sarif --sarif-min-level high --output pypex.sarif ./src
 - uses: github/codeql-action/upload-sarif@v3
   with:
     sarif_file: pypex.sarif

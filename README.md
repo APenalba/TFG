@@ -117,6 +117,9 @@ pypex analyze --format markdown ./src >> "$GITHUB_STEP_SUMMARY"
 # CI quality gates: exit code 1 if any gate fails
 pypex analyze --fail-on high --min-score 80 --strict-parse ./src
 
+# Analyze files in parallel with 4 worker processes
+pypex analyze --jobs 4 ./src
+
 # Run a subset of metrics
 pypex analyze -m cyclomatic_complexity -m cognitive_complexity ./src
 
@@ -396,6 +399,8 @@ pypex analyze [OPTIONS] PATH
 | `--fail-on LEVEL` | Exit with code 1 if any entity reaches `medium`, `high`, or `very_high` complexity in any metric (per the active profile) |
 | `--min-score POINTS` | Exit with code 1 if the project quality score (0–100) is lower |
 | `--strict-parse` / `--no-strict-parse` | Exit with code 1 if any file failed to parse or any analysis error occurred (default: off) |
+| `-j`, `--jobs N` | Number of worker processes used to analyze files in parallel (default: `jobs` from the config file, or `1` = sequential). Results are identical to a sequential run |
+| `--sarif-min-level LEVEL` | Lowest level reported as a SARIF result: `medium` (default), `high`, or `very_high`. Only applies to `--format sarif` |
 
 Explicit CLI flags override the config file, which in turn overrides defaults.
 
@@ -404,6 +409,11 @@ five offending entities or errors, as `file:line`) and the command exits with co
 thresholds as `medium` (value ≥ `low`), `high` (≥ `medium`), and `very_high` (≥ `high`). `--min-score` uses the
 same score the reports show (the advanced score under `strict`). All three can also be set in the config file
 (`fail_on`, `min_score`, `strict_parse`).
+
+**Parallel analysis.** With `--jobs N` (or `jobs: N` in the config file) and more than one file, files are
+analyzed in `N` worker processes; project-level metrics are still computed in the main process, so reports are
+identical to a sequential run. It pays off on large projects; for a handful of files the process start-up cost
+dominates.
 
 `--verbosity` levels:
 
@@ -424,7 +434,7 @@ pypex analyze --thresholds-profile strict \
   --ignore "**/tests/**" --format json --output quality.json ./project
 
 # GitHub Actions: code scanning upload, job summary, and gates
-pypex analyze --format sarif --output pypex.sarif ./src
+pypex analyze --format sarif --sarif-min-level high --output pypex.sarif ./src
 pypex analyze --format markdown --fail-on very_high --min-score 80 ./src >> "$GITHUB_STEP_SUMMARY"
 ```
 
@@ -496,6 +506,12 @@ verbosity: "normal"
 
 # Maximum file size in bytes (same as --max-file-size)
 max_file_size: 1048576
+
+# Worker processes for parallel analysis; 1 = sequential (same as --jobs)
+jobs: 1
+
+# Lowest SARIF result level: medium, high, very_high (same as --sarif-min-level)
+# sarif_min_level: "high"
 
 # strict, normal, permissive (same as --thresholds-profile)
 thresholds_profile: "normal"
@@ -651,10 +667,12 @@ pypex analyze --format sarif --output pypex.sarif ./project
 and other SARIF viewers (requires `--output` or `output_path`). Each registered metric is a rule
 (`pypex/<metric>`, plus `pypex/parse-error`), and each entity metric reaching the `medium` level or above under
 the active profile is a result: `very_high` → `error`, `high` → `warning`, `medium` → `note`. File URIs are
-relative to the working directory (`%SRCROOT%`), so run PyPex from the repository root in CI:
+relative to the working directory (`%SRCROOT%`), so run PyPex from the repository root in CI.
+`--sarif-min-level high` (or `sarif_min_level: high`) reports only `high` and `very_high` findings, and
+`very_high` only errors, which keeps code scanning focused on the worst hot spots:
 
 ```yaml
-- run: uv run pypex analyze --format sarif --output pypex.sarif ./src
+- run: uv run pypex analyze --format sarif --sarif-min-level high --output pypex.sarif ./src
 - uses: github/codeql-action/upload-sarif@v3
   with:
     sarif_file: pypex.sarif
