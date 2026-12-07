@@ -1,7 +1,7 @@
 """Módulo para calcular métricas de conteo de parámetros."""
 
 from pypex.metrics._ast_utils import is_staticmethod
-from pypex.metrics.base import BaseMetric
+from pypex.metrics.base import BaseMetric, aggregate_with_keys
 from pypex.parser.code_entities import (
     Class,
     CodeEntity,
@@ -12,6 +12,15 @@ from pypex.parser.code_entities import (
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+
+def _is_receiver_parameter(parameter) -> bool:
+    """Indica si el parámetro es el receptor ``self``/``cls`` (no ``*self`` ni ``**cls``)."""
+    name = parameter.name if hasattr(parameter, "name") else str(parameter)
+    is_variadic = getattr(parameter, "is_variadic_positional", False) or getattr(
+        parameter, "is_variadic_keyword", False
+    )
+    return not is_variadic and name in ("self", "cls")
 
 
 class ParameterCountMetric(BaseMetric):
@@ -238,19 +247,14 @@ class ParameterCountMetric(BaseMetric):
             list: Parámetros efectivos.
         """
         is_method = function.is_method if as_method is None else as_method
-        parameters = function.parameters
-
-        if is_method and parameters and not is_staticmethod(function):
-            first = parameters[0]
-            first_name = first.name if hasattr(first, "name") else str(first)
-            if (
-                not getattr(first, "is_variadic_positional", False)
-                and not getattr(first, "is_variadic_keyword", False)
-                and first_name in ("self", "cls")
-            ):
-                return list(parameters[1:])
-
-        return list(parameters)
+        parameters = list(function.parameters)
+        has_receiver = (
+            is_method
+            and bool(parameters)
+            and not is_staticmethod(function)
+            and _is_receiver_parameter(parameters[0])
+        )
+        return parameters[1:] if has_receiver else parameters
 
     def calculate_function(self, function: Function) -> float:
         """Calcula el conteo de parámetros para una función.
@@ -336,32 +340,8 @@ class ParameterCountMetric(BaseMetric):
             logger.warning(f"Tipo de entidad no soportado: {type(entity)}")
             return None
 
-    def get_aggregated_value(self, entity: CodeEntity) -> float:
-        """Obtiene un valor agregado para usar con umbrales.
-
-        Args:
-            entity: Entidad de código a analizar.
-
-        Returns:
-            float: Valor agregado de conteo de parámetros.
-        """
-        result = self.aggregate_result(
-            self.calculate(entity),
-            "class"
-            if isinstance(entity, Class)
-            else "function"
-            if isinstance(entity, Function)
-            else None,
-        )
-        return result if result is not None else 0.0
-
+    @staticmethod
     def aggregate_result(
-        self, result: float | dict[str, float] | None, entity_type: str | None = None
+        result: float | dict[str, float] | None, entity_type: str | None = None
     ) -> float | None:
-        if result is None:
-            return None
-        if isinstance(result, (int, float)):
-            return float(result)
-        if "avg_parameters" in result:
-            return float(result["avg_parameters"])
-        return super().aggregate_result(result, entity_type)
+        return aggregate_with_keys(result, ("avg_parameters",))

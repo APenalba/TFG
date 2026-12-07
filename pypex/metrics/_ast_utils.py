@@ -4,7 +4,7 @@ from collections.abc import Iterator
 
 from astroid import nodes as astroid_nodes
 
-from pypex.parser.code_entities import Function
+from pypex.parser.code_entities import Function, Module
 
 # Definiciones anidadas: los recorridos se detienen en ellas para no sumar su complejidad a la
 # función contenedora. Las lambdas en línea no se detienen porque forman parte de la expresión
@@ -83,6 +83,16 @@ def walk_function_body(func_node: astroid_nodes.NodeNG) -> Iterator[astroid_node
         pending.extend(node.get_children())
 
 
+def iter_module_functions(module: Module) -> Iterator[Function]:
+    """Funciones de un módulo y después los métodos de sus clases, en orden de definición.
+
+    No incluye los métodos de clases anidadas.
+    """
+    yield from module.functions
+    for cls in module.classes:
+        yield from cls.methods
+
+
 def is_staticmethod(function: Function) -> bool:
     """Indica si la función es un ``@staticmethod`` (por decorador o por Astroid).
 
@@ -92,13 +102,17 @@ def is_staticmethod(function: Function) -> bool:
     Returns:
         bool: ``True`` si no recibe instancia ni clase como primer argumento.
     """
-    for decorator in getattr(function, "decorators", None) or []:
-        if decorator.name == "staticmethod" or (decorator.qualified_name or "").endswith(
-            ".staticmethod"
-        ):
-            return True
+    decorators = getattr(function, "decorators", None) or []
     node = getattr(function, "astroid_node", None)
-    return node is not None and getattr(node, "type", None) == "staticmethod"
+    return any(_is_staticmethod_decorator(decorator) for decorator in decorators) or (
+        getattr(node, "type", None) == "staticmethod"
+    )
+
+
+def _is_staticmethod_decorator(decorator) -> bool:
+    """Indica si el decorador es ``staticmethod`` (por nombre o por nombre calificado)."""
+    qualified_name = decorator.qualified_name or ""
+    return decorator.name == "staticmethod" or qualified_name.endswith(".staticmethod")
 
 
 _ABSTRACT_DECORATORS = frozenset(
@@ -144,15 +158,15 @@ def is_stub_function(function: Function) -> bool:
 
 def _is_stub_statement(statement: astroid_nodes.NodeNG) -> bool:
     """``pass``, ``...``, una cadena suelta (docstring) o ``raise NotImplementedError``."""
-    if isinstance(statement, astroid_nodes.Pass):
-        return True
-    if isinstance(statement, astroid_nodes.Expr) and isinstance(
-        statement.value, astroid_nodes.Const
-    ):
-        return statement.value.value is Ellipsis or isinstance(statement.value.value, str)
-    if isinstance(statement, astroid_nodes.Raise):
-        exc = statement.exc
-        if isinstance(exc, astroid_nodes.Call):
-            exc = exc.func
-        return isinstance(exc, astroid_nodes.Name) and exc.name == "NotImplementedError"
-    return False
+    match statement:
+        case astroid_nodes.Pass():
+            return True
+        case astroid_nodes.Expr(value=astroid_nodes.Const(value=value)):
+            return value is Ellipsis or isinstance(value, str)
+        case astroid_nodes.Raise(
+            exc=astroid_nodes.Name(name="NotImplementedError")
+            | astroid_nodes.Call(func=astroid_nodes.Name(name="NotImplementedError"))
+        ):
+            return True
+        case _:
+            return False

@@ -63,6 +63,12 @@ def entity_type_of(entity: CodeEntity) -> str | None:
     return next((name for cls, name in _ENTITY_TYPES if isinstance(entity, cls)), None)
 
 
+def first_key_value(result: Mapping[str, float], keys: Iterable[str]) -> float | None:
+    """Valor (como ``float``) de la primera de ``keys`` presente en ``result``, o None."""
+    key = next((key for key in keys if key in result), None)
+    return None if key is None else float(result[key])
+
+
 def _aggregate_mapping(result: Mapping[str, object]) -> float | None:
     """Valor agregado de un resultado compuesto: clave conocida o suma de sus números."""
     keys = (*_AGGREGATE_KEYS, *_FALLBACK_AGGREGATE_KEYS)
@@ -73,13 +79,32 @@ def _aggregate_mapping(result: Mapping[str, object]) -> float | None:
     return float(sum(numbers)) if numbers else None
 
 
+def aggregate_with_keys(
+    result: float | dict[str, float] | None, keys: Iterable[str]
+) -> float | None:
+    """Agregado de un resultado priorizando ``keys`` (en orden) sobre el agregado genérico.
+
+    Args:
+        result: Resultado de una métrica (número, dict de componentes o None).
+        keys: Componentes preferidos como valor representativo, por prioridad.
+
+    Returns:
+        float | None: El número, el primer componente de ``keys`` presente o, si no hay
+        ninguno, el agregado genérico de ``IMetric.aggregate_result``.
+    """
+    if not isinstance(result, dict):
+        return None if result is None else float(result)
+    value = first_key_value(result, keys)
+    return value if value is not None else _aggregate_mapping(result)
+
+
 def _simple_aggregate(result: float | dict[str, float] | None) -> float | None:
     """Agregado simple de ``IMetric.get_aggregated_value``: clave de total o suma numérica."""
     if isinstance(result, dict):
-        key = next((key for key in _AGGREGATE_KEYS if key in result), None)
-        if key is not None:
-            return float(result[key])
-        numbers = [value for value in result.values() if isinstance(value, int | float)]
+        value = first_key_value(result, _AGGREGATE_KEYS)
+        if value is not None:
+            return value
+        numbers = [number for number in result.values() if isinstance(number, int | float)]
         return sum(numbers) if numbers else None
     return float(result) if isinstance(result, int | float) else None
 

@@ -7,7 +7,7 @@ from pypex.metrics._ast_utils import (
     is_elif_branch,
     iter_function_body,
 )
-from pypex.metrics.base import BaseMetric
+from pypex.metrics.base import BaseMetric, aggregate_with_keys
 from pypex.parser.code_entities import Class, Function
 from pypex.services.logging_service import get_logger
 
@@ -37,15 +37,17 @@ def _header_expressions(node: astroid_nodes.NodeNG) -> tuple[astroid_nodes.NodeN
     dentro de su bloque: ``while any(x for x in y):`` anida la comprensión lo mismo que
     ``if any(x for x in y):``.
     """
-    if isinstance(node, astroid_nodes.For):  # incluye AsyncFor
-        return (node.target, node.iter)
-    if isinstance(node, astroid_nodes.While):
-        return (node.test,)
-    if isinstance(node, astroid_nodes.With):  # incluye AsyncWith
-        return tuple(expr for item in node.items for expr in item if expr is not None)
-    if isinstance(node, astroid_nodes.Match):
-        return (node.subject,)
-    return ()
+    match node:
+        case astroid_nodes.For():  # incluye AsyncFor
+            return (node.target, node.iter)
+        case astroid_nodes.While():
+            return (node.test,)
+        case astroid_nodes.With():  # incluye AsyncWith
+            return tuple(expr for item in node.items for expr in item if expr is not None)
+        case astroid_nodes.Match():
+            return (node.subject,)
+        case _:
+            return ()
 
 
 class NestingDepth(BaseMetric):
@@ -285,37 +287,14 @@ class NestingDepth(BaseMetric):
 
         return result
 
-    def get_aggregated_value(self, entity) -> float:
-        """Obtiene un valor agregado para usar con umbrales.
-
-        Para funciones devuelve la profundidad directamente.
-        Para clases/módulos devuelve la profundidad máxima.
-
-        Args:
-            entity: Entidad de código a analizar.
-
-        Returns:
-            float: Valor agregado de profundidad.
-        """
-        result = self.aggregate_result(
-            self.calculate(entity),
-            "class" if isinstance(entity, Class) else "function",
-        )
-        return result if result is not None else 0.0
-
+    @staticmethod
     def aggregate_result(
-        self, result: float | dict[str, float] | None, entity_type: str | None = None
+        result: float | dict[str, float] | None, entity_type: str | None = None
     ) -> float | None:
-        if result is None:
-            return None
-        if isinstance(result, (int, float)):
-            return float(result)
-        for key in ("max_depth", "total"):
-            if key in result:
-                return float(result[key])
-        return super().aggregate_result(result, entity_type)
+        return aggregate_with_keys(result, ("max_depth", "total"))
 
-    def interpret_nesting_level(self, depth: float) -> str:
+    @staticmethod
+    def interpret_nesting_level(depth: float) -> str:
         """Interpreta el nivel de profundidad de anidamiento.
 
         Args:

@@ -18,6 +18,7 @@ Note:
 import importlib
 import inspect
 import pkgutil
+from typing import TypeGuard
 
 from pypex.metrics.base import BaseMetric, IMetric, MetricNotFoundError
 from pypex.parser.code_entities import CodeEntity, Project
@@ -220,12 +221,13 @@ class MetricsRegistry:
 def _is_concrete_metric_class(obj: object, module_name: str) -> bool:
     """Indica si ``obj`` es una métrica instanciable definida en ``module_name``."""
     return (
-        inspect.isclass(obj)
-        and issubclass(obj, IMetric)
-        and obj.__module__ == module_name
-        and obj not in (IMetric, BaseMetric)
-        and not inspect.isabstract(obj)
+        _is_metric_subclass(obj) and obj.__module__ == module_name and not inspect.isabstract(obj)
     )
+
+
+def _is_metric_subclass(obj: object) -> TypeGuard[type[IMetric]]:
+    """Indica si ``obj`` es una clase de métrica propia (no ``IMetric`` ni ``BaseMetric``)."""
+    return inspect.isclass(obj) and issubclass(obj, IMetric) and obj not in (IMetric, BaseMetric)
 
 
 # Singleton para acceso global
@@ -245,57 +247,45 @@ def get_registry() -> MetricsRegistry:
     return registry
 
 
+# Métricas por defecto, en el orden en que se registran, como (módulo, clase). Se importan
+# al registrarlas, no al importar este módulo, para evitar ciclos de importación.
+_DEFAULT_METRICS: tuple[tuple[str, str], ...] = (
+    ("pypex.metrics.complexity.cyclomatic", "CyclomaticComplexity"),
+    ("pypex.metrics.complexity.cognitive", "CognitiveComplexity"),
+    ("pypex.metrics.complexity.nesting_depth", "NestingDepth"),
+    ("pypex.metrics.complexity.essential_complexity", "EssentialComplexityMetric"),
+    ("pypex.metrics.complexity.logical_complexity", "LogicalComplexityMetric"),
+    ("pypex.metrics.complexity.comprehension_complexity", "ComprehensionComplexityMetric"),
+    ("pypex.metrics.complexity.nested_comprehension_depth", "NestedComprehensionDepthMetric"),
+    ("pypex.metrics.complexity.exception_handling_complexity", "ExceptionHandlingComplexityMetric"),
+    ("pypex.metrics.complexity.generator_complexity", "GeneratorComplexityMetric"),
+    ("pypex.metrics.complexity.halstead", "HalsteadMetric"),
+    ("pypex.metrics.design.design_complexity", "DesignComplexityMetric"),
+    ("pypex.metrics.cohesion.lcom4", "LCOM4"),
+    ("pypex.metrics.coupling.fan_in_out", "FanInOutMetric"),
+    ("pypex.metrics.coupling.advanced_coupling", "AdvancedCouplingMetric"),
+    ("pypex.metrics.size.lines_of_code", "LinesOfCodeMetric"),
+    ("pypex.metrics.size.parameter_count", "ParameterCountMetric"),
+)
+
+
+def _default_metric_classes() -> list[type[IMetric]]:
+    """Importa las clases de las métricas por defecto, en el orden en que se registran."""
+    return [
+        getattr(importlib.import_module(module_name), class_name)
+        for module_name, class_name in _DEFAULT_METRICS
+    ]
+
+
 def _register_default_metrics(registry: MetricsRegistry) -> None:
     """Registra las métricas por defecto del sistema.
 
     Args:
         registry: Instancia del registro donde registrar las métricas.
     """
-    # Importar localmente para evitar ciclos de importación
     try:
-        from pypex.metrics.cohesion.lcom4 import LCOM4
-        from pypex.metrics.complexity.cognitive import CognitiveComplexity
-        from pypex.metrics.complexity.comprehension_complexity import (
-            ComprehensionComplexityMetric,
-        )
-        from pypex.metrics.complexity.cyclomatic import CyclomaticComplexity
-        from pypex.metrics.complexity.essential_complexity import (
-            EssentialComplexityMetric,
-        )
-        from pypex.metrics.complexity.exception_handling_complexity import (
-            ExceptionHandlingComplexityMetric,
-        )
-        from pypex.metrics.complexity.generator_complexity import (
-            GeneratorComplexityMetric,
-        )
-        from pypex.metrics.complexity.halstead import HalsteadMetric
-        from pypex.metrics.complexity.logical_complexity import LogicalComplexityMetric
-        from pypex.metrics.complexity.nested_comprehension_depth import (
-            NestedComprehensionDepthMetric,
-        )
-        from pypex.metrics.complexity.nesting_depth import NestingDepth
-        from pypex.metrics.coupling.advanced_coupling import AdvancedCouplingMetric
-        from pypex.metrics.coupling.fan_in_out import FanInOutMetric
-        from pypex.metrics.design.design_complexity import DesignComplexityMetric
-        from pypex.metrics.size.lines_of_code import LinesOfCodeMetric
-        from pypex.metrics.size.parameter_count import ParameterCountMetric
-
-        registry.register_metric(CyclomaticComplexity())
-        registry.register_metric(CognitiveComplexity())
-        registry.register_metric(NestingDepth())
-        registry.register_metric(EssentialComplexityMetric())
-        registry.register_metric(LogicalComplexityMetric())
-        registry.register_metric(ComprehensionComplexityMetric())
-        registry.register_metric(NestedComprehensionDepthMetric())
-        registry.register_metric(ExceptionHandlingComplexityMetric())
-        registry.register_metric(GeneratorComplexityMetric())
-        registry.register_metric(HalsteadMetric())
-        registry.register_metric(DesignComplexityMetric())
-        registry.register_metric(LCOM4())
-        registry.register_metric(FanInOutMetric())
-        registry.register_metric(AdvancedCouplingMetric())
-        registry.register_metric(LinesOfCodeMetric())
-        registry.register_metric(ParameterCountMetric())
+        for metric_class in _default_metric_classes():
+            registry.register_metric(metric_class())
 
         logger.debug("Métricas por defecto registradas automáticamente")
 

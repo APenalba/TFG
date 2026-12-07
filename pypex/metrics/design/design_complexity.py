@@ -12,6 +12,27 @@ logger = get_logger(__name__)
 _TRY_NODES = (nodes.Try, nodes.TryStar)
 
 
+def _branch_count(node: nodes.NodeNG) -> int:
+    """Puntos de decisión estructurales de ``node`` (sin mirar si contiene llamadas).
+
+    ``if``, expresión condicional y bucles aportan uno; un ``case`` refutable, uno más
+    su guarda; una comprensión, uno por filtro ``if``; y una expresión booleana, uno por
+    operador. Los ``try`` se tratan aparte porque dependen de dónde están las llamadas.
+    """
+    match node:
+        case nodes.If() | nodes.IfExp() | nodes.For() | nodes.While():  # For incluye AsyncFor
+            return 1
+        case nodes.MatchCase():
+            irrefutable = isinstance(node.pattern, nodes.MatchAs) and node.pattern.pattern is None
+            return (0 if irrefutable else 1) + (1 if node.guard is not None else 0)
+        case nodes.BoolOp():
+            return max(len(node.values) - 1, 0)
+        case _ if isinstance(node, _COMPREHENSION_NODES):
+            return sum(len(generator.ifs) for generator in node.generators)
+        case _:
+            return 0
+
+
 class DesignComplexityMetric(BaseMetric):
     """Calcula la Complejidad de Diseño de McCabe, iv(G).
 
@@ -138,31 +159,17 @@ class DesignComplexityMetric(BaseMetric):
 
     def _decision_points(self, node: nodes.NodeNG) -> int:
         """Puntos de decisión que aporta ``node`` y que contienen o gobiernan llamadas."""
-        if isinstance(node, (nodes.If, nodes.IfExp, nodes.For, nodes.AsyncFor, nodes.While)):
-            return 1 if self._contains_call(node) else 0
-
         if isinstance(node, _TRY_NODES):
-            if any(self._contains_call(s) for s in (*node.body, *node.orelse)):
-                return len(node.handlers)
-            return sum(1 for handler in node.handlers if self._contains_call(handler))
+            return self._try_decision_points(node)
+        branches = _branch_count(node)
+        return branches if branches and self._contains_call(node) else 0
 
-        if isinstance(node, nodes.MatchCase):
-            if not self._contains_call(node):
-                return 0
-            irrefutable = isinstance(node.pattern, nodes.MatchAs) and node.pattern.pattern is None
-            return (0 if irrefutable else 1) + (1 if node.guard is not None else 0)
-
-        if isinstance(node, _COMPREHENSION_NODES):
-            if self._contains_call(node):
-                return sum(len(g.ifs) for g in node.generators)
-            return 0
-
-        if isinstance(node, nodes.BoolOp):
-            if len(node.values) > 1 and self._contains_call(node):
-                return len(node.values) - 1
-            return 0
-
-        return 0
+    def _try_decision_points(self, node: nodes.Try | nodes.TryStar) -> int:
+        """Cada ``except`` cuenta si el bloque protegido (``try``/``else``) o él mismo llama."""
+        protected_calls = any(self._contains_call(s) for s in (*node.body, *node.orelse))
+        return sum(
+            1 for handler in node.handlers if protected_calls or self._contains_call(handler)
+        )
 
     def _contains_call(self, node: nodes.NodeNG) -> bool:
         """Indica si el subárbol contiene una llamada, sin entrar en funciones o clases anidadas."""

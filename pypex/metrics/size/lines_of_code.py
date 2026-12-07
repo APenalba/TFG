@@ -1,7 +1,7 @@
 """Módulo para calcular métricas de líneas de código."""
 
-from pypex.metrics.base import BaseMetric
-from pypex.metrics.thresholds import ComplexityLevel, get_threshold_config
+from pypex.metrics.base import BaseMetric, aggregate_with_keys
+from pypex.metrics.thresholds import get_threshold_config, level_for_value
 from pypex.parser.code_entities import (
     Class,
     CodeEntity,
@@ -12,6 +12,35 @@ from pypex.parser.code_entities import (
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
+
+# Nombres (en inglés y español) de los tipos de entidad con escala de clase o de módulo
+_CLASS_ENTITY_TYPES = frozenset({"class", "clase"})
+_MODULE_ENTITY_TYPES = frozenset({"module", "módulo", "project", "proyecto"})
+
+# Escala de umbrales con la que se interpreta un valor: la primera regla cuyo tipo de
+# entidad o componente coincide decide. Los componentes por función (medias y máximos de
+# métodos) usan la escala de función aunque se informen en una clase o un módulo.
+_SCALE_RULES: tuple[tuple[str, frozenset[str], frozenset[str]], ...] = (
+    ("function", frozenset(), frozenset({"avg_method_sloc", "max_method_sloc", "avg_entity_sloc"})),
+    ("class", _CLASS_ENTITY_TYPES, frozenset({"class_sloc", "methods_sloc"})),
+    (
+        "module",
+        _MODULE_ENTITY_TYPES,
+        frozenset({"functions_sloc", "classes_sloc", "total_code_sloc"}),
+    ),
+)
+
+
+def _interpretation_scale(component: str | None, entity_type: str | None) -> str | None:
+    """Tipo de entidad cuya escala de umbrales interpreta el valor (None: la genérica)."""
+    return next(
+        (
+            scale
+            for scale, entity_types, components in _SCALE_RULES
+            if entity_type in entity_types or component in components
+        ),
+        entity_type,
+    )
 
 
 class LinesOfCodeMetric(BaseMetric):
@@ -407,38 +436,11 @@ class LinesOfCodeMetric(BaseMetric):
             logger.warning(f"Tipo de entidad no soportado: {type(entity)}")
             return 0.0
 
-    def get_aggregated_value(self, entity: CodeEntity) -> float:
-        """Obtiene un valor agregado para usar con umbrales.
-
-        Args:
-            entity: Entidad de código a analizar.
-
-        Returns:
-            float: Valor agregado de líneas de código.
-        """
-        result = self.aggregate_result(
-            self.calculate(entity),
-            "class"
-            if isinstance(entity, Class)
-            else "module"
-            if isinstance(entity, Module)
-            else "project"
-            if isinstance(entity, Project)
-            else "function",
-        )
-        return result if result is not None else 0.0
-
+    @staticmethod
     def aggregate_result(
-        self, result: float | dict[str, float] | None, entity_type: str | None = None
+        result: float | dict[str, float] | None, entity_type: str | None = None
     ) -> float | None:
-        if result is None:
-            return None
-        if isinstance(result, (int, float)):
-            return float(result)
-        key = "total_sloc"
-        return (
-            float(result[key]) if key in result else super().aggregate_result(result, entity_type)
-        )
+        return aggregate_with_keys(result, ("total_sloc",))
 
     def get_class_thresholds(self) -> dict[str, float]:
         return {"low": 200.0, "medium": 500.0, "high": 1000.0}
@@ -447,9 +449,9 @@ class LinesOfCodeMetric(BaseMetric):
         return {"low": 500.0, "medium": 1500.0, "high": 3000.0}
 
     def get_thresholds_for_entity(self, entity_type: str | None = None) -> dict[str, float]:
-        if entity_type in ("class", "clase"):
+        if entity_type in _CLASS_ENTITY_TYPES:
             thresholds = self.get_class_thresholds()
-        elif entity_type in ("module", "módulo", "project", "proyecto"):
+        elif entity_type in _MODULE_ENTITY_TYPES:
             thresholds = self.get_module_thresholds()
         else:
             return self.get_thresholds()
@@ -462,23 +464,7 @@ class LinesOfCodeMetric(BaseMetric):
         component: str | None = None,
         entity_type: str | None = None,
     ) -> str:
-        if component in ("avg_method_sloc", "max_method_sloc", "avg_entity_sloc"):
-            entity_type = "function"
-        elif entity_type in ("class", "clase") or component in ("class_sloc", "methods_sloc"):
-            entity_type = "class"
-        elif entity_type in ("module", "módulo", "project", "proyecto") or component in (
-            "functions_sloc",
-            "classes_sloc",
-            "total_code_sloc",
-        ):
-            entity_type = "module"
-        elif entity_type is None:
+        scale = _interpretation_scale(component, entity_type)
+        if scale is None:
             return super().interpret(value, component, entity_type)
-        thresholds = self.get_thresholds_for_entity(entity_type)
-        if value < thresholds["low"]:
-            return ComplexityLevel.LOW.value
-        if value < thresholds["medium"]:
-            return ComplexityLevel.MEDIUM.value
-        if value < thresholds["high"]:
-            return ComplexityLevel.HIGH.value
-        return ComplexityLevel.VERY_HIGH.value
+        return level_for_value(value, self.get_thresholds_for_entity(scale)).value
