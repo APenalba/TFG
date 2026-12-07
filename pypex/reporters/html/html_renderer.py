@@ -803,10 +803,12 @@ class HTMLRenderer:
 
         if advanced_report.get("threshold_profile") == "strict":
             adv_title = "🔍 Análisis de Calidad (perfil estricto) - Detección Crítica"
-            adv_description = "Thresholds HIGH del perfil estricto (ponderación 3x)"
+            adv_description = (
+                "Umbrales del perfil estricto; cada entidad pesa 1 (≥ high) o 0.5 (≥ medium)"
+            )
         else:
             adv_title = "🔍 Análisis Avanzado de Calidad - Detección Crítica"
-            adv_description = "Thresholds HIGH (ponderación 3x)"
+            adv_description = "Cada entidad pesa 1 (≥ high) o 0.5 (≥ medium)"
 
         return f"""
         <div class='card advanced-quality-card' id='advanced-quality'>
