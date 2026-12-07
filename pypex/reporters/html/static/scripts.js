@@ -627,7 +627,7 @@ function showKeyboardHelp() {
     helpModal.className = 'keyboard-help-modal';
     helpModal.innerHTML = `
         <div class="modal-backdrop" style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); z-index: 10000; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
-            <div class="modal-content" style="background: var(--color-surface); padding: 2rem; border-radius: var(--border-radius-xl); max-width: 500px; box-shadow: var(--shadow-lg); border: 1px solid var(--color-border);">
+            <div class="modal-content" style="background: var(--color-surface); padding: 2rem; border-radius: var(--border-radius-xl); max-width: 500px; max-height: 90vh; overflow-y: auto; box-shadow: var(--shadow-lg); border: 1px solid var(--color-border);">
                 <h3 style="margin-bottom: 1.5rem; color: var(--color-primary); display: flex; align-items: center; gap: 0.5rem;">
                     ⌨️ Atajos de Teclado
                 </h3>
@@ -708,29 +708,28 @@ function showAnalysisHelp(analysisType, thresholdProfile = 'normal') {
         icon = '🎯';
 
         if (thresholdProfile === 'permissive') {
-            title = 'Análisis de Calidad - Detección Inclusiva';
+            title = 'Análisis de Calidad - Detección Permisiva';
             content = `
                 <h4>¿Qué es este análisis?</h4>
-                <p>Este análisis inclusivo está configurado para detectar la <strong>mayor cantidad de problemas posibles</strong>, incluyendo los más leves.</p>
+                <p>Este análisis es el <strong>menos exigente</strong>: con umbrales más altos que los del perfil normal, solo señala los problemas más acusados.</p>
 
                 <h4>Configuración actual:</h4>
                 <ul>
                     <li><strong>Threshold Profile:</strong> Permissive</li>
-                    <li><strong>Thresholds LOW:</strong> Utiliza umbrales muy bajos para capturar incluso problemas menores</li>
-                    <li><strong>Filosofía:</strong> "Es mejor detectar un falso positivo que perderse un problema real"</li>
+                    <li><strong>Thresholds MEDIUM ×1.5:</strong> Una entidad es problemática si alguna métrica alcanza el umbral medium, elevado un 50% (los umbrales personalizados no se escalan)</li>
+                    <li><strong>Filosofía:</strong> Menos ruido, a cambio de dejar pasar problemas moderados</li>
                     <li><strong>Algoritmo simple:</strong> Cálculo directo basado en proporción de entidades problemáticas</li>
                 </ul>
 
                 <h4>¿Cuándo usar este perfil?</h4>
                 <ul>
-                    <li>Durante el aprendizaje y mejora de buenas prácticas</li>
-                    <li>En proyectos donde se quiere ser muy estricto con la calidad</li>
-                    <li>Para detectar todos los posibles puntos de mejora</li>
-                    <li>En auditorías exhaustivas de código</li>
+                    <li>En código heredado (legacy)</li>
+                    <li>Durante el prototipado</li>
+                    <li>Para priorizar primero los casos más graves</li>
                 </ul>
 
                 <h4>Nota:</h4>
-                <p>Este perfil puede generar más alertas de las necesarias en proyectos maduros, pero es excelente para elevar estándares de calidad.</p>
+                <p>En este perfil no se genera el Análisis Avanzado.</p>
             `;
         } else { // normal
             title = 'Análisis de Calidad - Detección Balanceada';
@@ -741,7 +740,7 @@ function showAnalysisHelp(analysisType, thresholdProfile = 'normal') {
                 <h4>Configuración actual:</h4>
                 <ul>
                     <li><strong>Threshold Profile:</strong> Normal</li>
-                    <li><strong>Thresholds MEDIUM:</strong> Utiliza umbrales moderados para detectar problemas significativos</li>
+                    <li><strong>Thresholds MEDIUM:</strong> Una entidad es problemática si alguna métrica alcanza el umbral medium, sin escalar</li>
                     <li><strong>Filosofía:</strong> Balance entre detección temprana y ruido</li>
                     <li><strong>Algoritmo simple:</strong> Cálculo directo basado en proporción de entidades problemáticas</li>
                 </ul>
@@ -755,7 +754,7 @@ function showAnalysisHelp(analysisType, thresholdProfile = 'normal') {
                 </ul>
 
                 <h4>Complemento:</h4>
-                <p>En este perfil también se muestra el <strong>Análisis Avanzado</strong> para comparar con criterios más estrictos.</p>
+                <p>En este perfil también se muestra el <strong>Análisis Avanzado</strong>, que pondera cada entidad según la gravedad de su peor métrica.</p>
             `;
         }
     } else if (analysisType === 'advanced') {
@@ -767,10 +766,10 @@ function showAnalysisHelp(analysisType, thresholdProfile = 'normal') {
 
             <h4>Características principales:</h4>
             <ul>
-                <li><strong>Thresholds HIGH:</strong> Utiliza umbrales estrictos que solo detectan problemas realmente serios</li>
+                <li><strong>Thresholds HIGH:</strong> Los problemas críticos son las entidades con alguna métrica en el umbral high o por encima</li>
                 <li><strong>Ponderación por gravedad:</strong> Cada entidad cuenta una sola vez: 1 si alguna métrica alcanza el umbral HIGH y 0.5 si su peor métrica solo alcanza el MEDIUM</li>
                 <li><strong>Coherente con el básico:</strong> Misma base (porcentaje de entidades y penalización por errores críticos), sin depender del número de métricas activas</li>
-                <li><strong>Más estricto:</strong> Solo reporta problemas que requieren atención inmediata</li>
+                <li><strong>Foco en lo grave:</strong> Las listas de entidades solo incluyen las que requieren atención inmediata</li>
             </ul>
 
             <h4>¿Cuándo usar este análisis?</h4>
@@ -783,8 +782,9 @@ function showAnalysisHelp(analysisType, thresholdProfile = 'normal') {
 
             <h4>Threshold Profiles:</h4>
             <ul>
-                <li><strong>Normal:</strong> Se muestra junto al análisis básico para comparación</li>
-                <li><strong>Strict:</strong> Es el único análisis mostrado (solo problemas críticos)</li>
+                <li><strong>Strict:</strong> Es el único análisis mostrado, con los umbrales por defecto reducidos (×0.7)</li>
+                <li><strong>Normal:</strong> Se muestra junto al análisis básico, con los umbrales por defecto (×1.0)</li>
+                <li><strong>Permissive:</strong> No se genera; solo hay análisis básico, con umbrales ×1.5</li>
             </ul>
 
             <h4>Nota importante:</h4>

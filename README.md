@@ -620,15 +620,18 @@ thresholds:
 
 El perfil actúa en dos puntos:
 
-1. **Qué informes de calidad se generan** (`quality_reports` en JSON; bloques de calidad en HTML) y con qué nivel de umbral se considera problemática una entidad:
+1. **Escala de los umbrales por defecto**: `ThresholdConfig` multiplica los umbrales por defecto de cada métrica por el factor del perfil. Por ejemplo, el umbral `high` de `cyclomatic_complexity` (50) pasa a 35 con `strict` y a 75 con `permissive`. Los umbrales personalizados definidos en `thresholds:` **no** se escalan.
 
-   | Perfil | Informe básico | Informe avanzado |
-   |---|---|---|
-   | `normal` (por defecto) | sí, umbral `medium` | sí, umbral `high` |
-   | `strict` | no | sí, umbral `high` |
-   | `permissive` | sí, umbral `low` | no |
+2. **Qué informes de calidad se generan** (`quality_reports` en JSON; bloques de calidad en HTML):
 
-2. **Escala de los umbrales por defecto**: `ThresholdConfig` multiplica los umbrales por defecto de cada métrica por `0.7` (`strict`), `1.0` (`normal`) o `1.5` (`permissive`). Por ejemplo, con `strict` el umbral `high` de `cyclomatic_complexity` pasa de 50 a 35. Los umbrales personalizados definidos en `thresholds:` **no** se escalan.
+   | Perfil | Factor | Informe básico | Informe avanzado |
+   |---|---|---|---|
+   | `strict` (más exigente) | `0.7` | no | sí |
+   | `normal` (por defecto) | `1.0` | sí | sí |
+   | `permissive` (menos exigente) | `1.5` | sí | no |
+
+   - **Básico**: una entidad es problemática si alguna métrica alcanza el umbral `medium` (`valor >= medium`).
+   - **Avanzado**: cada entidad pesa 1 si alguna métrica alcanza el umbral `high` y 0.5 si solo alcanza el `medium`; los problemas críticos que lista son los de nivel `high`.
 
 El perfil se indica con `--thresholds-profile` o con `thresholds_profile` en el archivo de configuración.
 

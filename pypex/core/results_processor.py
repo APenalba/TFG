@@ -869,7 +869,7 @@ class ResultsProcessor:
 
         # Determinar si debe generarse este análisis según el profile
         if threshold_profile == "permissive":
-            # Profile permissive solo usa análisis básico con thresholds bajos
+            # Profile permissive solo usa análisis básico, con umbrales más altos (x1.5)
             return None
 
         from pypex.metrics import get_registry

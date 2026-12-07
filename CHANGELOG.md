@@ -31,6 +31,11 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 - **Reporters de consola y JSON**: salida coherente entre reporters y manejadores de registro corregidos.
 - **Barras de progreso**: se escriben en `stderr`, así que ya no contaminan el reporte al
   redirigir `stdout`.
+- **Reporte HTML en móvil**: la página ya no se ensancha más que la pantalla, las tablas de
+  métricas no quedan recortadas y un sidebar colapsado en escritorio no deja el contenido sin
+  ancho. Los saltos a una sección ya no la dejan bajo la cabecera.
+- **Perfil `permissive`**: el README y la ayuda del reporte HTML decían que usaba umbrales
+  `low`; usa `medium` escalado por 1.5.
 
 ### Cambiado
 
