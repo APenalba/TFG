@@ -9,6 +9,7 @@ from pypex.parser.code_entities import (
     Class,
     CodeEntity,
     Function,
+    Import,
     Module,
     Project,
 )
@@ -19,6 +20,44 @@ logger = get_logger(__name__)
 # Módulos de la biblioteca estándar (incluidos los built-in como ``_io``): las llamadas a
 # ellos no son acoplamiento con otras clases del proyecto (CBO)
 _STDLIB_MODULES = frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
+
+
+def _mean(total: float, count: int) -> float:
+    return total / count if count > 0 else 0.0
+
+
+def _absolute_import_name(module: Module, imp: Import) -> str:
+    """Nombre del módulo importado, resolviendo los imports relativos."""
+    if imp.level <= 0:
+        return imp.module
+
+    parts = module.name.split(".")
+    levels_up = imp.level - 1 if module.is_package_init else imp.level
+    parts = parts[: max(len(parts) - levels_up, 0)]
+    if imp.module:
+        parts.extend(imp.module.split("."))
+    return ".".join(parts)
+
+
+def _project_dependencies(module: Module, module_names: set[str]) -> set[str]:
+    """Módulos del proyecto importados por ``module``."""
+    resolved: set[str] = set()
+    for imp in module.imports:
+        imported = _absolute_import_name(module, imp)
+        candidates = [f"{imported}.{name}" if imported else name for name in imp.names]
+        resolved.update(name for name in (imported, *candidates) if name in module_names)
+    return resolved
+
+
+def _count_afferent_coupling(modules: list[Module]) -> dict[str, int]:
+    """Ca de cada módulo: cuántos otros módulos del proyecto dependen de él."""
+    ca_counts = {module.name: 0 for module in modules}
+    module_names = set(ca_counts)
+    for module in modules:
+        for dep in _project_dependencies(module, module_names):
+            if dep != module.name:
+                ca_counts[dep] += 1
+    return ca_counts
 
 
 class AdvancedCouplingMetric(BaseMetric):
@@ -449,74 +488,76 @@ class AdvancedCouplingMetric(BaseMetric):
         """
         logger.debug(f"Calculando acoplamiento avanzado para proyecto: {project.name}")
 
-        # Crear mapeo de nombres de módulos
-        module_names = {module.name for module in project.modules}
+        ca_counts = _count_afferent_coupling(project.modules)
+        module_stats = self._collect_module_stats(project.modules, ca_counts)
+        total_cbo, total_rfc, total_mpc = self._sum_class_metrics(project.modules)
 
-        # Calcular Ca (Afferent Coupling) para cada módulo
-        ca_counts = {}
-        for module in project.modules:
-            ca_counts[module.name] = 0
+        module_count = len(project.modules)
+        class_count = sum(len(module.classes) for module in project.modules)
+        all_ca = module_stats["ca"]
+        all_ce = module_stats["ce"]
+        all_distance = module_stats["distance"]
 
-        def resolved_dependencies(module: Module) -> set[str]:
-            resolved: set[str] = set()
-            for imp in module.imports:
-                imported = imp.module
-                if imp.level > 0:
-                    parts = module.name.split(".")
-                    if not module.is_package_init and parts:
-                        parts.pop()
-                    for _ in range(max(imp.level - 1, 0)):
-                        if parts:
-                            parts.pop()
-                    if imported:
-                        parts.extend(imported.split("."))
-                    imported = ".".join(parts)
-                if imported in module_names:
-                    resolved.add(imported)
-                for name in imp.names:
-                    candidate = f"{imported}.{name}" if imported else name
-                    if candidate in module_names:
-                        resolved.add(candidate)
-            return resolved
+        return {
+            # Estadísticas de módulos
+            "avg_ca": _mean(sum(all_ca), module_count),
+            "avg_ce": _mean(sum(all_ce), module_count),
+            "avg_instability": _mean(sum(module_stats["instability"]), module_count),
+            "avg_abstractness": _mean(sum(module_stats["abstractness"]), module_count),
+            "avg_distance_main_sequence": _mean(sum(all_distance), module_count),
+            # Estadísticas de clases
+            "avg_cbo": _mean(total_cbo, class_count),
+            "avg_rfc": _mean(total_rfc, class_count),
+            "avg_mpc": _mean(total_mpc, class_count),
+            # Conteos
+            "module_count": float(module_count),
+            "class_count": float(class_count),
+            "total_dependencies": float(sum(all_ce)),
+            # Máximos (para identificar outliers)
+            "max_ca": float(max(all_ca, default=0)),
+            "max_ce": float(max(all_ce, default=0)),
+            "max_distance": float(max(all_distance, default=0)),
+        }
 
-        # Contar dependencias entre módulos del proyecto, normalizando imports relativos.
-        for module in project.modules:
-            for dep in resolved_dependencies(module):
-                if dep != module.name:
-                    ca_counts[dep] += 1
+    def _collect_module_stats(
+        self, modules: list[Module], ca_counts: dict[str, int]
+    ) -> dict[str, list[float]]:
+        """Reúne las métricas por módulo, recalculadas con el Ca de todo el proyecto."""
+        stats: dict[str, list[float]] = {
+            "ca": [],
+            "ce": [],
+            "instability": [],
+            "abstractness": [],
+            "distance": [],
+        }
 
-        # Recopilar métricas de todos los módulos
-        all_ca = []
-        all_ce = []
-        all_instability = []
-        all_abstractness = []
-        all_distance = []
-        total_cbo = 0.0
-        total_rfc = 0.0
-        total_mpc = 0.0
-
-        for module in project.modules:
+        for module in modules:
             module_metrics = self.calculate_module(module)
-            if module_metrics:
-                ca = ca_counts.get(module.name, 0)
-                ce = module_metrics["ce"]
+            if not module_metrics:
+                continue
 
-                # Recalcular instability con Ca correcto
-                instability = 0.0
-                if ca + ce > 0:
-                    instability = ce / (ca + ce)
+            ca = ca_counts.get(module.name, 0)
+            ce = module_metrics["ce"]
 
-                # Recalcular distance con instability correcto
-                abstractness = module_metrics["abstractness"]
-                distance = abs(abstractness + instability - 1.0)
+            # Recalcular instability con Ca correcto
+            instability = ce / (ca + ce) if ca + ce > 0 else 0.0
 
-                all_ca.append(ca)
-                all_ce.append(ce)
-                all_instability.append(instability)
-                all_abstractness.append(abstractness)
-                all_distance.append(distance)
+            # Recalcular distance con instability correcto
+            abstractness = module_metrics["abstractness"]
 
-            # Agregar métricas de clases
+            stats["ca"].append(ca)
+            stats["ce"].append(ce)
+            stats["instability"].append(instability)
+            stats["abstractness"].append(abstractness)
+            stats["distance"].append(abs(abstractness + instability - 1.0))
+
+        return stats
+
+    def _sum_class_metrics(self, modules: list[Module]) -> tuple[float, float, float]:
+        """Suma CBO, RFC y MPC de todas las clases de los módulos."""
+        total_cbo = total_rfc = total_mpc = 0.0
+
+        for module in modules:
             for cls in module.classes:
                 class_metrics = self.calculate_class(cls)
                 if class_metrics:
@@ -524,34 +565,7 @@ class AdvancedCouplingMetric(BaseMetric):
                     total_rfc += class_metrics["rfc"]
                     total_mpc += class_metrics["mpc"]
 
-        # Calcular estadísticas agregadas
-        module_count = len(project.modules)
-        class_count = sum(len(module.classes) for module in project.modules)
-
-        result = {
-            # Estadísticas de módulos
-            "avg_ca": sum(all_ca) / module_count if module_count > 0 else 0.0,
-            "avg_ce": sum(all_ce) / module_count if module_count > 0 else 0.0,
-            "avg_instability": sum(all_instability) / module_count if module_count > 0 else 0.0,
-            "avg_abstractness": sum(all_abstractness) / module_count if module_count > 0 else 0.0,
-            "avg_distance_main_sequence": sum(all_distance) / module_count
-            if module_count > 0
-            else 0.0,
-            # Estadísticas de clases
-            "avg_cbo": total_cbo / class_count if class_count > 0 else 0.0,
-            "avg_rfc": total_rfc / class_count if class_count > 0 else 0.0,
-            "avg_mpc": total_mpc / class_count if class_count > 0 else 0.0,
-            # Conteos
-            "module_count": float(module_count),
-            "class_count": float(class_count),
-            "total_dependencies": float(sum(all_ce)),
-            # Máximos (para identificar outliers)
-            "max_ca": float(max(all_ca)) if all_ca else 0.0,
-            "max_ce": float(max(all_ce)) if all_ce else 0.0,
-            "max_distance": float(max(all_distance)) if all_distance else 0.0,
-        }
-
-        return result
+        return total_cbo, total_rfc, total_mpc
 
     def calculate(self, entity: CodeEntity) -> float | dict[str, float] | None:
         """Calcula las métricas de acoplamiento avanzadas para una entidad específica.
