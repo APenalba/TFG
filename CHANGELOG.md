@@ -7,19 +7,49 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-07
+
 ### Añadido
 
-- **Documentación bilingüe**: `README.md` en inglés y `README.es.md` en español con selector de idioma y vista previa del reporte HTML.
-- **Clasificador de alertas por entidad**: `ResultsProcessor` expone la clasificación de alertas por entidad para reutilizarla en los reportes.
+- **Documentación bilingüe**: `README.md` en inglés y `README.es.md` en español, con selector de
+  idioma y vista previa del reporte HTML.
+- **Clasificador de alertas por entidad**: `ResultsProcessor.build_issue_classifier()` clasifica las
+  alertas de cada entidad con los mismos umbrales que la puntuación de calidad.
+- **Métricas declarativas**: `BaseMetric` lee `NAME`, `DESCRIPTION` y `DEFAULT_THRESHOLDS` como
+  atributos de clase. `BaseMetric(name, description)` y las métricas que sobrescriben
+  `get_default_thresholds` siguen funcionando.
 
 ### Cambiado
 
-- **Reporte HTML**: nuevo diseño con vistas de *Análisis* y *Metodología*, tema claro por defecto y
-  oscuro opcional, tabla de archivos filtrable y ordenable, puntos críticos enlazados y cajón
-  lateral en móvil. Las alertas por entidad usan la misma clasificación que la puntuación. Se
-  eliminan los iconos SVG de `pypex/assets` y los atajos de teclado anteriores; queda `/` para
-  buscar archivos.
-- **Repositorio**: renombrado de `APenalba/TFG` a `APenalba/pypex` con URLs y metadatos actualizados.
+- **⚠️ Cambio incompatible en `Project.__init__`**: se eliminan los parámetros `ignore_patterns` y
+  `max_file_size`, que se aceptaban pero no se usaban; el filtrado lo hace el `FileProcessor`.
+  Quien los siga pasando recibirá un `TypeError`.
+- **Reporte HTML rediseñado desde cero**:
+  - Diseño editorial con vistas de *Análisis* y *Metodología*, tema claro por defecto y modo oscuro
+    opcional, que se recuerda y se aplica antes del primer pintado (sin destello).
+  - Iconos SVG en línea con trazo de 1,5 px, sin emojis.
+  - Tabla de archivos filtrable y ordenable, y puntos críticos enlazados a su archivo.
+  - Barra lateral con árbol de paquetes plegable; por debajo de 960 px pasa a ser un cajón lateral.
+  - Explicación de la puntuación integrada en el resumen, según el perfil activo.
+  - Las alertas por entidad usan la misma clasificación que la puntuación.
+- **Arquitectura interna**: PyPex obtiene 100.0/100 en su propio análisis, sin ninguna alerta en todo
+  el código (antes 144).
+  - `ResultsProcessor`, `ConsoleReporter`, `JSONReporter`, `Analyzer` y `AstroidNodeVisitor` quedan
+    como fachadas ligeras sobre módulos internos.
+  - Las métricas declaran su identidad y umbrales como atributos de clase en lugar de repetir
+    `__init__` y `get_default_thresholds`.
+  - Las fórmulas y los umbrales de las métricas no cambian.
+- **Repositorio**: renombrado de `APenalba/TFG` a `APenalba/pypex`, con las URL del README y los
+  metadatos del paquete actualizadas.
+
+### Eliminado
+
+- Los iconos SVG de `pypex/assets`, el módulo `svg_icons.py` y los atajos de teclado del reporte HTML
+  anterior; queda `/` para buscar archivos.
+
+### CI
+
+- La cobertura de tests sube al 97 % (2008 tests).
 
 ## [1.1.0] - 2026-12-07
 
@@ -91,6 +121,7 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 - Configuración mediante fichero YAML o JSON.
 - Suite de tests unitarios, de integración y de referencia (golden).
 
-[Unreleased]: https://github.com/APenalba/pypex/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/APenalba/pypex/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/APenalba/pypex/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/APenalba/pypex/compare/9dd7a48...v1.1.0
 [1.0.0]: https://github.com/APenalba/pypex/tree/9dd7a48
