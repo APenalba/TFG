@@ -575,13 +575,46 @@ def _class_attribute_type(assign_node: astroid_nodes.AssignName) -> str:
     return "Any"
 
 
+def _is_annotated_target(assign_node: astroid_nodes.AssignName) -> bool:
+    """True si ``assign_node`` es el destino de una asignación anotada (``x: int = ...``)."""
+    parent = assign_node.parent
+    return isinstance(parent, astroid_nodes.AnnAssign) and parent.target is assign_node
+
+
+@dataclass
+class _TypedNames:
+    """Tipos de los nombres asignados en un ámbito, sin perder las anotaciones.
+
+    ``x: int = 1`` seguido de ``x = compute()`` conserva ``int``: la reasignación sin
+    anotación no cambia el tipo declarado. Una anotación posterior sí lo sustituye.
+    """
+
+    types: dict[str, str] = field(default_factory=dict)
+    annotated: set[str] = field(default_factory=set)
+
+    def record(self, name: str, type_name: str, is_annotated: bool) -> None:
+        """Registra ``type_name`` para ``name`` salvo que pise una anotación previa."""
+        if name in self.annotated and not is_annotated:
+            return
+        self.types[name] = type_name
+        if is_annotated:
+            self.annotated.add(name)
+
+
 def class_attributes(cls_node: astroid_nodes.ClassDef) -> dict[str, str]:
-    """Atributos asignados directamente en el cuerpo de la clase y su tipo aparente."""
-    return {
-        assign_node.name: _class_attribute_type(assign_node)
-        for assign_node in cls_node.nodes_of_class(astroid_nodes.AssignName)
-        if assign_node.scope() == cls_node
-    }
+    """Atributos asignados directamente en el cuerpo de la clase y su tipo aparente.
+
+    Una reasignación sin anotación no sustituye la anotación declarada antes.
+    """
+    attributes = _TypedNames()
+    for assign_node in cls_node.nodes_of_class(astroid_nodes.AssignName):
+        if assign_node.scope() == cls_node:
+            attributes.record(
+                assign_node.name,
+                _class_attribute_type(assign_node),
+                _is_annotated_target(assign_node),
+            )
+    return attributes.types
 
 
 def _first_parameter_name(
@@ -826,7 +859,7 @@ def module_variables(
     module_node: astroid_nodes.Module,
 ) -> tuple[dict[str, str], dict[str, Any]]:
     """Variables de nivel de módulo (nombre -> anotación) y las constantes literales."""
-    module_vars: dict[str, str] = {}
+    module_vars = _TypedNames()
     module_consts: dict[str, Any] = {}
     for assign_node in module_node.nodes_of_class(
         (astroid_nodes.AssignName, astroid_nodes.AnnAssign)
@@ -834,17 +867,24 @@ def module_variables(
         if assign_node.scope() != module_node:
             continue
         name, annotation, value_node = _module_assignment(assign_node)
-        if name:
-            module_vars[name] = annotation
-            if value_node and isinstance(value_node, astroid_nodes.Const):
-                module_consts[name] = value_node.value
-    return module_vars, module_consts
+        if not name:
+            continue
+        module_vars.record(name, annotation, isinstance(assign_node, astroid_nodes.AnnAssign))
+        if value_node and isinstance(value_node, astroid_nodes.Const):
+            module_consts[name] = value_node.value
+    return module_vars.types, module_consts
 
 
 def _is_conditional_import(imp_node: astroid_nodes.Import | astroid_nodes.ImportFrom) -> bool:
-    """True si la importación está dentro de un if/try de su función, clase o módulo."""
+    """True si la importación está dentro de un if/try/match de su función, clase o módulo."""
     scope_nodes = (astroid_nodes.Module, astroid_nodes.FunctionDef, astroid_nodes.ClassDef)
-    conditional_nodes = (astroid_nodes.If, astroid_nodes.Try, astroid_nodes.TryStar)
+    conditional_nodes = (
+        astroid_nodes.If,
+        astroid_nodes.Try,
+        astroid_nodes.TryStar,
+        astroid_nodes.Match,
+        astroid_nodes.MatchCase,
+    )
     parent = imp_node.parent
     while parent and not isinstance(parent, scope_nodes):
         if isinstance(parent, conditional_nodes):

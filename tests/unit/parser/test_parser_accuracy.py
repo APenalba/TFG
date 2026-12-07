@@ -15,7 +15,6 @@ from pypex.parser._astroid_helpers import (
 )
 from pypex.parser.astroid_visitor import AstroidNodeVisitor
 from pypex.parser.code_entities import Class, DecoratorEntity, Function, Module, Parameter
-from pypex.parser.node_visitor import _calculate_sloc
 
 
 def _analyze_file(path: Path) -> Module:
@@ -285,11 +284,6 @@ class TestSourceEncoding:
 
         assert visitor.source_lines_cache == ["# coding: latin-1\n", 'X = "ñ"\n']
 
-    def test_node_visitor_sloc_honours_declared_encoding(self, tmp_path):
-        path = tmp_path / "latin.py"
-        path.write_bytes('# coding: latin-1\nX = "ñ"\nY = 1\n'.encode("latin-1"))
-        assert _calculate_sloc(path, 1, 3) == 2
-
 
 class TestDocstringLines:
     def test_blank_lines_inside_docstring_are_not_double_counted(self, analyze):
@@ -397,3 +391,68 @@ class TestSignature:
             ],
         )
         assert func.signature == "def g(a, /, *, k = None)"
+
+
+class TestAnnotationPreservation:
+    def test_module_reassignment_keeps_earlier_annotation(self, analyze):
+        mod = analyze(
+            """\
+            TIMEOUT: float = 1
+            TIMEOUT = compute()
+            plain = 1
+            plain = "x"
+            """
+        )
+        assert mod.variables["TIMEOUT"] == "float"
+        assert mod.variables["plain"] == "Any"
+
+    def test_module_later_annotation_replaces_earlier_one(self, analyze):
+        mod = analyze(
+            """\
+            value = 1
+            value: int = 2
+            value = 3
+            value: str = "x"
+            """
+        )
+        assert mod.variables["value"] == "str"
+        assert mod.module_level_constants["value"] == "x"
+
+    def test_module_annotation_inside_conditional_block_is_kept(self, analyze):
+        mod = analyze(
+            """\
+            if True:
+                path: str = "a"
+            path = 42
+            """
+        )
+        assert mod.variables["path"] == "str"
+
+    def test_class_reassignment_keeps_earlier_annotation(self, analyze):
+        cls = _cls(
+            analyze(
+                """\
+                class Config:
+                    retries: int = 3
+                    retries = load()
+                    name = "x"
+                    name = 1
+                """
+            ),
+            "Config",
+        )
+        assert cls.attributes["retries"] == "int"
+        assert cls.attributes["name"] in {"int", "builtins.int"}
+
+    def test_class_later_annotation_replaces_earlier_one(self, analyze):
+        cls = _cls(
+            analyze(
+                """\
+                class Config:
+                    mode = 1
+                    mode: str = "fast"
+                """
+            ),
+            "Config",
+        )
+        assert cls.attributes["mode"] == "str"

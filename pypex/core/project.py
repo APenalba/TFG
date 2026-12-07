@@ -19,11 +19,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from pypex.core._file_analysis import count_lines
 from pypex.core.interfaces import IASTParser, IFileProcessor, InvalidProjectError, IProject
 from pypex.core.results import AnalysisError, ErrorSeverity
+from pypex.parser._astroid_helpers import count_source_lines
 from pypex.parser.astroid_visitor import AstroidNodeVisitor
 from pypex.parser.code_entities import Module
 from pypex.parser.code_entities import Project as ProjectEntity
+from pypex.parser.node_visitor import ASTNodeVisitor
 from pypex.services.logging_service import get_logger
 
 logger = get_logger(__name__)
@@ -69,6 +72,63 @@ def _module_parts(relative_path: Path) -> list[str]:
     return parts
 
 
+def _ast_docstring_lines(tree: ast.Module) -> range:
+    """Líneas que ocupa el docstring del módulo en el AST estándar (vacío si no tiene)."""
+    first = tree.body[0] if tree.body else None
+    if (
+        isinstance(first, ast.Expr)
+        and isinstance(first.value, ast.Constant)
+        and isinstance(first.value.value, str)
+    ):
+        return range(first.lineno, (first.end_lineno or first.lineno) + 1)
+    return range(0)
+
+
+def _ast_line_counts(tree: ast.Module, source: str) -> dict[str, int]:
+    """Líneas de código, docstring, comentarios y en blanco del módulo según el AST estándar.
+
+    Clasifica las líneas igual que ``AstroidNodeVisitor`` (``count_source_lines``), de modo
+    que un módulo analizado con el fallback suma lo mismo en los totales del proyecto.
+    """
+    docstring_lines = _ast_docstring_lines(tree)
+    counts = count_source_lines(io.StringIO(source).readlines(), 1, docstring_lines)
+    counts["docstring_sloc"] = len(docstring_lines)
+    return counts
+
+
+def _complete_from_ast(module: Module, tree: Any, source: str) -> dict[str, Any] | None:
+    """Completa ``module`` con el AST estándar ``tree`` y devuelve las métricas básicas.
+
+    Guarda el árbol y el docstring, cuenta las líneas del módulo (para que los totales del
+    proyecto no lo ignoren) y recoge las métricas de ``ASTNodeVisitor``, igual que el
+    fallback de ``Analyzer``. Devuelve None, sin tocar el módulo, si ``tree`` no es un módulo.
+    """
+    if not isinstance(tree, ast.Module):
+        return None
+    module.ast_node = tree
+    module.docstring = ast.get_docstring(tree)
+    for field_name, value in _ast_line_counts(tree, source).items():
+        setattr(module, field_name, value)
+    visitor = ASTNodeVisitor()
+    visitor.visit(tree)
+    return visitor.get_metrics()
+
+
+def _is_stdlib_module(module_name: str) -> bool:
+    """True si el paquete raíz de ``module_name`` es de la biblioteca estándar o built-in."""
+    root_module = module_name.split(".")[0]
+    return root_module in sys.stdlib_module_names or root_module in sys.builtin_module_names
+
+
+def _is_external_import(
+    module_name: str | None, is_relative: bool, project_modules: set[str]
+) -> bool:
+    """True si el import apunta fuera del proyecto y no es de la biblioteca estándar."""
+    if is_relative or not module_name or module_name in project_modules:
+        return False
+    return not _is_stdlib_module(module_name)
+
+
 class Project(IProject):
     """Clase que maneja la estructura y el análisis de un proyecto Python completo.
 
@@ -84,6 +144,8 @@ class Project(IProject):
         file_processor: Procesador de archivos utilizado
         ast_parser: Parser AST utilizado
         errors: Lista de errores encontrados durante el procesamiento
+        basic_ast_data: Métricas de ``ASTNodeVisitor`` de los archivos analizados con el
+            fallback a AST estándar (ruta relativa -> métricas), como en ``Analyzer``
     """
 
     def __init__(
@@ -120,6 +182,7 @@ class Project(IProject):
         self._python_files: list[Path] = []
         self.modules: dict[str, Module] = {}
         self.errors: list[AnalysisError] = []
+        self.basic_ast_data: dict[str, dict[str, Any]] = {}
 
         self._initialize_files()
         logger.info(f"Proyecto '{self._name}' inicializado con {len(self._python_files)} archivos")
@@ -290,7 +353,7 @@ class Project(IProject):
         module = Module(
             name=self.get_module_name(file_path),
             line_start=1,
-            line_end=len(source.splitlines()) if source else 0,
+            line_end=count_lines(source),
             source_file=file_path,
             path=file_path,
         )
@@ -340,12 +403,16 @@ class Project(IProject):
         return module
 
     def _apply_ast_fallback(self, module: Module, file_path: Path, source: str) -> None:
-        """Añade a ``module`` el AST estándar y su docstring cuando Astroid ha fallado."""
+        """Completa ``module`` con el AST estándar cuando Astroid ha fallado.
+
+        Las métricas de ``ASTNodeVisitor`` se guardan en ``basic_ast_data`` con la ruta
+        relativa del archivo (ver ``_complete_from_ast``).
+        """
         try:
             ast_tree = self.ast_parser.parse_file(str(file_path), source=source)
-            if ast_tree:
-                module.ast_node = ast_tree
-                module.docstring = ast.get_docstring(ast_tree)
+            metrics = _complete_from_ast(module, ast_tree, source)
+            if metrics is not None:
+                self.basic_ast_data[self._relative_posix(file_path)] = metrics
         except Exception as ast_e:
             logger.error(f"También falló el fallback AST para {file_path}: {str(ast_e)}")
             self._add_parsing_error(file_path, f"Análisis básico también falló: {str(ast_e)}")
@@ -451,39 +518,37 @@ class Project(IProject):
         Returns:
             ProjectEntity: Entidad del proyecto con métricas agregadas.
         """
-        # Calcular métricas agregadas
-        total_sloc = sum(module.source_lines_of_code for module in self.modules.values())
-        total_docstring_sloc = sum(module.docstring_sloc for module in self.modules.values())
-        total_comment_sloc = sum(module.comment_sloc for module in self.modules.values())
-        total_blank_lines = sum(module.blank_lines_count for module in self.modules.values())
-
-        # Recopilar dependencias externas (imports que no están en el proyecto)
-        external_deps = set()
-        module_names = set(self.modules.keys())
-
-        for module in self.modules.values():
-            for import_stmt in module.imports:
-                # Los imports relativos y sin módulo no son dependencias externas
-                if import_stmt.is_relative or not import_stmt.module:
-                    continue
-                # Verificar si el import es externo al proyecto
-                if import_stmt.module not in module_names:
-                    # Excluir imports estándar y built-ins comunes
-                    if not self._is_standard_library_import(import_stmt.module):
-                        external_deps.add(import_stmt.module)
+        modules = list(self.modules.values())
+        total_sloc = sum(module.source_lines_of_code for module in modules)
+        total_docstring_sloc = sum(module.docstring_sloc for module in modules)
+        total_comment_sloc = sum(module.comment_sloc for module in modules)
+        total_blank_lines = sum(module.blank_lines_count for module in modules)
 
         return ProjectEntity(
             name=self.name,
             root_path=self.path,
-            modules=list(self.modules.values()),
+            modules=modules,
             total_sloc_code=total_sloc,
             total_sloc_docstrings=total_docstring_sloc,
             total_sloc_comments=total_comment_sloc,
             total_blank_lines=total_blank_lines,
-            external_dependencies=external_deps,
+            external_dependencies=self._external_dependencies(),
             line_start=1,
             line_end=total_sloc + total_docstring_sloc + total_comment_sloc + total_blank_lines,
         )
+
+    def _external_dependencies(self) -> set[str]:
+        """Módulos importados que no son del proyecto ni de la biblioteca estándar.
+
+        Los imports relativos y los ``from . import x`` (sin módulo) no cuentan.
+        """
+        project_modules = set(self.modules)
+        return {
+            import_stmt.module
+            for module in self.modules.values()
+            for import_stmt in module.imports
+            if _is_external_import(import_stmt.module, import_stmt.is_relative, project_modules)
+        }
 
     def _is_standard_library_import(self, module_name: str) -> bool:
         """Verifica si un módulo pertenece a la biblioteca estándar de Python.
@@ -494,11 +559,7 @@ class Project(IProject):
         Returns:
             bool: True si es un módulo estándar, False en caso contrario
         """
-        if not module_name:
-            return False
-
-        root_module = module_name.split(".")[0]
-        return root_module in sys.stdlib_module_names or root_module in sys.builtin_module_names
+        return bool(module_name) and _is_stdlib_module(module_name)
 
     def get_summary(self) -> dict[str, Any]:
         """Obtiene un resumen detallado del proyecto.
