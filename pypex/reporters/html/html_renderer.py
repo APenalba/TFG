@@ -249,8 +249,8 @@ class HTMLRenderer:
             title = "🎯 Análisis de Calidad - Detección Estricta"
             profile_description = f"Thresholds {threshold_level} (detección estricta de problemas)"
         elif threshold_profile == "permissive":
-            title = "🎯 Análisis de Calidad - Detección Inclusiva"
-            profile_description = f"Thresholds {threshold_level} (detección inclusiva de problemas)"
+            title = "🎯 Análisis de Calidad - Detección Permisiva"
+            profile_description = f"Thresholds {threshold_level} ×1.5 (detección permisiva)"
         else:  # normal
             title = "🎯 Análisis de Calidad - Detección Balanceada"
             profile_description = f"Thresholds {threshold_level} (detección balanceada)"

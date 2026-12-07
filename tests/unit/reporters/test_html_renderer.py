@@ -240,6 +240,22 @@ class TestEscaping:
 
         assert f"""showAnalysisHelp("basic", "{profile}")""" in html
 
+    def test_quality_section_describes_permissive_scale(self, renderer):
+        report = {
+            "recommendations": [],
+            "overall_quality_score": 90.0,
+            "threshold_profile": "permissive",
+            "threshold_level": "medium",
+            "total_entities": 0,
+            "files_with_issues": 0,
+            "critical_errors": 0,
+        }
+
+        html = renderer.render_quality_section(report)
+
+        assert "Detección Permisiva" in html
+        assert "Thresholds MEDIUM ×1.5" in html
+
     def test_advanced_section_escapes_top_problematic_and_recommendations(self, renderer):
         report = {
             "overall_score": 40.0,

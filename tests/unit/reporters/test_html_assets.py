@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from pypex.metrics.thresholds import ThresholdConfig
 from pypex.reporters.html import HTMLReporter, HTMLScripts, HTMLStyles, SVGIconManager, svg_icons
 from pypex.reporters.html.static_assets import load_static_asset
 from tests.unit.core.test_results_processor import _project_with_entities
@@ -238,6 +239,19 @@ class TestResponsiveLayout:
 
     def test_keyboard_help_scrolls_on_short_screens(self):
         assert "max-height: 90vh; overflow-y: auto;" in _js_function("showKeyboardHelp")
+
+
+class TestProfileHelp:
+    """La ayuda contextual describe los perfiles tal y como se calculan."""
+
+    @pytest.mark.parametrize("profile", ["strict", "permissive"])
+    def test_help_shows_real_multipliers(self, profile):
+        multiplier = ThresholdConfig().get_profile_multiplier(profile)
+
+        assert f"×{multiplier}" in _js_function("showAnalysisHelp")
+
+    def test_help_does_not_claim_low_thresholds(self):
+        assert "Thresholds LOW" not in _js_function("showAnalysisHelp")
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node no está instalado")
