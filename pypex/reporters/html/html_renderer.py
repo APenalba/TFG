@@ -100,6 +100,16 @@ def _render_advanced_recommendations(recommendations: list[str] | None) -> str:
     """
 
 
+def _file_sort_key(entry: tuple[str, FileAnalysisResult]) -> tuple[int, int, str]:
+    """Orden del índice: ``__init__.py`` primero, tests al final y alfabético."""
+    rel_path = entry[0]
+    return (
+        0 if rel_path.endswith("__init__.py") else 1,
+        1 if Path(rel_path).name.startswith("test_") else 0,
+        rel_path.lower(),
+    )
+
+
 class HTMLRenderer:
     """Renderiza las diferentes secciones del reporte HTML."""
 
@@ -126,70 +136,55 @@ class HTMLRenderer:
 
     def _render_package_tree(self, node: PackageNode, is_root: bool = False, depth: int = 0) -> str:
         """Renderiza un árbol de packages de forma recursiva."""
-        html_parts = []
-
-        if is_root:
-            html_parts.append('<div class="package-tree">')
-
         # Renderizar sub-packages primero (directorios)
-        for _, child_node in sorted(node.children.items()):
-            # Aplicar padding basado en la profundidad usando CSS classes o inline styles
-            indent_style = f"padding-left: {(depth + 1) * 16}px" if depth > 0 else ""
-
-            html_parts.append(
-                f"""
-            <details class='package-group'>
-                <summary class='package-header' style='{indent_style}'>
-                    <span class='folder-content'>{child_node.icon} {_esc(child_node.name)}</span>
-                </summary>
-                <div class="package-contents">
-            """
-            )
-            html_parts.append(self._render_package_tree(child_node, False, depth + 1))
-            html_parts.append("</div></details>")
+        html_parts = [
+            self._render_package_group(child_node, depth)
+            for _, child_node in sorted(node.children.items())
+        ]
 
         # Renderizar archivos en este nivel
         if node.files:
-            if not is_root and not node.children:
-                # Si no hay subcarpetas, usar lista simple
-                html_parts.append('<ul class="module-list">')
-            elif not is_root:
-                # Si hay subcarpetas, separar archivos
-                html_parts.append('<div class="files-in-directory"><ul class="module-list">')
-            else:
-                html_parts.append('<ul class="module-list">')
+            html_parts.append(self._render_file_list(node, is_root, depth))
 
-            # Renderizar archivos ordenados por tipo y nombre
-            sorted_files = sorted(
-                node.files,
-                key=lambda x: (
-                    0 if x[0].endswith("__init__.py") else 1,  # __init__.py primero
-                    1 if Path(x[0]).name.startswith("test_") else 0,  # tests al final
-                    x[0].lower(),  # alfabético
-                ),
-            )
+        tree_html = "".join(html_parts)
+        return f'<div class="package-tree">{tree_html}</div>' if is_root else tree_html
 
-            for rel_path, file_result in sorted_files:
-                module_name = _esc(file_result.module_name)
-                file_id = self.formatter.safe_id(rel_path)
-                file_icon = self.organizer._get_file_icon(file_result) if self.organizer else "🐍"
+    def _render_package_group(self, node: PackageNode, depth: int) -> str:
+        """Renderiza un sub-package plegable; ``depth`` es la profundidad de su padre."""
+        # Aplicar padding basado en la profundidad usando CSS classes o inline styles
+        indent_style = f"padding-left: {(depth + 1) * 16}px" if depth > 0 else ""
 
-                # Aplicar indentación basada en la profundidad para archivos
-                file_indent_style = f"padding-left: {(depth + 1) * 16 + 32}px" if depth > 0 else ""
+        header = f"""
+            <details class='package-group'>
+                <summary class='package-header' style='{indent_style}'>
+                    <span class='folder-content'>{node.icon} {_esc(node.name)}</span>
+                </summary>
+                <div class="package-contents">
+            """
+        return f"{header}{self._render_package_tree(node, False, depth + 1)}</div></details>"
 
-                html_parts.append(
-                    f'<li><a href="#file_{file_id}" title="{_esc(rel_path)}" style="{file_indent_style}">{file_icon} {module_name}</a></li>'
-                )
+    def _render_file_list(self, node: PackageNode, is_root: bool, depth: int) -> str:
+        """Renderiza los archivos de un nivel, separados si además hay subcarpetas."""
+        links = "".join(
+            self._render_file_link(rel_path, file_result, depth)
+            for rel_path, file_result in sorted(node.files, key=_file_sort_key)
+        )
+        file_list = f'<ul class="module-list">{links}</ul>'
 
-            if not is_root and node.children:
-                html_parts.append("</ul></div>")
-            else:
-                html_parts.append("</ul>")
+        if not is_root and node.children:
+            return f'<div class="files-in-directory">{file_list}</div>'
+        return file_list
 
-        if is_root:
-            html_parts.append("</div>")
+    def _render_file_link(self, rel_path: str, file_result: FileAnalysisResult, depth: int) -> str:
+        """Renderiza el enlace del índice a un archivo."""
+        module_name = _esc(file_result.module_name)
+        file_id = self.formatter.safe_id(rel_path)
+        file_icon = self.organizer._get_file_icon(file_result) if self.organizer else "🐍"
 
-        return "".join(html_parts)
+        # Aplicar indentación basada en la profundidad para archivos
+        file_indent_style = f"padding-left: {(depth + 1) * 16 + 32}px" if depth > 0 else ""
+
+        return f'<li><a href="#file_{file_id}" title="{_esc(rel_path)}" style="{file_indent_style}">{file_icon} {module_name}</a></li>'
 
     def render_global_errors(self, errors: list[AnalysisError]) -> str:
         """Renderiza errores globales del proyecto."""
