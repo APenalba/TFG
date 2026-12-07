@@ -42,8 +42,9 @@ class TestParseFileAstFallback:
     def _project(tmp_path, source):
         (tmp_path / "mod.py").write_text(source)
         parser = Mock(spec=IASTParser)
+        parser.read_source.side_effect = lambda path: Path(path).read_text()
         parser.parse_with_astroid.side_effect = RuntimeError("astroid down")
-        parser.parse_file.side_effect = lambda path: ast.parse(Path(path).read_text())
+        parser.parse_file.side_effect = lambda path, source: ast.parse(source)
         return Project(tmp_path, FileProcessor(), parser)
 
     def test_docstring_extracted_with_ast_get_docstring(self, tmp_path):
@@ -258,18 +259,55 @@ class TestParseFileWithRealParser:
         assert project.parse_file(tmp_path / "sub") is None
         assert len(project.get_errors_by_severity(ErrorSeverity.ERROR)) == 2
 
-    def test_read_error_is_reported(self, tmp_path):
+    def test_read_error_is_reported(self, tmp_path, monkeypatch):
         (tmp_path / "mod.py").write_text("x = 1\n")
         project = _real_project(tmp_path)
-        project.file_processor = Mock(spec=FileProcessor)
-        project.file_processor.read_file.side_effect = OSError("denied")
+        monkeypatch.setattr(project.ast_parser, "read_source", Mock(side_effect=OSError("denied")))
 
         assert project.parse_file(tmp_path / "mod.py") is None
         assert "denied" in project.errors[0].message
 
+    def test_undecodable_file_is_reported(self, tmp_path):
+        (tmp_path / "mod.py").write_text("x = 1\n")
+        (tmp_path / "bad.py").write_bytes(b"x = '\xff'\n")
+        project = _real_project(tmp_path)
+
+        assert project.parse_file(tmp_path / "bad.py") is None
+        assert [e.severity for e in project.errors] == [ErrorSeverity.ERROR]
+
+    def test_source_is_read_once_and_reused(self, tmp_path, monkeypatch):
+        source = "def f():\n    return 1\n"
+        (tmp_path / "mod.py").write_text(source)
+        project = _real_project(tmp_path)
+        read_source = Mock(wraps=project.ast_parser.read_source)
+        parse_with_astroid = Mock(wraps=project.ast_parser.parse_with_astroid)
+        monkeypatch.setattr(project.ast_parser, "read_source", read_source)
+        monkeypatch.setattr(project.ast_parser, "parse_with_astroid", parse_with_astroid)
+
+        module = project.parse_file(tmp_path / "mod.py")
+
+        assert module is not None
+        assert [f.name for f in module.functions] == ["f"]
+        read_source.assert_called_once_with(tmp_path / "mod.py")
+        parse_with_astroid.assert_called_once_with(str(tmp_path / "mod.py"), source=source)
+
+    def test_pep263_encoding_is_used_for_line_metrics(self, tmp_path):
+        (tmp_path / "mod.py").write_text("x = 1\n")
+        (tmp_path / "latin.py").write_bytes(
+            b"# -*- coding: latin-1 -*-\ndef f():\n    return '\xf1'\n"
+        )
+        project = _real_project(tmp_path)
+
+        module = project.parse_file(tmp_path / "latin.py")
+
+        assert module is not None
+        assert module.functions[0].source_lines_of_code == 2
+        assert project.errors == []
+
     def test_astroid_returning_nothing_keeps_basic_module(self, tmp_path):
         (tmp_path / "mod.py").write_text("x = 1\ny = 2\n")
         parser = Mock(spec=IASTParser)
+        parser.read_source.side_effect = lambda path: Path(path).read_text()
         parser.parse_with_astroid.return_value = None
         project = Project(tmp_path, FileProcessor(), parser)
 
