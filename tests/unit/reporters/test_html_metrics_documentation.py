@@ -9,7 +9,7 @@ from pypex.metrics.thresholds import get_threshold_config
 from pypex.parser.ast_parser import ASTParser
 from pypex.parser.astroid_visitor import AstroidNodeVisitor
 from pypex.reporters.html import MetricsDocumentationGenerator
-from pypex.reporters.html.metrics_documentation import _format_threshold
+from pypex.reporters.html.metrics_documentation import _format_threshold, _inline
 from pypex.services.config_service import get_config
 from tests.unit.reporters.test_html_renderer import SCRIPT_PAYLOAD, assert_no_raw_payload
 
@@ -91,6 +91,26 @@ class TestFormatting:
         assert generator._format_doc_text("a **b** c **d**") == (
             "<p>a <strong>b</strong> c <strong>d</strong></p>"
         )
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("usa ``@property``", "usa <code>@property</code>"),
+            ("``a`b`` y `c`", "<code>a`b</code> y <code>c</code>"),
+            ("``f(**kw)`` y **negrita**", "<code>f(**kw)</code> y <strong>negrita</strong>"),
+            ("``x`` y ``y``", "<code>x</code> y <code>y</code>"),
+        ],
+    )
+    def test_rst_double_backticks_render_as_single_code(self, text, expected):
+        html = _inline(text)
+
+        assert html == expected
+        assert "<code><code>" not in html and "<code></code>" not in html
+
+    def test_rst_double_backticks_in_docstring_text(self, generator):
+        html = generator._format_doc_text("Las ``@property`` no cuentan.")
+
+        assert html == "<p>Las <code>@property</code> no cuentan.</p>"
 
     def test_consecutive_list_items_share_one_ul(self, generator):
         html = generator._format_doc_text("Intro\n- uno\n- dos\n* tres\n\nTexto\n- cuatro")

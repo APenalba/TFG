@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
@@ -263,48 +264,24 @@ class SARIFReporter:
             issues = classified.get(id(entity))
             if not issues:
                 continue
-            artifact = self._artifact_location(file_key, file_result, base)
+            location = _EntityLocation(
+                file_result, entity, name, self._artifact_location(file_key, file_result, base)
+            )
             for metric_name in sorted(issues):
                 value, level = issues[metric_name]
-                results.append(
-                    self._metric_result(
-                        file_result, entity, name, artifact, metric_name, value, level
-                    )
-                )
-        results.sort(
-            key=lambda r: (
-                r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
-                r["locations"][0]["physicalLocation"]["region"]["startLine"],
-                r["ruleId"],
-            )
-        )
-        return results
+                results.append(self._metric_result(location, metric_name, value, level))
+        return sorted(results, key=_result_sort_key)
 
     @staticmethod
     def _metric_result(
-        file_result: FileAnalysisResult,
-        entity: EntityAnalysisResult,
-        name: str,
-        artifact: dict[str, Any],
-        metric_name: str,
-        value: float,
-        level: str,
+        location: _EntityLocation, metric_name: str, value: float, level: str
     ) -> dict[str, Any]:
-        display_value = format_metric_value(value)
+        entity = location.entity
         message = (
-            f"{metric_display_name(metric_name)} = {display_value} en "
-            f"{_ENTITY_LABELS.get(entity.entity_type, entity.entity_type)} '{name}' "
+            f"{metric_display_name(metric_name)} = {format_metric_value(value)} en "
+            f"{_ENTITY_LABELS.get(entity.entity_type, entity.entity_type)} '{location.name}' "
             f"(nivel {_LEVEL_LABELS[level]})."
         )
-        logical: dict[str, Any] = {
-            "name": entity.name,
-            "fullyQualifiedName": f"{file_result.module_name}.{name}"
-            if file_result.module_name
-            else name,
-        }
-        kind = _LOGICAL_KINDS.get(entity.entity_type)
-        if kind:
-            logical["kind"] = kind
         return {
             "ruleId": metric_rule_id(metric_name),
             "level": SARIF_LEVELS[level],
@@ -312,10 +289,10 @@ class SARIFReporter:
             "locations": [
                 {
                     "physicalLocation": {
-                        "artifactLocation": artifact,
+                        "artifactLocation": location.artifact,
                         "region": _region(entity.source_info),
                     },
-                    "logicalLocations": [logical],
+                    "logicalLocations": [location.logical_location()],
                 }
             ],
             "properties": {
@@ -412,6 +389,37 @@ class SARIFReporter:
         except ValueError:
             return {"uri": path.resolve().as_uri()}
         return {"uri": _uri_path(relative), "uriBaseId": SRCROOT}
+
+
+def _result_sort_key(result: dict[str, Any]) -> tuple[Any, ...]:
+    """Orden estable de los resultados: archivo, línea de inicio y regla."""
+    physical = result["locations"][0]["physicalLocation"]
+    return (physical["artifactLocation"]["uri"], physical["region"]["startLine"], result["ruleId"])
+
+
+@dataclass(frozen=True)
+class _EntityLocation:
+    """Entidad con alertas: su archivo, su nombre mostrado y su ``artifactLocation``.
+
+    ``name`` lleva delante el nombre del padre en los métodos (``Clase.metodo``).
+    """
+
+    file_result: FileAnalysisResult
+    entity: EntityAnalysisResult
+    name: str
+    artifact: dict[str, Any]
+
+    def logical_location(self) -> dict[str, Any]:
+        """``logicalLocation`` SARIF: nombre, nombre cualificado por el módulo y tipo."""
+        module_name = self.file_result.module_name
+        logical: dict[str, Any] = {
+            "name": self.entity.name,
+            "fullyQualifiedName": f"{module_name}.{self.name}" if module_name else self.name,
+        }
+        kind = _LOGICAL_KINDS.get(self.entity.entity_type)
+        if kind:
+            logical["kind"] = kind
+        return logical
 
 
 def iter_analyzed_entities(

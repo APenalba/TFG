@@ -83,21 +83,29 @@ def _parameter_text(param: Parameter) -> str:
 
 
 def _signature_parts(parameters: list[Parameter]) -> list[str]:
-    """Parámetros de una firma como texto, con los marcadores ``/`` y ``*`` necesarios."""
-    parts: list[str] = []
-    seen_posonly = seen_star = False
-    for param in parameters:
-        if seen_posonly and not param.is_positional_only:
-            parts.append("/")
-            seen_posonly = False
-        if param.is_keyword_only and not seen_star:
-            parts.append("*")
-        seen_star = seen_star or param.is_keyword_only or param.is_variadic_positional
-        seen_posonly = seen_posonly or param.is_positional_only
-        parts.append(_parameter_text(param))
-    if seen_posonly:
-        parts.append("/")
+    """Parámetros de una firma como texto, con los marcadores ``/`` y ``*`` necesarios.
+
+    El ``/`` va tras el último parámetro solo posicional. El ``*`` aislado va antes del
+    primer parámetro solo por nombre cuando la firma no tiene ``*args``, que ya los separa.
+    """
+    parts = [_parameter_text(param) for param in parameters]
+    star_index = _bare_star_index(parameters)
+    if star_index is not None:
+        parts.insert(star_index, "*")
+    last_posonly = max(
+        (index for index, param in enumerate(parameters) if param.is_positional_only),
+        default=None,
+    )
+    if last_posonly is not None:
+        parts.insert(last_posonly + 1, "/")
     return parts
+
+
+def _bare_star_index(parameters: list[Parameter]) -> int | None:
+    """Posición del ``*`` aislado: el primer parámetro solo por nombre si no hay ``*args``."""
+    if any(param.is_variadic_positional for param in parameters):
+        return None
+    return next((index for index, param in enumerate(parameters) if param.is_keyword_only), None)
 
 
 @dataclass

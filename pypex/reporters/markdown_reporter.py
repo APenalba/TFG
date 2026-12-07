@@ -24,6 +24,7 @@ from pypex.reporters._console_files import analyze_file_issues
 from pypex.reporters._console_sections import QUALITY_LEVEL_LABELS
 from pypex.reporters._labels import metric_abbreviation
 from pypex.reporters._quality import (
+    IssueClassifier,
     QualityReport,
     extract_overall_score,
     finite_issue_classifier,
@@ -62,6 +63,12 @@ HOT_SPOT_COLUMNS: tuple[str, ...] = (
 
 _ENTITY_LABELS = {"function": "función", "method": "método", "class": "clase", "module": "módulo"}
 _SLOC_KEYS = ("total_sloc", "total", "sum", "total_loc")
+_HOT_SPOTS_TITLE = "### 🔥 Puntos críticos"
+
+# Archivo y entidad del análisis que corresponden a un punto crítico
+_LocatedEntity = tuple[FileAnalysisResult, EntityAnalysisResult]
+# Fila de archivos con problemas: (orden, ruta, estado, problemas); los fallidos van antes
+_ProblemRow = tuple[int, str, str, str]
 
 # Signos con significado en Markdown en línea (se escapan con ``\``). Los paréntesis y el
 # ``!`` solo forman enlaces o imágenes junto a ``[``/``]``, que ya se escapan.
@@ -198,48 +205,55 @@ class MarkdownReporter:
     def _hot_spots(self, results: ProjectAnalysisResult) -> str:
         if self.hot_spot_limit == 0:
             return ""
+        spots = self._ranked_hot_spots(results)
+        if not spots:
+            return f"{_HOT_SPOTS_TITLE}\n\nNo hay funciones ni métodos destacables. 🎉"
+        entities = _entities_by_location(results)
+        rows = (
+            self._hot_spot_row(position, spot, entities.get(_spot_location_key(spot)), results)
+            for position, spot in enumerate(spots, start=1)
+        )
+        return "\n".join([_HOT_SPOTS_TITLE, "", *_hot_spots_header(), *rows])
+
+    def _ranked_hot_spots(self, results: ProjectAnalysisResult) -> list[dict[str, Any]]:
+        """Puntos críticos ordenados, o lista vacía si no se pueden calcular."""
         try:
-            spots = rank_hot_spots(self.processor, results, self.hot_spot_limit)
+            return rank_hot_spots(self.processor, results, self.hot_spot_limit)
         except Exception as e:
             logger.warning(f"No se pudieron calcular los puntos críticos: {e}")
-            spots = []
-        title = "### 🔥 Puntos críticos"
-        if not spots:
-            return f"{title}\n\nNo hay funciones ni métodos destacables. 🎉"
+            return []
 
-        entities: dict[tuple[Any, ...], tuple[FileAnalysisResult, EntityAnalysisResult]] = {
-            (file_key, entity.source_info.get("line_start"), name): (file_result, entity)
-            for file_key, file_result, entity, name in iter_analyzed_entities(results)
-        }
-        header_cells = ["#", "Entidad", "Ubicación", *map(metric_abbreviation, HOT_SPOT_COLUMNS)]
-        lines = [
-            title,
-            "",
-            _table_row(escape_markdown(cell) for cell in header_cells),
-            "|" + "|".join(["--:", ":--", ":--", *(["--:"] * len(HOT_SPOT_COLUMNS))]) + "|",
-        ]
-        for position, spot in enumerate(spots, start=1):
-            key = (spot.get("file_path"), spot.get("line_start"), spot.get("entity_name"))
-            file_result, entity = entities.get(key) or (None, None)
-            entity_type = _ENTITY_LABELS.get(spot.get("entity_type", ""), spot.get("entity_type"))
-            location = self._display_path(str(spot.get("file_path")), file_result, results)
-            if is_finite_number(spot.get("line_start")):
-                location += f":{int(spot['line_start'])}"
-            values = [
-                self._metric_cell(entity, metric_name, spot) for metric_name in HOT_SPOT_COLUMNS
+    def _hot_spot_row(
+        self,
+        position: int,
+        spot: dict[str, Any],
+        match: _LocatedEntity | None,
+        results: ProjectAnalysisResult,
+    ) -> str:
+        """Fila de la tabla de puntos críticos (``match`` es la entidad del análisis)."""
+        file_result, entity = match or (None, None)
+        entity_type = _ENTITY_LABELS.get(spot.get("entity_type", ""), spot.get("entity_type"))
+        values = [self._metric_cell(entity, metric_name, spot) for metric_name in HOT_SPOT_COLUMNS]
+        return _table_row(
+            [
+                str(position),
+                f"{markdown_code(spot.get('entity_name'))} "
+                f"<sub>{escape_markdown(entity_type)}</sub>",
+                markdown_code(self._spot_location(spot, file_result, results)),
+                *values,
             ]
-            lines.append(
-                _table_row(
-                    [
-                        str(position),
-                        f"{markdown_code(spot.get('entity_name'))} "
-                        f"<sub>{escape_markdown(entity_type)}</sub>",
-                        markdown_code(location),
-                        *values,
-                    ]
-                )
-            )
-        return "\n".join(lines)
+        )
+
+    def _spot_location(
+        self,
+        spot: dict[str, Any],
+        file_result: FileAnalysisResult | None,
+        results: ProjectAnalysisResult,
+    ) -> str:
+        """Ruta mostrada del punto crítico con su línea, si se conoce."""
+        location = self._display_path(str(spot.get("file_path")), file_result, results)
+        line_start: Any = spot.get("line_start")
+        return f"{location}:{int(line_start)}" if is_finite_number(line_start) else location
 
     def _metric_cell(
         self, entity: EntityAnalysisResult | None, metric_name: str, spot: dict[str, Any]
@@ -253,28 +267,9 @@ class MarkdownReporter:
         return f"**{text}**" if metric_name == spot.get("metric") else text
 
     def _problem_files(self, results: ProjectAnalysisResult) -> str:
-        try:
-            classify = finite_issue_classifier(self.processor)
-        except Exception as e:
-            logger.warning(f"No se pudieron clasificar los problemas por archivo: {e}")
-            return ""
-
-        rows: list[tuple[int, str, str, str]] = []
-        for file_key, file_result in results.files.items():
-            path = markdown_code(self._display_path(file_key, file_result, results))
-            if not file_result.was_successful:
-                messages = [str(error.message) for error in file_result.errors] or [
-                    "No se pudo analizar"
-                ]
-                rows.append((0, path, "❌ Error", _join_items(messages)))
-                continue
-            issues = analyze_file_issues(file_result, classify)
-            if issues:
-                rows.append((1, path, "⚠️ Con problemas", _join_items(issues)))
+        rows = self._problem_rows(results)
         if not rows:
             return ""
-
-        rows.sort(key=lambda row: (row[0], row[1]))
         lines = [
             "<details>",
             f"<summary>📁 Archivos con problemas ({len(rows)})</summary>",
@@ -286,6 +281,23 @@ class MarkdownReporter:
             "</details>",
         ]
         return "\n".join(lines)
+
+    def _problem_rows(self, results: ProjectAnalysisResult) -> list[_ProblemRow]:
+        """Filas de los archivos fallidos o con problemas, primero los fallidos."""
+        try:
+            classify = finite_issue_classifier(self.processor)
+        except Exception as e:
+            logger.warning(f"No se pudieron clasificar los problemas por archivo: {e}")
+            return []
+        rows = (
+            _problem_row(
+                markdown_code(self._display_path(file_key, file_result, results)),
+                file_result,
+                classify,
+            )
+            for file_key, file_result in results.files.items()
+        )
+        return sorted((row for row in rows if row is not None), key=lambda row: row[:2])
 
     @staticmethod
     def _recommendations(
@@ -341,6 +353,42 @@ class MarkdownReporter:
             if resolved.is_relative_to(candidate):
                 return resolved.relative_to(candidate).as_posix()
         return resolved.as_posix()
+
+
+def _hot_spots_header() -> list[str]:
+    """Cabecera y alineación de la tabla de puntos críticos."""
+    header_cells = ["#", "Entidad", "Ubicación", *map(metric_abbreviation, HOT_SPOT_COLUMNS)]
+    alignment = ["--:", ":--", ":--", *(["--:"] * len(HOT_SPOT_COLUMNS))]
+    return [
+        _table_row(escape_markdown(cell) for cell in header_cells),
+        "|" + "|".join(alignment) + "|",
+    ]
+
+
+def _spot_location_key(spot: dict[str, Any]) -> tuple[Any, ...]:
+    """Clave ``(archivo, línea, nombre)`` con la que se busca la entidad de un punto crítico."""
+    return (spot.get("file_path"), spot.get("line_start"), spot.get("entity_name"))
+
+
+def _entities_by_location(
+    results: ProjectAnalysisResult,
+) -> dict[tuple[Any, ...], _LocatedEntity]:
+    """Entidades analizadas indexadas por ``(archivo, línea, nombre)``."""
+    return {
+        (file_key, entity.source_info.get("line_start"), name): (file_result, entity)
+        for file_key, file_result, entity, name in iter_analyzed_entities(results)
+    }
+
+
+def _problem_row(
+    path: str, file_result: FileAnalysisResult, classify: IssueClassifier
+) -> _ProblemRow | None:
+    """Fila de un archivo fallido o con problemas, o None si no tiene ninguno."""
+    if not file_result.was_successful:
+        messages = [str(error.message) for error in file_result.errors]
+        return (0, path, "❌ Error", _join_items(messages or ["No se pudo analizar"]))
+    issues = analyze_file_issues(file_result, classify)
+    return (1, path, "⚠️ Con problemas", _join_items(issues)) if issues else None
 
 
 def _table_row(cells: Any) -> str:
