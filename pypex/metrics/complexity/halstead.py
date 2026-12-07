@@ -229,22 +229,15 @@ def _volume_difficulty_summary(volumes: list[float], difficulties: list[float]) 
     }
 
 
-def _count_high_difficulty(difficulties: list[float]) -> int:
+def _count_high_difficulty(difficulties: list[float]) -> float:
     """Número de entidades con dificultad alta (``>= _HIGH_DIFFICULTY``)."""
-    return sum(1 for difficulty in difficulties if difficulty >= _HIGH_DIFFICULTY)
+    return float(sum(1 for difficulty in difficulties if difficulty >= _HIGH_DIFFICULTY))
 
 
 def _module_volume_distribution(per_module: list[tuple[list[float], list[float]]]) -> float:
     """Desviación estándar del volumen medio de los módulos con funciones (0 si hay < 2)."""
     module_averages = [_mean(volumes) for volumes, _ in per_module if volumes]
     return _std(module_averages) if len(module_averages) > 1 else 0.0
-
-
-def _precomputed_counts(function: Function) -> tuple[dict[str, int], dict[str, int]] | None:
-    """Conteos ``operators_count`` y ``operands_count`` de la entidad, si tiene ambos."""
-    operators = getattr(function, "operators_count", None)
-    operands = getattr(function, "operands_count", None)
-    return None if operators is None or operands is None else (operators, operands)
 
 
 class HalsteadMetric(BaseMetric):
@@ -477,8 +470,8 @@ class HalsteadMetric(BaseMetric):
             "eta2": float(eta2),
             "N1": float(N1),
             "N2": float(N2),
-            "vocabulary": vocabulary,
-            "length": length,
+            "vocabulary": float(vocabulary),
+            "length": float(length),
             "volume": volume,
             "difficulty": difficulty,
             "effort": effort,
@@ -519,9 +512,8 @@ class HalsteadMetric(BaseMetric):
     def calculate_function(self, function: Function) -> dict[str, float] | None:
         """Calcula métricas de Halstead para una función.
 
-        Analiza directamente el nodo AST para identificar operadores y operandos.
-        Si no hay nodo AST disponible, utiliza operators_count y operands_count
-        como fallback (útil para testing y compatibilidad).
+        Analiza el nodo AST para identificar operadores y operandos. Sin nodo AST
+        (no hay código que analizar), todas las métricas valen 0.
 
         Args:
             function: Función a analizar.
@@ -530,28 +522,10 @@ class HalsteadMetric(BaseMetric):
             Optional[Dict[str, float]]: Métricas de Halstead de la función.
         """
         logger.debug(f"Calculando métricas de Halstead para función: {function.name}")
-
-        counts = self._operator_operand_counts(function)
-        if counts is not None:
-            return self._calculate_halstead_metrics(*counts)
-
-        # Fallback final: función sin AST ni conteos disponibles
-        logger.debug(f"No hay nodo AST ni conteos disponibles para {function.name}")
-        return dict(_EMPTY_HALSTEAD)
-
-    def _operator_operand_counts(
-        self, function: Function
-    ) -> tuple[dict[str, int], dict[str, int]] | None:
-        """Conteos de operadores y operandos de una función, o None si no hay ninguno.
-
-        Prioridad 1: el nodo AST, si produce resultados. Prioridad 2: los conteos
-        ``operators_count`` y ``operands_count`` de la entidad (testing y compatibilidad).
-        """
-        if function.astroid_node is not None:
-            counts = self._extract_operators_and_operands_from_ast(function.astroid_node)
-            if any(counts):
-                return counts
-        return _precomputed_counts(function)
+        if function.astroid_node is None:
+            return dict(_EMPTY_HALSTEAD)
+        counts = self._extract_operators_and_operands_from_ast(function.astroid_node)
+        return self._calculate_halstead_metrics(*counts)
 
     def _volumes_and_difficulties(
         self, functions: Iterable[Function]

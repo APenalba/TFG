@@ -9,8 +9,54 @@ import math
 import pytest
 
 from pypex.metrics.complexity.halstead import HalsteadMetric
-from pypex.parser.code_entities import Class, Module, Project
+from pypex.parser.code_entities import Class, Function, Module, Project
 from tests.unit.metrics.test_utils import AssertionHelpers, TestEntityFactory
+
+
+def _function(name: str, statements: int) -> Function:
+    """Función real con ``statements`` asignaciones ``v = a * b + c - d`` con nombres nuevos.
+
+    Cada sentencia añade cinco operandos únicos: el volumen crece con ``statements`` y la
+    dificultad se mantiene baja (2.5).
+    """
+    body = "".join(f"    v{i} = a{i} * b{i} + c{i} - d{i}\n" for i in range(statements))
+    code = f"def {name}():\n{body}    return None\n"
+    return TestEntityFactory.create_function_from_code(code, name)
+
+
+def _dense_function(name: str, statements: int) -> Function:
+    """Función real que repite ``statements`` veces ``x = x * y + z - w``.
+
+    Reutiliza siempre los mismos cuatro operandos, así que con muchas sentencias tanto el
+    volumen como la dificultad son altos.
+    """
+    body = "    x = x * y + z - w\n" * statements
+    code = f"def {name}(x, y, z, w):\n{body}    return x\n"
+    return TestEntityFactory.create_function_from_code(code, name)
+
+
+def _empty_function(name: str) -> Function:
+    """Función real cuyo cuerpo es solo ``pass`` (sin operadores ni operandos)."""
+    return TestEntityFactory.create_function_from_code(f"def {name}():\n    pass\n", name)
+
+
+def _class(name: str, methods: list[Function]) -> Class:
+    cls = Class(name=name)
+    cls.methods = methods
+    return cls
+
+
+def _module(name: str, functions: list[Function], classes: list[Class] | None = None) -> Module:
+    module = Module(name=name)
+    module.functions = functions
+    module.classes = classes or []
+    return module
+
+
+def _project(name: str, modules: list[Module]) -> Project:
+    project = Project(name=name)
+    project.modules = modules
+    return project
 
 
 class TestHalsteadMetricBasic:
@@ -245,12 +291,8 @@ def test_func():
         assert result["difficulty"] > 0.0  # Debe tener alguna dificultad
 
     def test_function_without_operators_operands(self):
-        """Test función sin operadores ni operandos."""
-        func = self.factory.create_simple_function("empty_func")
-        func.operators_count = {}
-        func.operands_count = {}
-
-        result = self.metric.calculate_function(func)
+        """Test función sin operadores ni operandos (cuerpo ``pass``)."""
+        result = self.metric.calculate_function(_empty_function("empty_func"))
 
         assert result is not None
         # Todos los valores deben ser 0
@@ -270,26 +312,24 @@ def test_func():
             assert result[key] == 0.0
 
     def test_function_with_only_operators(self):
-        """Test función con solo operadores."""
-        func = self.factory.create_simple_function("operators_only")
-        func.operators_count = {"def": 1, "pass": 1}
-        func.operands_count = {}
+        """Test función con solo operadores (un ``return`` sin valor)."""
+        code = "def operators_only():\n    return\n"
+        func = self.factory.create_function_from_code(code, "operators_only")
 
         result = self.metric.calculate_function(func)
 
         assert result is not None
-        assert result["eta1"] == 2.0
+        assert result["eta1"] == 1.0
         assert result["eta2"] == 0.0
-        assert result["N1"] == 2.0
+        assert result["N1"] == 1.0
         assert result["N2"] == 0.0
-        assert result["vocabulary"] == 2.0
-        assert result["length"] == 2.0
+        assert result["vocabulary"] == 1.0
+        assert result["length"] == 1.0
 
     def test_function_with_only_operands(self):
-        """Test función con solo operandos."""
-        func = self.factory.create_simple_function("operands_only")
-        func.operators_count = {}
-        func.operands_count = {"var1": 2, "var2": 1}
+        """Test función con solo operandos (expresiones sueltas sin operadores)."""
+        code = "def operands_only():\n    var1\n    var2\n    var1\n"
+        func = self.factory.create_function_from_code(code, "operands_only")
 
         result = self.metric.calculate_function(func)
 
@@ -302,38 +342,24 @@ def test_func():
         assert result["length"] == 3.0
 
     def test_function_realistic_scenario(self):
-        """Test función con escenario realista."""
-        func = self.factory.create_simple_function("calculate_average")
-
-        # Simular una función que calcula promedio
-        func.operators_count = {
-            "def": 1,
-            "=": 3,
-            "+": 1,
-            "/": 1,
-            "for": 1,
-            "in": 1,
-            "return": 1,
-            "len": 1,
-            "sum": 1,
-        }  # 9 únicos, 10 total
-        func.operands_count = {
-            "numbers": 3,
-            "total": 2,
-            "average": 1,
-            "num": 2,
-        }  # 4 únicos, 8 total
+        """Test función con escenario realista: el cálculo de una media."""
+        code = """
+def calculate_average(numbers):
+    total = 0
+    for num in numbers:
+        total += num
+    average = total / len(numbers)
+    return average
+"""
+        func = self.factory.create_function_from_code(code, "calculate_average")
 
         result = self.metric.calculate_function(func)
 
         assert result is not None
-        assert result["eta1"] == 9.0  # operadores únicos
-        assert result["eta2"] == 4.0  # operandos únicos
-        assert result["vocabulary"] == 13.0
-        assert result["length"] == 19.0  # 10 + 9 (corrección: 3+2+1+2=8, pero hay 9 total)
-
-        # Verificar que las métricas son razonables para una función simple
-        assert 0 < result["volume"] < 100
+        assert result["vocabulary"] == result["eta1"] + result["eta2"]
+        assert result["length"] == result["N1"] + result["N2"]
+        # Métricas razonables para una función simple
+        assert 0 < result["volume"] < 200
         assert 0 < result["difficulty"] < 20
         assert result["bugs"] < 1.0  # Función simple, pocos errores esperados
 
@@ -376,14 +402,7 @@ class TestHalsteadMetricClasses:
 
     def test_class_with_simple_methods(self):
         """Test clase con métodos simples."""
-        cls = self.factory.create_class_with_methods(
-            class_name="SimpleClass", method_names=["method1", "method2", "method3"]
-        )
-
-        # Configurar conteos para cada método
-        for i, method in enumerate(cls.methods):
-            method.operators_count = {"def": 1, "=": 1, "return": 1}
-            method.operands_count = {"value": 1, f"var{i}": 1}
+        cls = _class("SimpleClass", [_function(f"method{i}", 1) for i in range(3)])
 
         result = self.metric.calculate_class(cls)
 
@@ -398,27 +417,10 @@ class TestHalsteadMetricClasses:
 
     def test_class_with_varying_method_complexities(self):
         """Test clase con métodos de diferentes complejidades."""
-        cls = self.factory.create_class_with_methods(
-            class_name="VaryingComplexityClass", method_names=["simple", "medium", "complex"]
+        cls = _class(
+            "VaryingComplexityClass",
+            [_function("simple", 1), _function("medium", 5), _dense_function("complex", 80)],
         )
-
-        # Método simple
-        cls.methods[0].operators_count = {"def": 1, "return": 1}
-        cls.methods[0].operands_count = {"value": 1}
-
-        # Método moderado
-        cls.methods[1].operators_count = {"def": 1, "=": 3, "+": 2, "if": 1, "return": 1}
-        cls.methods[1].operands_count = {"a": 2, "b": 2, "result": 2, "total": 1}
-
-        # Método complejo (alto volumen y dificultad) - más realista
-        complex_operators = {}
-        for i in range(15):  # Menos operadores pero más realistas
-            complex_operators[f"op{i}"] = 20  # Más usos por operador
-        complex_operands = {}
-        for i in range(25):  # Menos operandos pero más realistas
-            complex_operands[f"var{i}"] = 15  # Más usos por operando
-        cls.methods[2].operators_count = complex_operators
-        cls.methods[2].operands_count = complex_operands
 
         result = self.metric.calculate_class(cls)
 
@@ -427,23 +429,15 @@ class TestHalsteadMetricClasses:
         assert result["max_volume"] > result["min_volume"]
         assert result["max_difficulty"] > result["avg_difficulty"]
 
-        # El método complejo debería ser detectado (umbral 2000 para high_volume)
-        assert result["high_volume_methods"] >= 1.0
-        assert result["high_difficulty_methods"] >= 1.0
+        # Solo el método complejo supera los umbrales (volumen 2000, dificultad 20)
+        assert result["high_volume_methods"] == 1.0
+        assert result["high_difficulty_methods"] == 1.0
 
     def test_class_with_all_high_complexity_methods(self):
         """Test clase donde todos los métodos tienen alta complejidad."""
-        cls = self.factory.create_class_with_methods(
-            class_name="HighComplexityClass", method_names=["complex1", "complex2", "complex3"]
+        cls = _class(
+            "HighComplexityClass", [_dense_function(f"complex{i}", 80) for i in range(1, 4)]
         )
-
-        # Todos los métodos con alta complejidad
-        for method in cls.methods:
-            # Crear conteos que resulten en alta complejidad
-            high_operators = {f"op{i}": 20 for i in range(25)}  # Más realista
-            high_operands = {f"var{i}": 15 for i in range(20)}
-            method.operators_count = high_operators
-            method.operands_count = high_operands
 
         result = self.metric.calculate_class(cls)
 
@@ -488,45 +482,29 @@ class TestHalsteadMetricModulesAndProjects:
 
     def test_module_with_functions_and_classes(self):
         """Test módulo con funciones y clases."""
-        module = self.factory.create_module_with_entities(
-            "TestModule", function_count=2, class_count=1
-        )
-
-        # Configurar conteos para funciones
-        for func in module.functions:
-            func.operators_count = {"def": 1, "=": 2, "return": 1}
-            func.operands_count = {"value": 2, "result": 1}
-
-        # Configurar conteos para métodos de clases
-        for cls in module.classes:
-            for method in cls.methods:
-                method.operators_count = {"def": 1, "=": 1, "return": 1}
-                method.operands_count = {"self": 1, "attr": 1}
+        cls = _class("Class_0", [_function("method_a", 1), _function("method_b", 1)])
+        module = _module("TestModule", [_function("f0", 2), _function("f1", 3)], [cls])
 
         result = self.metric.calculate_module(module)
 
         assert result is not None
-        assert result["entity_count"] > 0.0
+        assert result["entity_count"] == 4.0  # 2 funciones + 2 métodos
         assert result["avg_volume"] > 0.0
-        assert result["max_volume"] >= result["min_volume"]
-        assert result["volume_distribution"] >= 0.0  # Desviación estándar
+        assert result["max_volume"] > result["min_volume"]
+        assert result["volume_distribution"] > 0.0  # Desviación estándar
 
     def test_project_aggregation(self):
         """Test agregación a nivel de proyecto."""
-        project = self.factory.create_project_with_modules("TestProject", module_count=2)
+        modules = [
+            _module(
+                f"module_{i}",
+                [_function(f"f{i}", 2)],
+                [_class(f"Class_{i}", [_function(f"m{i}", 1)])],
+            )
+            for i in range(2)
+        ]
 
-        # Configurar conteos para todas las entidades
-        for module in project.modules:
-            for func in module.functions:
-                func.operators_count = {"def": 1, "=": 1, "return": 1}
-                func.operands_count = {"value": 1, "result": 1}
-
-            for cls in module.classes:
-                for method in cls.methods:
-                    method.operators_count = {"def": 1, "=": 1}
-                    method.operands_count = {"self": 1, "attr": 1}
-
-        result = self.metric.calculate_project(project)
+        result = self.metric.calculate_project(_project("TestProject", modules))
 
         assert result is not None
         expected_keys = [
@@ -539,7 +517,7 @@ class TestHalsteadMetricModulesAndProjects:
         ]
         self.assertions.assert_metric_result_structure(result, expected_keys)
 
-        assert result["total_entities"] > 0.0
+        assert result["total_entities"] == 4.0
         assert result["avg_volume"] > 0.0
         assert result["module_count"] == 2.0  # 2 módulos creados
 
@@ -553,16 +531,12 @@ class TestHalsteadMetricEdgeCases:
         self.metric = HalsteadMetric()
 
     def test_function_with_extremely_high_counts(self):
-        """Test función con conteos extremadamente altos."""
-        func = self.factory.create_simple_function("extreme_func")
+        """Test fórmulas con conteos extremadamente altos."""
+        operators_count = {f"op_{i}": 1000 for i in range(100)}
+        operands_count = {f"var_{i}": 500 for i in range(200)}
 
-        # Crear conteos extremos
-        func.operators_count = {f"op_{i}": 1000 for i in range(100)}
-        func.operands_count = {f"var_{i}": 500 for i in range(200)}
+        result = self.metric._calculate_halstead_metrics(operators_count, operands_count)
 
-        result = self.metric.calculate_function(func)
-
-        assert result is not None
         assert result["eta1"] == 100.0  # 100 operadores únicos
         assert result["eta2"] == 200.0  # 200 operandos únicos
         assert result["N1"] == 100000.0  # 100 * 1000
@@ -576,15 +550,9 @@ class TestHalsteadMetricEdgeCases:
         assert result["difficulty"] > 0
 
     def test_function_with_single_operator_multiple_uses(self):
-        """Test función con un solo operador usado muchas veces."""
-        func = self.factory.create_simple_function("repetitive_func")
+        """Test fórmulas con un solo operador usado muchas veces."""
+        result = self.metric._calculate_halstead_metrics({"=": 100}, {"var": 50, "value": 50})
 
-        func.operators_count = {"=": 100}  # Solo asignaciones
-        func.operands_count = {"var": 50, "value": 50}
-
-        result = self.metric.calculate_function(func)
-
-        assert result is not None
         assert result["eta1"] == 1.0  # Solo un operador único
         assert result["eta2"] == 2.0  # Dos operandos únicos
         assert result["N1"] == 100.0
@@ -594,34 +562,23 @@ class TestHalsteadMetricEdgeCases:
         assert abs(result["difficulty"] - 25.0) < 0.001
 
     def test_get_aggregated_value_function(self):
-        """Test get_aggregated_value para función."""
-        func = self.factory.create_simple_function("test_func")
-        func.operators_count = {"def": 1, "=": 2, "return": 1}
-        func.operands_count = {"x": 2, "result": 1}
+        """Test get_aggregated_value para función: usa el volumen."""
+        func = _function("test_func", 2)
 
         aggregated = self.metric.get_aggregated_value(func)
 
-        # Debe usar el volumen como valor agregado
-        direct_result = self.metric.calculate_function(func)
-        expected_volume = direct_result["volume"]
-
+        expected_volume = self.metric.calculate_function(func)["volume"]
+        assert expected_volume > 0
         assert abs(aggregated - expected_volume) < 0.001
 
     def test_get_aggregated_value_class(self):
-        """Test get_aggregated_value para clase."""
-        cls = self.factory.create_class_with_methods()
-
-        # Configurar métodos con conteos
-        for method in cls.methods:
-            method.operators_count = {"def": 1, "=": 1, "return": 1}
-            method.operands_count = {"value": 1, "result": 1}
+        """Test get_aggregated_value para clase: usa el volumen medio."""
+        cls = _class("TestClass", [_function("m1", 1), _function("m2", 3)])
 
         aggregated = self.metric.get_aggregated_value(cls)
 
-        # Para clases, debería usar avg_volume
-        direct_result = self.metric.calculate_class(cls)
-        expected_avg_volume = direct_result["avg_volume"]
-
+        expected_avg_volume = self.metric.calculate_class(cls)["avg_volume"]
+        assert expected_avg_volume > 0
         assert abs(aggregated - expected_avg_volume) < 0.001
 
     def test_division_by_zero_prevention(self):
@@ -650,37 +607,25 @@ class TestHalsteadMetricAdvancedEdgeCases:
         self.factory = TestEntityFactory()
 
     def test_function_with_malformed_operators_operands(self):
-        """Test función con operadores/operandos mal formados."""
-        func = self.factory.create_simple_function("malformed_func")
+        """Test fórmulas con operadores/operandos de nombre extraño y usos 0."""
+        operators_count = {"": 1, " ": 2, "\n": 1, "None": 0}  # Strings vacíos y valores 0
+        operands_count = {"": 3, "   ": 1, "\t": 2}
 
-        # Conteos con valores extraños pero válidos
-        func.operators_count = {"": 1, " ": 2, "\n": 1, "None": 0}  # Strings vacíos y valores 0
-        func.operands_count = {"": 3, "   ": 1, "\t": 2}
+        result = self.metric._calculate_halstead_metrics(operators_count, operands_count)
 
-        result = self.metric.calculate_function(func)
-
-        assert result is not None
-        # Debe manejar strings vacíos como operadores válidos - todos los keys cuentan
-        assert result["eta1"] == 4.0  # Todos los operadores únicos, incluso con valor 0
-        assert result["eta2"] == 3.0  # Todos los operandos únicos
+        # Todas las claves cuentan como únicas, incluso con valor 0
+        assert result["eta1"] == 4.0
+        assert result["eta2"] == 3.0
         assert result["N1"] == 4.0  # 1 + 2 + 1 + 0
         assert result["N2"] == 6.0  # 3 + 1 + 2
 
     def test_function_with_mathematical_edge_values(self):
-        """Test función con valores que pueden causar problemas matemáticos."""
-        func = self.factory.create_simple_function("math_edge_func")
+        """Test fórmulas con vocabulario 1 (log2(1) = 0)."""
+        result = self.metric._calculate_halstead_metrics({"single_op": 10}, {})
 
-        # Crear un scenario que resulte en vocabulary = 1 (edge case matemático)
-        func.operators_count = {"single_op": 10}
-        func.operands_count = {}  # Sin operandos
-
-        result = self.metric.calculate_function(func)
-
-        assert result is not None
         assert result["vocabulary"] == 1.0  # Solo 1 operador único
-        assert result["volume"] == 10.0 * math.log2(1)  # 10 * 0 = 0
-        assert result["volume"] == 0.0  # log2(1) = 0
-        assert result["difficulty"] == 0.0  # (1/2) * (0/0) = 0 por prevención división por cero
+        assert result["volume"] == 0.0  # 10 * log2(1) = 0
+        assert result["difficulty"] == 0.0  # Sin operandos no hay dificultad
 
     def test_function_with_astroid_import_error(self):
         """Test función cuando astroid no está disponible."""
@@ -722,12 +667,10 @@ class TestHalsteadMetricAdvancedEdgeCases:
         result = self.metric.calculate(invalid_entity)
         assert result is None
 
-    def test_function_with_none_astroid_node_and_none_counts(self):
-        """Test función sin nodo AST y sin conteos (caso extremo)."""
+    def test_function_without_astroid_node(self):
+        """Test función sin nodo AST: no hay código que analizar."""
         func = self.factory.create_simple_function("empty_func")
         func.astroid_node = None
-        func.operators_count = None
-        func.operands_count = None
 
         result = self.metric.calculate_function(func)
 
@@ -748,74 +691,37 @@ class TestHalsteadMetricAdvancedEdgeCases:
         ]:
             assert result[key] == 0.0
 
-    def test_class_with_methods_missing_counts(self):
-        """Test clase con métodos que no tienen conteos de operadores/operandos."""
-        cls = self.factory.create_class_with_methods(
-            class_name="MissingCountsClass", method_names=["method1", "method2"]
-        )
-
-        # Un método sin conteos, otro con conteos
-        cls.methods[0].operators_count = None
-        cls.methods[0].operands_count = None
-        cls.methods[1].operators_count = {"def": 1, "return": 1}
-        cls.methods[1].operands_count = {"value": 1}
+    def test_class_with_methods_missing_ast(self):
+        """Test clase donde un método no tiene nodo AST (aporta volumen 0)."""
+        no_ast = self.factory.create_simple_function("method1")
+        cls = _class("MissingAstClass", [no_ast, _function("method2", 1)])
 
         result = self.metric.calculate_class(cls)
 
         assert result is not None
         assert result["method_count"] == 2.0
-        # Solo el método con conteos contribuye a las estadísticas
-        assert result["avg_volume"] > 0.0  # Solo del método válido
+        assert result["min_volume"] == 0.0  # El método sin AST
+        assert result["avg_volume"] > 0.0  # El método con código
 
     def test_module_with_mixed_entity_types(self):
         """Test módulo con entidades de diferentes tipos y complejidades."""
-        module = self.factory.create_module_with_entities(
-            "MixedModule", function_count=2, class_count=2
+        classes = [_class(f"Class_{i}", [_function(f"method_{i}", 1)]) for i in range(2)]
+        module = _module(
+            "MixedModule", [_function("simple", 1), _dense_function("complex", 20)], classes
         )
-
-        # Función simple
-        module.functions[0].operators_count = {"def": 1}
-        module.functions[0].operands_count = {"simple": 1}
-
-        # Función compleja
-        complex_operators = {f"op{i}": 5 for i in range(20)}
-        complex_operands = {f"var{i}": 3 for i in range(15)}
-        module.functions[1].operators_count = complex_operators
-        module.functions[1].operands_count = complex_operands
-
-        # Clase con métodos simples
-        for cls in module.classes:
-            for method in cls.methods:
-                method.operators_count = {"def": 1, "self": 1}
-                method.operands_count = {"attr": 1}
 
         result = self.metric.calculate_module(module)
 
         assert result is not None
-        assert result["entity_count"] > 0.0
+        assert result["entity_count"] == 4.0
         assert result["max_volume"] > result["min_volume"]
         assert result["volume_distribution"] > 0.0  # Debe haber variación
 
     def test_project_with_varying_module_complexities(self):
         """Test proyecto con módulos de diferentes complejidades."""
-        project = self.factory.create_project_with_modules("VariedProject", module_count=3)
+        modules = [_module(f"module_{size}", [_function(f"f{size}", size)]) for size in (1, 10, 40)]
 
-        # Módulo simple
-        for func in project.modules[0].functions:
-            func.operators_count = {"def": 1}
-            func.operands_count = {"x": 1}
-
-        # Módulo complejo
-        for func in project.modules[1].functions:
-            func.operators_count = {f"op{i}": 10 for i in range(15)}
-            func.operands_count = {f"var{i}": 8 for i in range(12)}
-
-        # Módulo muy complejo
-        for func in project.modules[2].functions:
-            func.operators_count = {f"complex_op{i}": 20 for i in range(30)}
-            func.operands_count = {f"complex_var{i}": 15 for i in range(25)}
-
-        result = self.metric.calculate_project(project)
+        result = self.metric.calculate_project(_project("VariedProject", modules))
 
         assert result is not None
         assert result["module_count"] == 3.0
@@ -853,19 +759,11 @@ class TestHalsteadMetricAdvancedEdgeCases:
     def test_get_aggregated_value_edge_cases(self):
         """Test get_aggregated_value con casos edge."""
         # Función con volumen 0
-        func = self.factory.create_simple_function("zero_volume_func")
-        func.operators_count = {}
-        func.operands_count = {}
-
-        aggregated = self.metric.get_aggregated_value(func)
+        aggregated = self.metric.get_aggregated_value(_empty_function("zero_volume_func"))
         assert aggregated == 0.0
 
         # Clase con métodos sin volumen
-        cls = self.factory.create_class_with_methods()
-        for method in cls.methods:
-            method.operators_count = {}
-            method.operands_count = {}
-
+        cls = _class("ZeroClass", [_empty_function(f"method{i}") for i in range(3)])
         aggregated = self.metric.get_aggregated_value(cls)
         assert aggregated == 0.0
 
@@ -967,22 +865,6 @@ class TestHalsteadMetricErrorHandling:
         self.metric = HalsteadMetric()
         self.factory = TestEntityFactory()
 
-    def test_function_with_corrupted_counts(self):
-        """Test función con conteos corrompidos."""
-        func = self.factory.create_simple_function("corrupted_func")
-
-        # Conteos con tipos incorrectos
-        func.operators_count = {"op1": "not_a_number", "op2": None, "op3": 5}
-        func.operands_count = {"var1": -1, "var2": 3.14}  # Valores no enteros
-
-        # No debería fallar, debe manejar gracefully
-        try:
-            result = self.metric.calculate_function(func)
-            assert result is not None
-        except (TypeError, ValueError):
-            # Es aceptable que falle con datos corruptos
-            pass
-
     def test_class_with_no_methods_attribute(self):
         """Test clase sin atributo methods."""
         cls = Class(name="NoMethodsClass")
@@ -1048,14 +930,10 @@ class TestHalsteadMetricPerformance:
         self.factory = TestEntityFactory()
 
     def test_large_operators_operands_performance(self):
-        """Test rendimiento con gran cantidad de operadores/operandos."""
+        """Test rendimiento con una función con muchos operadores/operandos."""
         import time
 
-        func = self.factory.create_simple_function("large_performance_func")
-
-        # Crear conteos muy grandes
-        func.operators_count = {f"op_{i}": i for i in range(1000)}
-        func.operands_count = {f"var_{i}": i for i in range(1500)}
+        func = _function("large_performance_func", 500)
 
         start_time = time.time()
         result = self.metric.calculate_function(func)
@@ -1064,23 +942,14 @@ class TestHalsteadMetricPerformance:
         # Debe completarse en tiempo razonable (< 1 segundo)
         assert (end_time - start_time) < 1.0
         assert result is not None
-        assert result["eta1"] == 1000.0
-        assert result["eta2"] == 1500.0
+        assert result["eta1"] == 5.0  # =, *, +, - y return
+        assert result["eta2"] == 2501.0  # 5 nombres por sentencia + None
 
     def test_large_class_performance(self):
         """Test rendimiento con clase grande."""
         import time
 
-        # Crear clase con muchos métodos
-        method_names = [f"method_{i}" for i in range(100)]
-        cls = self.factory.create_class_with_methods(
-            class_name="LargePerformanceClass", method_names=method_names
-        )
-
-        # Configurar conteos para cada método
-        for method in cls.methods:
-            method.operators_count = {f"op_{i}": 5 for i in range(10)}
-            method.operands_count = {f"var_{i}": 3 for i in range(8)}
+        cls = _class("LargePerformanceClass", [_function(f"method_{i}", 5) for i in range(100)])
 
         start_time = time.time()
         result = self.metric.calculate_class(cls)
@@ -1095,27 +964,22 @@ class TestHalsteadMetricPerformance:
         """Test rendimiento con proyecto grande."""
         import time
 
-        project = self.factory.create_project_with_modules("LargeProject", module_count=50)
-
-        # Configurar conteos para todas las entidades
-        for module in project.modules:
-            for func in module.functions:
-                func.operators_count = {f"op_{i}": 3 for i in range(20)}
-                func.operands_count = {f"var_{i}": 2 for i in range(15)}
-
-            for cls in module.classes:
-                for method in cls.methods:
-                    method.operators_count = {f"op_{i}": 2 for i in range(10)}
-                    method.operands_count = {f"var_{i}": 1 for i in range(8)}
+        function = _function("shared_func", 10)
+        method = _function("shared_method", 5)
+        modules = [
+            _module(f"module_{i}", [function] * 3, [_class(f"Class_{i}", [method] * 3)] * 2)
+            for i in range(50)
+        ]
 
         start_time = time.time()
-        result = self.metric.calculate_project(project)
+        result = self.metric.calculate_project(_project("LargeProject", modules))
         end_time = time.time()
 
         # Debe completarse en tiempo razonable
         assert (end_time - start_time) < 5.0
         assert result is not None
         assert result["module_count"] == 50.0
+        assert result["total_entities"] == 450.0  # 50 * (3 funciones + 2 * 3 métodos)
 
 
 @pytest.mark.parametrize(

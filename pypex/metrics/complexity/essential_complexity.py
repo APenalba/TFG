@@ -35,11 +35,6 @@ def _tail_return_ids(stmts: list) -> set[int]:
     return tail_ids
 
 
-def _is_in_tail_position(return_node: astroid_nodes.Return, stmts: list) -> bool:
-    """Indica si ``return_node`` es la última sentencia ejecutada de ``stmts``."""
-    return id(return_node) in _tail_return_ids(stmts)
-
-
 def _try_tail_blocks(stmt: astroid_nodes.Try | astroid_nodes.TryStar) -> list[list]:
     """Bloques de un ``try`` que terminan la sentencia.
 
@@ -102,13 +97,12 @@ class EssentialComplexityMetric(BaseMetric):
     ## ¿Cómo se calcula?
 
     ### Algoritmo Base:
-    1. **Identificar elementos de flujo excepcional** en control_flow_elements
-    2. **Contar elementos marcados** como is_exceptional_flow
-    3. **Sumar complejidad base** + elementos excepcionales
-    4. **La fórmula**: Essential = 1 + elementos_excepcionales
+    1. **Recorrer el AST** de la función (sin entrar en funciones o clases anidadas)
+    2. **Contar los saltos no estructurados** (ver abajo)
+    3. **Sumar complejidad base** + saltos no estructurados
+    4. **La fórmula**: Essential = 1 + saltos_no_estructurados
 
     ### Elementos que contribuyen:
-    - **Elementos excepcionales**: is_exceptional_flow = True
     - **Return statements**: return fuera del final de función (un return en el
       ``try`` con ``else`` o ``finally`` tampoco es final: salta esos bloques)
     - **Break/Continue**: en bucles anidados
@@ -189,9 +183,9 @@ class EssentialComplexityMetric(BaseMetric):
     def calculate_function(self, function: Function) -> float:
         """Calcula la complejidad esencial de una función.
 
-        Analiza directamente el nodo AST para identificar elementos de flujo
-        excepcional que contribuyen a la complejidad irreducible. Si no hay
-        nodo AST disponible, utiliza control_flow_elements como fallback.
+        Analiza el nodo AST para identificar elementos de flujo excepcional que
+        contribuyen a la complejidad irreducible. Sin nodo AST, la función solo
+        tiene la complejidad base (1).
 
         Args:
             function: Función a analizar.
@@ -200,27 +194,9 @@ class EssentialComplexityMetric(BaseMetric):
             float: Complejidad esencial de la función.
         """
         logger.debug(f"Calculando complejidad esencial para función: {function.name}")
-
-        # Prioridad 1: Calcular directamente desde el nodo AST si está disponible
-        if function.astroid_node is not None:
-            exceptional_elements = self._calculate_exceptional_flow_from_ast(function.astroid_node)
-            essential_complexity = 1 + exceptional_elements
-            return float(essential_complexity)
-
-        # Prioridad 2: Fallback usando control_flow_elements (para testing y compatibilidad)
-        if (
-            hasattr(function, "control_flow_elements")
-            and function.control_flow_elements is not None
-        ):
-            exceptional_elements = self._count_exceptional_elements_in_control_flow(
-                function.control_flow_elements
-            )
-            essential_complexity = 1 + exceptional_elements
-            return float(essential_complexity)
-
-        # Fallback final: función sin AST ni control_flow_elements
-        logger.debug(f"No hay nodo AST ni control_flow_elements disponibles para {function.name}")
-        return 1.0  # Solo complejidad base
+        if function.astroid_node is None:
+            return 1.0
+        return float(1 + self._calculate_exceptional_flow_from_ast(function.astroid_node))
 
     def _calculate_exceptional_flow_from_ast(self, func_node) -> int:
         """Calcula elementos de flujo excepcional directamente desde el AST.
@@ -251,48 +227,6 @@ class EssentialComplexityMetric(BaseMetric):
 
         return exceptional_count
 
-    def _is_final_return(self, return_node, func_node) -> bool:
-        """Verifica si un return está en posición final de la función.
-
-        Un return es final si tras él la función termina en todos los caminos: es la
-        última sentencia del cuerpo o de una rama de la última sentencia (if, match,
-        with, try). Un return dentro de un bucle nunca es final.
-
-        Args:
-            return_node: Nodo return a verificar.
-            func_node: Nodo de función contenedora.
-
-        Returns:
-            bool: True si es el return final, False si es excepcional.
-        """
-        return _is_in_tail_position(return_node, list(iter_function_body(func_node)))
-
-    def _count_exceptional_elements_in_control_flow(self, control_flow_elements) -> int:
-        """Cuenta elementos excepcionales en la lista de control_flow_elements.
-
-        Este método proporciona compatibilidad con el sistema de testing
-        y análisis alternativo cuando no hay nodos AST disponibles.
-
-        Args:
-            control_flow_elements: Lista de elementos de control de flujo.
-
-        Returns:
-            int: Número de elementos excepcionales.
-        """
-        exceptional_count = 0
-
-        try:
-            for element in control_flow_elements:
-                # Verificar si el elemento está marcado como excepcional
-                if hasattr(element, "is_exceptional_flow") and element.is_exceptional_flow:
-                    exceptional_count += 1
-        except (TypeError, AttributeError) as e:
-            logger.debug(f"Error procesando control_flow_elements: {e}")
-            # En caso de error, retornar 0 (conservador)
-            return 0
-
-        return exceptional_count
-
     def calculate_class(self, cls: Class) -> dict[str, float]:
         """Calcula estadísticas de complejidad esencial para una clase.
 
@@ -316,18 +250,11 @@ class EssentialComplexityMetric(BaseMetric):
                 "high_essential_methods": 0.0,
             }
 
-        method_essentials = []
-
-        for method in cls.methods:
-            method_essential = self.calculate_function(method)
-            method_essentials.append(method_essential)
-
-        result = {
+        method_essentials = [self.calculate_function(method) for method in cls.methods]
+        return {
             "average": sum(method_essentials) / len(method_essentials),
             "max": max(method_essentials),
             "min": min(method_essentials),
             "method_count": float(len(cls.methods)),
             "high_essential_methods": self.count_high_values(method_essentials),
         }
-
-        return result

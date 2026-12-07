@@ -153,7 +153,7 @@ class ExceptionHandlingComplexityMetric(BaseMetric):
             "average": sum(method_exceptions) / len(method_exceptions),
             "max": max(method_exceptions),
             "method_count": float(len(cls.methods)),
-            "methods_with_exceptions": len([e for e in method_exceptions if e > 0]),
+            "methods_with_exceptions": float(sum(1 for e in method_exceptions if e > 0)),
         }
 
         return result

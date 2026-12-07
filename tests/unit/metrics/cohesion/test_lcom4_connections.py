@@ -8,6 +8,7 @@ from pypex.metrics.cohesion import lcom4 as lcom4_module
 from pypex.metrics.cohesion.lcom4 import LCOM4
 from pypex.parser.astroid_visitor import AstroidNodeVisitor
 from pypex.parser.code_entities import Class, Function
+from tests.unit.metrics.test_utils import use_instance_attributes
 
 
 def _class(source: str, name: str) -> Class:
@@ -121,15 +122,14 @@ class TestUniquePairs:
         result = self.metric.calculate_class(cls)
         # 3 pares distintos aunque compartan 2 atributos (antes 6)
         assert result["attribute_connections"] == 3.0
-        assert self.metric._count_attribute_connections(cls) == 3.0
 
     def test_duplicate_definitions_do_not_create_self_pairs(self):
         method_a = Function(name="a", parent_class="C")
-        method_a.accessed_instance_attributes = {"x"}
+        use_instance_attributes(method_a, {"x"})
         method_a_alt = Function(name="a", parent_class="C")
-        method_a_alt.accessed_instance_attributes = {"x"}
+        use_instance_attributes(method_a_alt, {"x"})
         method_b = Function(name="b", parent_class="C")
-        method_b.accessed_instance_attributes = {"x"}
+        use_instance_attributes(method_b, {"x"})
         cls = Class(name="C", methods=[method_a, method_a_alt, method_b])
         result = self.metric.calculate_class(cls)
         assert result["attribute_connections"] == 1.0

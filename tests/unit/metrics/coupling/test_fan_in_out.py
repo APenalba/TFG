@@ -330,13 +330,10 @@ class TestFanInOutProjects:
         result = self.metric.calculate_project(project)
 
         # Verificar que se calculan métricas básicas
-        assert isinstance(result["avg_coupling"], float)
-        assert isinstance(result["max_coupling"], (int, float))  # Puede ser int o float
-        assert isinstance(result["total_import_coupling"], int)
-        assert isinstance(result["total_inheritance_coupling"], int)
-        assert result["module_count"] == 2  # 2 módulos creados
+        # Todos los componentes son float, como declara dict[str, float]
+        assert all(type(value) is float for value in result.values())
+        assert result["module_count"] == 2.0  # 2 módulos creados
         assert result["entity_count"] >= 0
-        assert isinstance(result["highly_coupled_entities"], int)
 
 
 class TestFanInOutEdgeCases:

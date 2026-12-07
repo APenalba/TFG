@@ -98,17 +98,6 @@ def aggregate_with_keys(
     return value if value is not None else _aggregate_mapping(result)
 
 
-def _simple_aggregate(result: float | dict[str, float] | None) -> float | None:
-    """Agregado simple de ``IMetric.get_aggregated_value``: clave de total o suma numérica."""
-    if isinstance(result, dict):
-        value = first_key_value(result, _AGGREGATE_KEYS)
-        if value is not None:
-            return value
-        numbers = [number for number in result.values() if isinstance(number, int | float)]
-        return sum(numbers) if numbers else None
-    return float(result) if isinstance(result, int | float) else None
-
-
 class MetricError(Exception):
     """Excepción base para errores en métricas."""
 
@@ -238,15 +227,16 @@ class IMetric(ABC):
         """Obtiene los umbrales para interpretar la métrica desde ThresholdConfig."""
         return get_threshold_config().get_thresholds(self.name)
 
-    def count_high_values(self, values: Iterable[float]) -> int:
+    def count_high_values(self, values: Iterable[float]) -> float:
         """Cuenta los valores que alcanzan el nivel HIGH (``valor >= umbral medium``).
 
         Es la misma frontera con la que ``interpret()`` y el reporte de calidad marcan
         una entidad como problemática, y respeta el perfil y los umbrales
-        personalizados activos en lugar de un corte numérico fijo.
+        personalizados activos en lugar de un corte numérico fijo. Devuelve el conteo
+        como ``float`` para que los resultados compuestos sean ``dict[str, float]``.
         """
         cutoff = self.get_thresholds()["medium"]
-        return sum(1 for value in values if value >= cutoff)
+        return float(sum(1 for value in values if value >= cutoff))
 
     @abstractmethod
     def get_default_thresholds(self) -> dict[str, float]:
@@ -308,10 +298,11 @@ class IMetric(ABC):
             float: Valor numérico agregado.
         """
         result = self.calculate(entity)
-        value = _simple_aggregate(result)
+        value = self.aggregate_result(result, entity_type_of(entity))
         if value is None and result is not None:
+            entity_name = getattr(entity, "name", entity)
             logger.warning(
-                f"No se pudo obtener un valor agregado para la métrica {self.name} en {entity.name}"
+                f"No se pudo obtener un valor agregado para la métrica {self.name} en {entity_name}"
             )
         # Si la métrica no aplica o no hay valor agregado, devolver 0
         return value if value is not None else 0.0
@@ -511,10 +502,3 @@ class BaseMetric(IMetric):
                 ``"Alta"`` o ``"Muy Alta"``.
         """
         return get_threshold_config().interpret_value(self.name, value).value
-
-    def get_thresholds_for_entity(self, entity_type: str | None = None) -> dict[str, float]:
-        return self.get_thresholds()
-
-    def get_aggregated_value(self, entity: CodeEntity) -> float:
-        value = self.aggregate_result(self.calculate(entity), entity_type_of(entity))
-        return value if value is not None else 0.0

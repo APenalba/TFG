@@ -157,7 +157,7 @@ class GeneratorComplexityMetric(BaseMetric):
             "average": sum(method_yields) / len(method_yields),
             "max": max(method_yields),
             "method_count": float(len(cls.methods)),
-            "generator_methods": len([y for y in method_yields if y > 0]),
+            "generator_methods": float(sum(1 for y in method_yields if y > 0)),
         }
 
         return result
