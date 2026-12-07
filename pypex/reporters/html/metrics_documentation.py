@@ -1,6 +1,7 @@
 """Documentación de las métricas de PyPex para la vista «Metodología» del reporte."""
 
 import html
+import inspect
 import re
 from typing import Any
 
@@ -22,8 +23,8 @@ _EMOJI_RE = re.compile("[\u2600-\u27bf\U0001f300-\U0001faff\ufe0f]\\s*")
 _BOLD_RE = re.compile(r"\*\*(\S(?:[^*]*\S)?)\*\*")
 # Código en línea `` `texto` ``: su contenido es literal (sin negrita ni otro formato)
 _CODE_RE = re.compile(r"`([^`]+)`")
-# Pasos numerados (``1. Calcular...``): un párrafo por paso
-_STEP_RE = re.compile(r"^\d+\.\s")
+# Pasos numerados (``1. Calcular...``): elementos de una lista ordenada ``<ol>``
+_STEP_RE = re.compile(r"^(\d+)\.\s+")
 # Patrón con el que empieza cada tipo de línea; el resto es texto
 _LINE_KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("blank", re.compile(r"\Z")),
@@ -144,6 +145,81 @@ def _line_kind(stripped: str) -> str:
     return next((kind for kind, pattern in _LINE_KINDS if pattern.match(stripped)), "text")
 
 
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+class _DocBlocks:
+    """Convierte las líneas (ya escapadas) de un docstring en bloques HTML.
+
+    Párrafos, listas ``-``/``*``, encabezados ``#`` y pasos numerados ``1.``; una
+    viñeta más sangrada que el paso anterior se anida dentro de ese paso.
+    """
+
+    def __init__(self) -> None:
+        self.blocks: list[str] = []
+        self.paragraph: list[str] = []
+        self.items: list[str] = []
+        self.steps: list[tuple[str, list[str]]] = []
+        self.start = 1
+        self.step_indent = 0
+
+    def add(self, line: str) -> None:
+        stripped = line.strip()
+        kind = _line_kind(stripped)
+        if kind == "item" and self.steps and _indent(line) > self.step_indent:
+            self.steps[-1][1].append(_inline(stripped[1:].strip()))
+            return
+        self._close_open_blocks(kind)
+        if kind == "heading":
+            self.blocks.append(
+                f'<p class="doc-subhead">{_inline(stripped.lstrip("#").strip())}</p>'
+            )
+        elif kind == "step":
+            self._add_step(line, stripped)
+        elif kind == "item":
+            self.items.append(_inline(stripped[1:].strip()))
+        elif kind == "text":
+            self.paragraph.append(stripped)
+
+    def _add_step(self, line: str, stripped: str) -> None:
+        match = _STEP_RE.match(stripped)
+        assert match is not None  # _line_kind ya lo ha comprobado
+        if not self.steps:
+            self.start = int(match.group(1))
+            self.step_indent = _indent(line)
+        self.steps.append((_inline(stripped[match.end() :]), []))
+
+    def _close_open_blocks(self, kind: str) -> None:
+        """Cierra el párrafo, la lista o los pasos abiertos que ``kind`` no continúa."""
+        if self.paragraph and kind != "text":
+            self.blocks.append("<p>" + _inline(" ".join(self.paragraph)) + "</p>")
+            self.paragraph = []
+        if self.items and kind != "item":
+            self.blocks.append(
+                "<ul>" + "".join(f"<li>{item}</li>" for item in self.items) + "</ul>"
+            )
+            self.items = []
+        if self.steps and kind != "step":
+            self.blocks.append(self._steps_html())
+            self.steps = []
+
+    def _steps_html(self) -> str:
+        start = f' start="{self.start}"' if self.start != 1 else ""
+        items = "".join(
+            f"<li>{text}"
+            + ("<ul>" + "".join(f"<li>{item}</li>" for item in nested) + "</ul>" if nested else "")
+            + "</li>"
+            for text, nested in self.steps
+        )
+        return f'<ol class="doc-steps"{start}>{items}</ol>'
+
+    def html(self) -> str:
+        """Bloques HTML, cerrando lo que siga abierto."""
+        self._close_open_blocks("blank")
+        return "".join(self.blocks)
+
+
 def _category_of(metric_name: str) -> str:
     """Categoría de una métrica; ``FALLBACK_CATEGORY`` si ninguna encaja."""
     for category, keywords in CATEGORIES:
@@ -248,7 +324,8 @@ solo con las de clase (LCOM4, acoplamiento avanzado y tamaño).</p>
         if not doc:
             return '<p class="muted">Documentación no disponible.</p>'
 
-        sections = self._parse_docstring_sections(doc)
+        # Sin la sangría común, una viñeta anidada en un paso conserva su sangría relativa
+        sections = self._parse_docstring_sections(inspect.cleandoc(doc))
         parts = []
         for prefixes, label in _DOC_SECTIONS:
             key = self._find_section(sections, prefixes)
@@ -291,27 +368,10 @@ solo con las de clase (LCOM4, acoplamiento avanzado y tamaño).</p>
         # Escapar el texto crudo ANTES de convertir el markdown a etiquetas HTML
         formatted = html.escape(text, quote=True)
 
-        blocks: list[str] = []
-        paragraph: list[str] = []
-        items: list[str] = []
-        for line in [*formatted.split("\n"), ""]:
-            stripped = line.strip()
-            kind = _line_kind(stripped)
-            if paragraph and kind != "text":
-                blocks.append("<p>" + _inline(" ".join(paragraph)) + "</p>")
-                paragraph = []
-            if items and kind != "item":
-                blocks.append("<ul>" + "".join(items) + "</ul>")
-                items = []
-            if kind == "heading":
-                blocks.append(f'<p class="doc-subhead">{_inline(stripped.lstrip("#").strip())}</p>')
-            elif kind == "step":
-                blocks.append(f"<p>{_inline(stripped)}</p>")
-            elif kind == "item":
-                items.append("<li>" + _inline(stripped[1:].strip()) + "</li>")
-            elif kind == "text":
-                paragraph.append(stripped)
-        return "".join(blocks)
+        blocks = _DocBlocks()
+        for line in formatted.split("\n"):
+            blocks.add(line)
+        return blocks.html()
 
     # --- Ejemplos y umbrales -------------------------------------------------------------
 

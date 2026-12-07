@@ -345,6 +345,74 @@ function initFilesTable() {
   apply();
 }
 
+/* --- Expandir / contraer todo ------------------------------------------------------ */
+
+/* Abre o cierra todos los <details> de un selector. Durante una búsqueda en el árbol
+   también actualiza el estado que se restaurará al vaciarla (dataset.wasOpen). */
+function setDetailsOpen(selector, open) {
+  const items = $$(selector);
+  items.forEach((d) => {
+    d.open = open;
+    if ('wasOpen' in d.dataset) d.dataset.wasOpen = open ? '1' : '0';
+  });
+  return items.length;
+}
+
+function initToggleAll() {
+  $$('[data-details]').forEach((button) => button.addEventListener('click', () => {
+    setDetailsOpen(button.dataset.details, button.dataset.open === 'true');
+  }));
+}
+
+/* --- Exportar CSV (RFC 4180) --------------------------------------------------------- */
+
+const CSV_FORMULA = /^[=+\-@\t\r]/;
+
+/* Celda CSV: entre comillas si lleva coma, comillas o salto de línea (comillas dobladas).
+   Un texto que empieza como una fórmula (=, +, -, @) se neutraliza con un apóstrofo. */
+function csvCell(value) {
+  let text = value === null || value === undefined ? '' : String(value);
+  const numeric = text.trim() !== '' && Number.isFinite(Number(text));
+  if (!numeric && CSV_FORMULA.test(text)) text = `'${text}`;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function toCsv(rows) {
+  return rows.map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
+}
+
+/* Filas visibles de la tabla, en su orden actual. Las columnas ordenables exportan el
+   valor crudo de data-* (sin separadores de miles); el resto, su texto. */
+function tableCsv(table) {
+  const heads = $$('thead th', table);
+  const keys = heads.map((th) => {
+    const button = $('[data-sort]', th);
+    return button ? button.dataset.sort : '';
+  });
+  const rows = Array.from(table.tBodies[0].rows).filter((row) => !row.hidden).map((row) => keys.map(
+    (key, i) => (key ? row.dataset[key] : row.cells[i].textContent.trim())));
+  return toCsv([heads.map((th) => th.textContent.trim()), ...rows]);
+}
+
+function downloadText(filename, text, type) {
+  const url = URL.createObjectURL(new Blob(['﻿', text], { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.hidden = true;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function initCsvExport() {
+  $$('[data-action="export-csv"]').forEach((button) => button.addEventListener('click', () => {
+    const table = document.getElementById(button.dataset.table);
+    if (table) downloadText(button.dataset.filename || 'pypex.csv', tableCsv(table), 'text/csv;charset=utf-8');
+  }));
+}
+
 /* --- Sección activa en la barra lateral -------------------------------------------- */
 
 function initScrollSpy() {
@@ -413,6 +481,8 @@ document.addEventListener('DOMContentLoaded', () => {
   initDrawer();
   initTreeSearch();
   initFilesTable();
+  initToggleAll();
+  initCsvExport();
   initScrollSpy();
   initKeyboardShortcuts();
   if (location.hash) {

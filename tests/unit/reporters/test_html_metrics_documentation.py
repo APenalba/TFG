@@ -100,6 +100,50 @@ class TestFormatting:
             "<p>Texto</p><ul><li>cuatro</li></ul>"
         )
 
+    def test_numbered_steps_become_an_ordered_list(self, generator):
+        html = generator._format_doc_text("Pasos:\n1. Uno\n2. **Dos**\n3. `tres`\n\nFin")
+
+        assert html == (
+            '<p>Pasos:</p><ol class="doc-steps"><li>Uno</li><li><strong>Dos</strong></li>'
+            "<li><code>tres</code></li></ol><p>Fin</p>"
+        )
+
+    def test_steps_not_starting_at_one_keep_their_number(self, generator):
+        html = generator._format_doc_text("4. Cuatro\n5. Cinco")
+
+        assert html == '<ol class="doc-steps" start="4"><li>Cuatro</li><li>Cinco</li></ol>'
+
+    def test_indented_items_nest_inside_their_step(self, generator):
+        html = generator._format_doc_text("1. Uno\n2. Dos:\n   - a\n   - b\n3. Tres\n- suelto")
+
+        assert html == (
+            '<ol class="doc-steps"><li>Uno</li><li>Dos:<ul><li>a</li><li>b</li></ul></li>'
+            "<li>Tres</li></ol><ul><li>suelto</li></ul>"
+        )
+
+    def test_text_or_heading_closes_the_step_list(self, generator):
+        html = generator._format_doc_text("1. Uno\nTexto\n### Sub\n1. Otro")
+
+        assert html == (
+            '<ol class="doc-steps"><li>Uno</li></ol><p>Texto</p>'
+            '<p class="doc-subhead">Sub</p><ol class="doc-steps"><li>Otro</li></ol>'
+        )
+
+    def test_steps_are_escaped(self, generator):
+        html = generator._format_doc_text(f"1. {SCRIPT_PAYLOAD}")
+
+        assert_no_raw_payload(html)
+        assert "<li>&lt;script&gt;" in html
+
+    def test_real_docs_render_steps_as_ol_never_as_paragraphs(self, generator):
+        html = generator.generate_metrics_documentation()
+
+        assert not re.search(r"<p>\d+\.\s", html)
+        assert html.count("<ol") == html.count("</ol>") > 0
+        lcom4 = generator._extract_metric_documentation(_metric("lcom4"))
+        # Las viñetas sangradas bajo «2. Para cada par de métodos» quedan dentro del paso
+        assert re.search(r"<li>Para cada par de métodos \(m1, m2\):<ul><li>", lcom4)
+
     def test_no_ul_wraps_a_single_li_inside_real_docs(self, generator):
         doc = generator._extract_metric_documentation(_metric("cyclomatic_complexity"))
 

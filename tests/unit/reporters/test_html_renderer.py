@@ -17,7 +17,12 @@ from pypex.core.results_processor import ResultsProcessor
 from pypex.metrics.thresholds import get_threshold_config
 from pypex.reporters._quality import resolve_quality_reports
 from pypex.reporters.html import HTMLRenderer, PageLayout, ReportModelBuilder
-from pypex.reporters.html.html_renderer import NOT_APPLICABLE, clean_metrics
+from pypex.reporters.html.html_renderer import (
+    NOT_APPLICABLE,
+    _csv_filename,
+    clean_metrics,
+    toggle_all_controls,
+)
 from pypex.reporters.html.view_model import ReportModel
 from pypex.services.config_service import get_config
 from tests.unit.core.test_results_processor import _project_with_entities
@@ -397,3 +402,61 @@ class TestProjectMetrics:
 
     def test_only_internal_metrics_render_nothing(self, renderer):
         assert renderer.render_project_metrics({"debug_x": 1, "empty": None}) == ""
+
+
+class TestUXControls:
+    """Expandir/contraer todo y exportar CSV."""
+
+    def test_files_toolbar_has_csv_export_button(self, renderer):
+        model = build_model(_project_with_entities())
+        html = renderer.render_files(model)
+
+        button = re.search(r'<button[^>]*data-action="export-csv"[^>]*>', html)
+        assert button is not None
+        assert 'data-table="files-table"' in button.group(0)
+        assert 'type="button"' in button.group(0)
+        assert "Exportar CSV</button>" in html
+        # El botón vive en la barra de herramientas (oculta al imprimir)
+        toolbar = html.split('<div class="toolbar">', 1)[1].split('<div class="table-wrap">', 1)[0]
+        assert 'data-action="export-csv"' in toolbar
+
+    def test_csv_filename_is_a_safe_slug(self, renderer, model):
+        html = renderer.render_files(model)
+
+        filename = re.search(r'data-filename="([^"]*)"', html)
+        assert filename is not None
+        assert re.fullmatch(r"pypex-[\w-]+-archivos\.csv", filename.group(1))
+        assert _csv_filename("") == "pypex-proyecto-archivos.csv"
+        assert _csv_filename("mi proyecto/v2") == "pypex-mi-proyecto-v2-archivos.csv"
+
+    def test_file_detail_list_has_expand_and_collapse_all(self, renderer, model):
+        html = renderer.render_files(model)
+
+        assert 'id="file-list"' in html
+        assert 'data-details="#file-list &gt; details" data-open="true"' in html
+        assert 'data-details="#file-list &gt; details" data-open="false"' in html
+        assert ">Expandir todo</button>" in html and ">Contraer todo</button>" in html
+
+    def test_empty_project_has_no_controls(self, renderer, tmp_path):
+        empty = build_model(ProjectAnalysisResult("p", tmp_path, "2026-01-01T00:00:00"))
+        html = renderer.render_files(empty)
+
+        assert "export-csv" not in html
+        assert "data-details" not in html
+
+    def test_sidebar_tree_has_expand_and_collapse_all(self, model):
+        html = PageLayout().render_tree(model)
+
+        assert 'data-details="#file-tree details" data-open="true"' in html
+        assert 'data-details="#file-tree details" data-open="false"' in html
+        assert html.index("data-details") < html.index('id="file-tree"')
+
+    def test_toggle_controls_have_accessible_names(self):
+        html = toggle_all_controls("#x details", SCRIPT_PAYLOAD)
+
+        assert_no_raw_payload(html)
+        assert 'role="group"' in html
+        assert html.count('type="button"') == 2
+        # El nombre accesible incluye el texto visible (WCAG 2.5.3)
+        assert 'aria-label="Expandir todo: ' in html
+        assert 'aria-label="Contraer todo: ' in html

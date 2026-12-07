@@ -10,6 +10,13 @@ from typing import Any
 from pypex.reporters._labels import metric_abbreviation, metric_display_name
 from pypex.reporters._quality import format_score
 
+from .charts import (
+    MAX_HOTSPOT_BARS,
+    HotSpotBar,
+    hot_spots_chart,
+    level_distribution_chart,
+    score_gauge,
+)
 from .html_formatter import (
     LEVEL_LABELS,
     HTMLFormatter,
@@ -110,6 +117,42 @@ def _empty(message: str) -> str:
     return f'<p class="empty-state">{message}</p>'
 
 
+def toggle_all_controls(selector: str, what: str) -> str:
+    """Botones «Expandir todo» / «Contraer todo» para los ``<details>`` de ``selector``."""
+    buttons = "".join(
+        f'<button type="button" class="text-button" data-details="{esc(selector)}" '
+        f'data-open="{state}" aria-label="{label}: {esc(what)}">{label}</button>'
+        for state, label in (("true", "Expandir todo"), ("false", "Contraer todo"))
+    )
+    return f'<div class="toggle-all" role="group" aria-label="{esc(what).capitalize()}">{buttons}</div>'
+
+
+def _hot_spot_bars(spots: list[HotSpot]) -> list[HotSpotBar]:
+    """Datos del gráfico de puntos críticos: la métrica más severa de cada uno."""
+    bars = []
+    for spot in spots[:MAX_HOTSPOT_BARS]:
+        metric, value = next(iter(spot.metrics.items()), ("", 0.0))
+        line = f":{spot.line}" if isinstance(spot.line, int) else ""
+        bars.append(
+            HotSpotBar(
+                name=spot.name,
+                anchor=spot.anchor,
+                location=f"{spot.rel_path}{line}",
+                level=spot.level,
+                metric=metric_abbreviation(metric) if metric else "",
+                value=value,
+                severity=spot.severity,
+            )
+        )
+    return bars
+
+
+def _csv_filename(project_name: str) -> str:
+    """Nombre del CSV exportado: ``pypex-<proyecto>-archivos.csv`` sin caracteres raros."""
+    slug = "".join(c if c.isalnum() or c in "-_" else "-" for c in project_name).strip("-")
+    return f"pypex-{slug or 'proyecto'}-archivos.csv"
+
+
 class HTMLRenderer:
     """Pinta las secciones de la vista «Análisis» a partir de un ``ReportModel``."""
 
@@ -139,6 +182,7 @@ class HTMLRenderer:
             f"{_section_head('summary', 'Resumen', lede, level=1)}"
             f"{self.render_global_errors(model.global_errors)}"
             f"{self.render_stats(model)}"
+            f"{self.render_charts(model)}"
             f"{self.render_score_note(model)}"
             f"{self.render_project_metrics(model.project_metrics)}"
             "</section>"
@@ -199,6 +243,37 @@ class HTMLRenderer:
             for label, value, note in stats
         )
         return f'<dl class="stats">{items}</dl>'
+
+    def render_charts(self, model: ReportModel) -> str:
+        """Gráficos del resumen: puntuación, entidades por nivel y puntos críticos."""
+        score = model.score.value
+        cards = (
+            (
+                "chart-card-gauge",
+                "Puntuación de calidad",
+                score_gauge(
+                    score,
+                    self.formatter.get_quality_class(score),
+                    self.formatter.get_quality_label(score),
+                ),
+            ),
+            (
+                "chart-card-levels",
+                "Entidades por nivel",
+                level_distribution_chart(model.level_distribution()),
+            ),
+            (
+                "chart-card-hotspots",
+                f"Puntos críticos (top {MAX_HOTSPOT_BARS})",
+                hot_spots_chart(_hot_spot_bars(model.hot_spots)),
+            ),
+        )
+        figures = "".join(
+            f'<figure class="chart-card {css_class}"><figcaption class="chart-title">{title}'
+            f"</figcaption>{chart}</figure>"
+            for css_class, title, chart in cards
+        )
+        return f'<div class="charts">{figures}</div>'
 
     def render_score_note(self, model: ReportModel) -> str:
         """Explicación desplegable de cómo se calcula la puntuación con el perfil activo."""
@@ -337,15 +412,18 @@ class HTMLRenderer:
             body = _empty("No se ha analizado ningún archivo.")
         else:
             body = (
-                f"{self._files_toolbar(model.files)}{self._files_table(model.files)}"
-                f'<h3 class="subhead">Detalle por archivo</h3><div class="file-list">{details}</div>'
+                f"{self._files_toolbar(model.files, _csv_filename(model.project_name))}"
+                f"{self._files_table(model.files)}"
+                '<div class="list-head"><h3 class="subhead">Detalle por archivo</h3>'
+                f"{toggle_all_controls('#file-list > details', 'detalles de archivo')}</div>"
+                f'<div class="file-list" id="file-list">{details}</div>'
             )
         return (
             '<section class="section" id="files" aria-labelledby="files-title">'
             f"{_section_head('files', 'Archivos', lede)}{body}</section>"
         )
 
-    def _files_toolbar(self, files: list[FileRow]) -> str:
+    def _files_toolbar(self, files: list[FileRow], csv_filename: str = "pypex-archivos.csv") -> str:
         counts = {"all": len(files)}
         for row in files:
             counts[row.status] = counts.get(row.status, 0) + 1
@@ -364,7 +442,11 @@ class HTMLRenderer:
             f'<label class="search-field">{icon("search", 16)}'
             '<span class="visually-hidden">Filtrar archivos por ruta</span>'
             '<input type="search" id="file-filter" placeholder="Filtrar por ruta" '
-            'autocomplete="off" spellcheck="false" enterkeyhint="search"></label></div>'
+            'autocomplete="off" spellcheck="false" enterkeyhint="search"></label>'
+            '<button type="button" class="button" data-action="export-csv" '
+            f'data-table="files-table" data-filename="{esc(csv_filename)}" '
+            'title="Descarga las filas visibles, con el filtro y el orden actuales">'
+            f"{icon('download', 16)}Exportar CSV</button></div>"
         )
 
     def _files_table(self, files: list[FileRow]) -> str:

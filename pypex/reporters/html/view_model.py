@@ -58,6 +58,9 @@ _GENERAL_RE = re.compile(r"^Recomendación General\s*:\s*(.+)$", re.DOTALL)
 
 _LEVEL_RANK = {"high": 1, "very_high": 2}
 
+# Niveles de una métrica, de mejor a peor
+LEVEL_ORDER = ("low", "medium", "high", "very_high")
+
 
 @dataclass
 class EntityRow:
@@ -69,12 +72,18 @@ class EntityRow:
     depth: int
     values: dict[str, float | None]
     issues: dict[str, tuple[float, str]]
+    base_level: str = "low"  # peor nivel sin alertas: ``low`` o ``medium``
 
     @property
     def level(self) -> str | None:
         """Peor nivel de sus métricas (``high``/``very_high``) o None si no hay alertas."""
         levels = [level for _, level in self.issues.values()]
         return max(levels, key=_LEVEL_RANK.__getitem__) if levels else None
+
+    @property
+    def overall_level(self) -> str:
+        """Nivel global de la entidad: el de sus alertas o, sin alertas, ``base_level``."""
+        return self.level or self.base_level
 
 
 @dataclass
@@ -119,7 +128,13 @@ class HotSpot:
     anchor: str
     line: int | None
     level: str | None
-    metrics: dict[str, float]
+    metrics: dict[str, float]  # de más a menos severa
+
+    @property
+    def severity(self) -> float:
+        """Valor de su métrica más severa dividido por el umbral alto del perfil."""
+        metric_name, value = next(iter(self.metrics.items()), ("", 0.0))
+        return hot_spot_severity(metric_name, value) if metric_name else 0.0
 
 
 @dataclass
@@ -158,6 +173,14 @@ class ReportModel:
         levels = [entity.level for row in self.files for entity in row.entities]
         return levels.count("high"), levels.count("very_high")
 
+    def level_distribution(self) -> dict[str, int]:
+        """Número de entidades en cada nivel global (``low``...``very_high``)."""
+        counts = dict.fromkeys(LEVEL_ORDER, 0)
+        for file_row in self.files:
+            for entity in file_row.entities:
+                counts[entity.overall_level] = counts.get(entity.overall_level, 0) + 1
+        return counts
+
     def alerts_by_metric(self) -> list[tuple[str, int, int]]:
         """(métrica, entidades en nivel alto, entidades en nivel muy alto), de más a menos."""
         counts: dict[str, list[int]] = {}
@@ -168,6 +191,23 @@ class ReportModel:
                     bucket[_LEVEL_RANK[level] - 1] += 1
         ordered = sorted(counts.items(), key=lambda item: (item[1][1], item[1][0]), reverse=True)
         return [(name, high, very_high) for name, (high, very_high) in ordered]
+
+
+def hot_spot_severity(metric_name: str, value: Any) -> float:
+    """Valor de una métrica dividido por su umbral alto del perfil (mínimo 1).
+
+    Es la misma normalización con la que ``rank_hot_spots`` ordena los puntos
+    críticos: 1.0 significa «justo en el umbral alto». 0 si el dato no es válido.
+    """
+    if not is_finite_number(value):
+        return 0.0
+    try:
+        high = float(get_threshold_config().get_thresholds(metric_name).get("high", 20.0))
+    except Exception:
+        high = 20.0
+    if not is_finite_number(high):
+        high = 20.0
+    return float(value) / max(high, 1.0)
 
 
 def format_timestamp(value: str) -> str:
@@ -384,7 +424,24 @@ class ReportModelBuilder:
             depth=depth,
             values=values,
             issues=classify(entity),
+            base_level=self._base_level(values, entity.entity_type),
         )
+
+    def _base_level(self, values: dict[str, float | None], entity_type: str) -> str:
+        """``medium`` si alguna métrica pasa del nivel bajo; si no, ``low``.
+
+        Las alertas (``high``/``very_high``) las decide el clasificador de problemas,
+        el mismo que la puntuación; aquí solo se distingue el resto.
+        """
+        for metric_name, value in values.items():
+            level = (
+                None
+                if value is None
+                else self.formatter.interpret_level(metric_name, value, entity_type)
+            )
+            if level not in (None, "low"):
+                return "medium"
+        return "low"
 
     def _build_hot_spots(
         self,
