@@ -403,20 +403,27 @@ class AstroidNodeVisitor:
                     functions_list.append(self._create_function_entity(item))
             elif isinstance(item, astroid_nodes.ClassDef):
                 classes_list.append(self._create_class_entity(item))
-            elif isinstance(item, astroid_nodes.Assign):
+            elif isinstance(item, (astroid_nodes.Assign, astroid_nodes.AnnAssign)):
                 lambda_function = self._create_named_lambda_entity(item)
                 if lambda_function is not None:
                     functions_list.append(lambda_function)
         return functions_list, classes_list
 
-    def _create_named_lambda_entity(self, assign_node: astroid_nodes.Assign) -> Function | None:
-        """Función de una lambda asignada a un único nombre (``f = lambda x: x``), o None.
+    def _create_named_lambda_entity(
+        self, assign_node: astroid_nodes.Assign | astroid_nodes.AnnAssign
+    ) -> Function | None:
+        """Función de una lambda asignada a un único nombre, o None.
 
+        Cubre ``f = lambda x: x`` y la forma anotada ``f: Callable[[int], int] = lambda x: x``.
         La entidad toma el nombre de la variable en lugar del genérico ``lambda``.
         """
         if not isinstance(assign_node.value, astroid_nodes.Lambda):
             return None
-        targets = assign_node.targets
+        targets = (
+            [assign_node.target]
+            if isinstance(assign_node, astroid_nodes.AnnAssign)
+            else assign_node.targets
+        )
         if len(targets) != 1 or not isinstance(targets[0], astroid_nodes.AssignName):
             return None
         lambda_function = self._create_function_entity(assign_node.value)
